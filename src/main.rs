@@ -1,8 +1,11 @@
 mod admin;
 mod agent;
+#[cfg(unix)]
+mod broker;
 mod cli;
 mod crypto;
 mod guard;
+mod manifest;
 mod ops;
 mod runner;
 mod store;
@@ -42,6 +45,16 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    // the agent's own OS account has no vaults: everything goes through the user's broker
+    #[cfg(unix)]
+    if let Some(sock) = std::env::var_os("PAZZ_BROKER") {
+        let sock = std::path::PathBuf::from(sock);
+        return match cli.cmd {
+            Some(Cmd::Run { no_mask, cmd }) => broker::client_run(&sock, &cmd, !no_mask),
+            Some(Cmd::Ls { .. }) => broker::client_ls(&sock),
+            _ => anyhow::bail!("with PAZZ_BROKER set only `pazz run` and `pazz ls` are available"),
+        };
+    }
     let v = cli.vault.as_deref();
     match &cli.cmd {
         Some(
@@ -55,6 +68,7 @@ fn run() -> Result<()> {
             | Cmd::ClipHold { .. }
             | Cmd::Guard { .. }
             | Cmd::Hook
+            | Cmd::Broker { .. }
             | Cmd::Sync { all: true },
         ) => {}
         Some(Cmd::Unlock { all: true, .. } | Cmd::Lock { all: true }) => {}
@@ -218,6 +232,7 @@ fn run() -> Result<()> {
             eprintln!("recipients trusted");
             Ok(())
         }
+        Some(Cmd::Verify) => admin::verify(),
         Some(Cmd::Resign) => {
             guard::require_human("resign")?;
             let own = store::own_signer()?;
@@ -227,9 +242,7 @@ fn run() -> Result<()> {
                 std::fs::write(&f, cur + &own + "\n")?;
             }
             store::set_pin()?;
-            for s in store::all_secrets("") {
-                store::sign_entry(&s)?;
-            }
+            store::reseal_from_disk()?;
             store::commit("resign all secrets");
             eprintln!("signed every secret in vault {}", vault::current().name);
             Ok(())
@@ -239,6 +252,15 @@ fn run() -> Result<()> {
             GuardTarget::Codex => guard::install_codex(),
         },
         Some(Cmd::Hook) => guard::hook(),
+        #[cfg(unix)]
+        Some(Cmd::Broker {
+            users,
+            allow,
+            confirm,
+            socket,
+        }) => broker::serve(&users, &allow, confirm, socket),
+        #[cfg(not(unix))]
+        Some(Cmd::Broker { .. }) => anyhow::bail!("the broker is only available on macOS and Linux"),
         Some(Cmd::Run { no_mask, cmd }) => run_with_secrets(&cmd, !no_mask),
         Some(Cmd::Completions { shell }) => {
             clap_complete::generate(shell, &mut Cli::command(), "pazz", &mut std::io::stdout());

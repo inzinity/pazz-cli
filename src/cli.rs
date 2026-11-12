@@ -172,6 +172,8 @@ pub enum Cmd {
     },
     /// Accept the current recipient and signer lists after reviewing a change
     Trust,
+    /// Check that every entry is in the signed manifest and nothing is missing or altered
+    Verify,
     /// Sign every secret as it is now (after reviewing; also upgrades stores made before signing)
     Resign,
     /// Install leak guards for a coding agent (claude or codex)
@@ -183,6 +185,20 @@ pub enum Cmd {
     },
     /// PreToolUse hook: reads a tool call as JSON on stdin and blocks risky pazz usage
     Hook,
+    /// Serve an agent that runs as another OS user: release only the scopes of --allow directories
+    Broker {
+        /// The agent's account (name or uid); repeatable
+        #[arg(long = "for", required = true)]
+        users: Vec<String>,
+        /// Directories (and everything below) whose scope secrets may be released; repeatable
+        #[arg(long, required = true)]
+        allow: Vec<std::path::PathBuf>,
+        /// Ask on this terminal before releasing anything
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        socket: Option<std::path::PathBuf>,
+    },
     /// Run a command with this scope's secrets as env vars; output is masked
     Run {
         #[arg(long)]

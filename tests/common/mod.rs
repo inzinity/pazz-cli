@@ -58,7 +58,8 @@ impl Env {
         self.raw_env(cwd, args, stdin, &[])
     }
 
-    pub fn raw_env(&self, cwd: &Path, args: &[&str], stdin: Option<&str>, envs: &[(&str, &str)]) -> Output {
+    /// The pazz command with this environment's isolated HOME, sockets and config.
+    pub fn command(&self, cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"));
         c.args(args)
             .current_dir(cwd)
@@ -83,6 +84,11 @@ impl Env {
                 c.env(k, v);
             }
         }
+        c
+    }
+
+    pub fn raw_env(&self, cwd: &Path, args: &[&str], stdin: Option<&str>, envs: &[(&str, &str)]) -> Output {
+        let mut c = self.command(cwd, args, envs);
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().unwrap();
         let mut si = child.stdin.take().unwrap();

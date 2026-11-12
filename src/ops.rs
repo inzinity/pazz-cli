@@ -281,7 +281,7 @@ pub fn rm(name: &str, recursive: bool, force: bool) -> Result<()> {
         if guard::agent_session() {
             bail!("agents cannot remove directories; ask the user");
         }
-        std::fs::remove_dir_all(store::store_dir().join(&t))?;
+        store::remove_dir(&t)?;
     } else {
         bail!("{name} not found");
     }
@@ -340,7 +340,7 @@ pub fn transfer(from: &str, to: &str, remove: bool) -> Result<()> {
         if store::exists(&src) {
             store::remove(&src)?;
         } else if !src.is_empty() {
-            std::fs::remove_dir_all(store::store_dir().join(&src))?;
+            store::remove_dir(&src)?;
         }
         store::commit(&format!("move {src} out"));
     }

@@ -47,7 +47,7 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 // ---- 1. env-name injection through `pazz run`
 
 #[test]
-fn planted_unsigned_secret_is_rejected_by_run() {
+fn planted_unsigned_secrets_are_never_exported() {
     let e = Env::ready();
     e.ok(&["insert", "db"], Some("legit-value"));
     plant(&e, "git_config_count", "1");
@@ -57,12 +57,22 @@ fn planted_unsigned_secret_is_rejected_by_run() {
     plant(&e, "proj/app/api_host", "evil.example");
     let r = pz(
         &e,
-        &["run", "--", "git", "-C", e.home.to_str().unwrap(), "status"],
+        &[
+            "run",
+            "--no-mask",
+            "--",
+            "sh",
+            "-c",
+            "git -C \"$HOME\" status >/dev/null 2>&1; echo [$API_HOST][$DB]",
+        ],
         None,
         &[],
     );
-    assert!(!r.ok && r.err.contains("signature"), "{}", r.err);
+    // planted entries are not in the signed manifest, so they are never exported
+    assert!(r.ok, "{}", r.err);
+    assert_eq!(r.out.trim(), "[][legit-value]");
     assert!(!marker.exists());
+    assert!(!pz(&e, &["verify"], None, &[]).ok);
 }
 
 #[test]
@@ -112,7 +122,7 @@ fn dangerous_env_names_are_never_exported_even_when_signed() {
 fn injected_secret_cannot_be_read() {
     let e = Env::ready();
     plant(&e, "proj/app/db", "attacker-db-host");
-    assert!(pz(&e, &["show", "db"], None, &[]).err.contains("signature"));
+    assert!(pz(&e, &["show", "db"], None, &[]).err.contains("manifest"));
 }
 
 #[test]
@@ -120,7 +130,7 @@ fn replaced_ciphertext_is_detected() {
     let e = Env::ready();
     e.ok(&["insert", "db"], Some("real"));
     plant(&e, "proj/app/db", "attacker"); // keeps the old .sig
-    assert!(pz(&e, &["show", "db"], None, &[]).err.contains("signature"));
+    assert!(pz(&e, &["show", "db"], None, &[]).err.contains("manifest"));
 }
 
 #[test]
@@ -130,8 +140,7 @@ fn moving_a_signed_entry_to_another_path_is_detected() {
     let s = e.store();
     fs::create_dir_all(s.join("dev")).unwrap();
     fs::copy(s.join("prod/key.age"), s.join("dev/key.age")).unwrap();
-    fs::copy(s.join("prod/key.sig"), s.join("dev/key.sig")).unwrap();
-    assert!(pz(&e, &["show", "/dev/key"], None, &[]).err.contains("signature"));
+    assert!(pz(&e, &["show", "/dev/key"], None, &[]).err.contains("manifest"));
 }
 
 #[test]
@@ -159,8 +168,8 @@ fn remote_cannot_add_itself_as_a_signer() {
 fn resign_upgrades_unsigned_stores_after_review() {
     let e = Env::ready();
     e.ok(&["insert", "db"], Some("v"));
-    fs::remove_file(e.store().join("proj/app/db.sig")).unwrap();
-    assert!(pz(&e, &["show", "db"], None, &[]).err.contains("signature"));
+    fs::remove_file(e.store().join(".pazz-manifest")).unwrap();
+    assert!(pz(&e, &["show", "db"], None, &[]).err.contains("manifest"));
     assert!(!pz(&e, &["resign"], None, AGENT).ok, "agents may not resign");
     e.ok(&["resign"], None);
     assert_eq!(e.ok(&["show", "db"], None), "v");

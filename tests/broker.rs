@@ -1,0 +1,251 @@
+//! Broker for an agent running as another OS user. Tests run as one user, so they authorise their own
+//! uid; a second test proves that an unlisted uid is refused.
+#![cfg(unix)]
+mod common;
+use common::*;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+struct Broker {
+    child: Child,
+    sock: PathBuf,
+    _dir: TempDir,
+}
+
+impl Broker {
+    fn start(e: &Env, users: &str, allow: &[&Path]) -> Broker {
+        let dir = tempfile::Builder::new().prefix("pzb").tempdir_in("/tmp").unwrap();
+        let sock = dir.path().join("b.sock");
+        let mut args = vec![
+            "broker".to_string(),
+            "--for".into(),
+            users.into(),
+            "--socket".into(),
+            sock.display().to_string(),
+        ];
+        for a in allow {
+            args.push("--allow".into());
+            args.push(a.display().to_string());
+        }
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let child = e
+            .command(&e.home, &argv, &[])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while !sock.exists() {
+            assert!(t.elapsed() < Duration::from_secs(5), "broker did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Broker { child, sock, _dir: dir }
+    }
+
+    /// Stops the broker and returns its log.
+    fn log(mut self) -> String {
+        let _ = self.child.kill();
+        let o = std::mem::replace(&mut self.child, std::process::Command::new("true").spawn().unwrap())
+            .wait_with_output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stderr).into()
+    }
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+fn me() -> String {
+    unsafe { libc_getuid() }.to_string()
+}
+
+unsafe extern "C" {
+    #[link_name = "getuid"]
+    fn libc_getuid() -> u32;
+}
+
+/// The agent's side: no vaults of its own, only PAZZ_BROKER.
+fn agent(e: &Env, b: &Broker, cwd: &Path, args: &[&str]) -> Out {
+    let agent_home = tempfile::tempdir().unwrap();
+    let o = e.raw_env(
+        cwd,
+        args,
+        None,
+        &[
+            ("PAZZ_BROKER", b.sock.to_str().unwrap()),
+            ("HOME", agent_home.path().to_str().unwrap()),
+            ("PAZZ_DIR", UNSET),
+        ],
+    );
+    Out {
+        ok: o.status.success(),
+        out: String::from_utf8_lossy(&o.stdout).into(),
+        err: String::from_utf8_lossy(&o.stderr).into(),
+    }
+}
+
+fn seeded() -> Env {
+    let e = Env::ready();
+    e.ok(&["insert", "/proj/shared"], Some("shared-value"));
+    e.ok(&["insert", "db-url"], Some("postgres://app-secret"));
+    e.run(&e.dir("proj/other"), &["insert", "other-key"], Some("sibling-secret"));
+    e
+}
+
+#[test]
+fn allowed_agent_gets_only_its_scope_and_parents() {
+    let e = seeded();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let r = agent(
+        &e,
+        &b,
+        &e.dir("proj/app"),
+        &[
+            "run",
+            "--no-mask",
+            "--",
+            "sh",
+            "-c",
+            "echo [$DB_URL][$SHARED][$OTHER_KEY]",
+        ],
+    );
+    assert!(r.ok, "{}", r.err);
+    assert_eq!(r.out.trim(), "[postgres://app-secret][shared-value][]");
+    let log = b.log();
+    assert!(log.contains("released") && log.contains("DB_URL"), "{log}");
+    assert!(
+        !log.contains("app-secret") && !log.contains("shared-value"),
+        "values must never be logged: {log}"
+    );
+}
+
+#[test]
+fn run_through_the_broker_masks_output() {
+    let e = seeded();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "sh", "-c", "echo $DB_URL"]);
+    assert!(
+        r.ok && r.out.contains("***") && !r.out.contains("app-secret"),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn directories_outside_the_allow_list_are_refused() {
+    let e = seeded();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    for cwd in [e.dir("proj/other"), e.dir("proj"), e.home.clone()] {
+        let r = agent(&e, &b, &cwd, &["run", "--no-mask", "--", "true"]);
+        assert!(
+            !r.ok && r.err.contains("not a directory this broker serves"),
+            "{cwd:?}: {}",
+            r.err
+        );
+    }
+    // .. does not escape: the broker canonicalises
+    let sneaky = e.dir("proj/app/../other");
+    assert!(!agent(&e, &b, &sneaky, &["run", "--", "true"]).ok);
+    assert!(b.log().contains("refused"));
+}
+
+#[test]
+fn unlisted_uids_are_refused_by_the_kernel_reported_identity() {
+    let e = seeded();
+    let other = if me() == "0" { "1" } else { "0" };
+    let b = Broker::start(&e, other, &[&e.dir("proj/app")]);
+    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "true"]);
+    assert!(!r.ok && r.err.contains("not allowed"), "{}", r.err);
+}
+
+#[test]
+fn only_run_and_ls_are_available_through_the_broker() {
+    let e = seeded();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    for args in [
+        &["show", "db-url"][..],
+        &["db-url"],
+        &["grep", "x"],
+        &["find", "db"],
+        &["unlock"],
+        &["git", "log"],
+    ] {
+        let r = agent(&e, &b, &e.dir("proj/app"), args);
+        assert!(
+            !r.ok && r.err.contains("only `pazz run` and `pazz ls`"),
+            "{args:?}: {}",
+            r.err
+        );
+    }
+    let r = agent(&e, &b, &e.dir("proj/app"), &["ls"]);
+    assert!(
+        r.ok && r.out.contains("proj/app/db-url") && !r.out.contains("other-key"),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn locked_vault_fails_fast_instead_of_prompting() {
+    let e = seeded();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    e.ok(&["lock"], None);
+    std::thread::sleep(Duration::from_millis(300));
+    let t = Instant::now();
+    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "true"]);
+    assert!(!r.ok && r.err.contains("locked"), "{}", r.err);
+    assert!(t.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn tampered_entries_are_not_released() {
+    let e = seeded();
+    std::fs::write(e.store().join("proj/app/db-url.age"), b"garbage").unwrap();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "true"]);
+    assert!(!r.ok && r.err.contains("manifest"), "{}", r.err);
+}
+
+#[test]
+fn broker_cannot_be_started_from_an_agent_session() {
+    let e = seeded();
+    let o = e.raw_env(
+        &e.home,
+        &[
+            "broker",
+            "--for",
+            &me(),
+            "--allow",
+            e.dir("proj/app").to_str().unwrap(),
+            "--socket",
+            "/tmp/pzb-never.sock",
+        ],
+        None,
+        &[("CLAUDECODE", "1")],
+    );
+    assert!(!o.status.success());
+}
+
+#[test]
+fn garbage_requests_do_not_kill_the_broker() {
+    use std::io::Write;
+    let e = seeded();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let mut s = std::os::unix::net::UnixStream::connect(&b.sock).unwrap();
+    s.write_all(b"not json\n").unwrap();
+    drop(s);
+    let _stalled = std::os::unix::net::UnixStream::connect(&b.sock).unwrap(); // never sends; read timeout frees it
+    let r = agent(
+        &e,
+        &b,
+        &e.dir("proj/app"),
+        &["run", "--no-mask", "--", "sh", "-c", "echo $DB_URL"],
+    );
+    assert!(r.ok && r.out.contains("app-secret"), "{}", r.err);
+}

@@ -1,0 +1,64 @@
+# Running a coding agent as a separate OS user
+
+The leak guards in pazz stop accidents and prompt injection, but an agent that runs as *you* can always reach whatever you can, including an unlocked vault. The only real boundary is the kernel: run the agent under its own account and let it ask a broker, running as you, for the secrets of the projects you allow.
+
+```
+ you (uid 501)                                 agent account (uid 502)
+ ─────────────                                 ───────────────────────
+ pazz unlock                                   claude / codex
+ pazz broker --for pazzagent \        socket     └─ pazz run -- npm test
+     --allow ~/Projects/myapp   ◀──────────────     (PAZZ_BROKER=...)
+   checks peer uid (kernel),                       gets env for myapp's scope only,
+   cwd ∈ allowed dirs, signed manifest,            output masked
+   logs names (never values)
+```
+
+What the agent account **can** get: the values of the scopes under `--allow`, as env vars in processes it starts. That is inherent to letting code use a secret.
+
+What it **cannot** get: your age key or passphrase, other scopes, other vaults, your config, the unlock socket, or anything else in your home directory.
+
+## Setup (macOS)
+
+```sh
+# 1. a standard, non-admin account for agents
+sudo sysadminctl -addUser pazzagent -fullName "Coding agent" -password -
+# 2. let it work on one project (ACL inheritance covers new files)
+chmod +a "pazzagent allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit,read,write,append,execute,delete" ~/Projects/myapp
+# 3. as you
+pazz unlock
+pazz broker --for pazzagent --allow ~/Projects/myapp          # add --confirm to approve each request
+# 4. start the agent as that user
+sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock \
+    sh -c 'cd ~/../'"$USER"'/Projects/myapp && claude'
+```
+
+## Setup (Linux)
+
+```sh
+sudo useradd --create-home --shell /bin/bash pazzagent
+setfacl -R -m u:pazzagent:rwX -m d:u:pazzagent:rwX ~/Projects/myapp
+setfacl -m u:pazzagent:x ~ ~/Projects          # traverse only
+pazz unlock
+pazz broker --for pazzagent --allow ~/Projects/myapp
+sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock bash -c 'cd /home/'"$USER"'/Projects/myapp && codex'
+```
+
+## Check the boundary
+
+Run these as the agent account. Every one must fail:
+
+```sh
+cat ~you/.pazz-store/.identity.age
+ls ~you/Library/Application\ Support/pazz ~you/.config/pazz
+pazz show db-url                       # "only `pazz run` and `pazz ls` are available"
+cd ~you/Projects/other && pazz run -- true   # "not a directory this broker serves"
+```
+
+On macOS, standard accounts share the `staff` group and home directories are often group-readable. pazz writes its files mode 0600 and its socket directory 0700, but other things in your home may be readable. Check with `ls -la ~` and tighten with `chmod 700 ~` if needed.
+
+## Notes
+
+- The broker handles one request at a time with a 5-second read timeout. A misbehaving agent can slow its own requests but cannot get anything more.
+- The broker never asks for passphrases. If a vault locks (TTL), requests fail with `locked` until you `pazz unlock` again.
+- `--confirm` prompts on the broker's terminal for every release, showing the command and the variable names.
+- The broker log (stderr) lists the uid, vault, scope, command and released names. It never lists values.

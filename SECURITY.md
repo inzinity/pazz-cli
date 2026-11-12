@@ -1,63 +1,104 @@
 # Security model
 
-pazz is a password manager whose secondary goal is to let local AI coding agents (Claude Code, Codex, …) *use* secrets without the values landing in the chat transcript. This document states precisely what it protects, what it does not, and why.
+pazz is a password manager whose secondary goal is to let local AI coding agents *use* secrets without the values landing in their transcripts. This document states precisely what is protected, what is not, and why. Material for external reviewers is in [docs/AUDIT.md](docs/AUDIT.md).
 
 ## Reporting
 
-Please report vulnerabilities privately to the maintainer (GitHub security advisory on this repository) rather than in a public issue.
+Please report vulnerabilities privately to the maintainer through a GitHub security advisory on this repository, not in a public issue.
 
 ## Assets
 
-- Secret values (`*.age` files, plaintext only ever in memory).
-- The age identity (X25519 key), stored passphrase-wrapped (scrypt) in the config dir and in the vault repo as `.identity.age`.
-- The integrity of the vault: which values, under which names, readable by whom, written by whom.
+- **Secret values.** They are stored in `*.age` files and are plaintext only in memory.
+- **The age identity** (an X25519 key). It is wrapped with your passphrase (scrypt) and stored in the config dir and, as `.identity.age`, in the vault repo.
+- **The vault's integrity.** This covers which entries exist, what they contain and what they are called, who can read them, and who signs them.
 
 ## Trust boundaries
 
 | Boundary | Strength |
 |---|---|
-| **Another OS user** on the machine | Strong. Agent socket is 0600 in a 0700 directory whose ownership and mode are verified by both sides; config and pins are 0600. |
-| **The git remote** (GitHub, or anyone with push access to it) | Strong for confidentiality and integrity, see below. Not for availability or rollback. |
-| **A cloned / untrusted project directory** | Strong: nothing inside a project can select a vault or a scope. Bindings and scope aliases live only in the user's config. |
-| **A coding agent running as the same OS user** | **Weak, by design.** pazz layers guards that stop accidents and prompt-injected commands, but an agent with arbitrary shell access that deliberately evades them can obtain secrets from an unlocked vault (e.g. by talking to the agent socket directly). |
-| **Malware running as the same OS user** | None while a vault is unlocked. |
-
-The last two rows are inherent to any same-user design: the agent process and the user's own `pazz` invocations are indistinguishable to the kernel. Hard isolation requires running the agent in a sandbox that cannot reach the pazz socket/store, or under a separate OS user.
+| **Another OS user** on the machine | **Strong.** <ul><li>Agent sockets are 0600 in a 0700 directory, and both sides verify ownership and mode.</li><li>The broker authenticates peers by the uid the kernel reports.</li><li>All files pazz writes are 0600.</li></ul> |
+| **The git remote** (GitHub, or anyone with push access) | **Strong** for confidentiality, integrity, deletion and rollback of states this machine has synced. **No protection** for availability. A fresh clone trusts what it receives (trust on first use). |
+| **A cloned or untrusted project directory** | **Strong.** Nothing inside a project can select a vault or a scope. Bindings and scope aliases live only in your config. |
+| **A coding agent running as a separate OS user through `pazz broker`** | **Strong for everything except the scopes you allow.** It can obtain the values of those scopes, because its code uses them. It cannot obtain anything else. See [docs/agent-isolation.md](docs/agent-isolation.md). |
+| **A coding agent running as your own OS user** | **Weak, by design.** Layered guards stop accidents and prompt-injected commands. An agent that deliberately evades them can read any secret in an unlocked vault, for example by talking to the agent socket directly. |
+| **Malware running as your OS user** | **None** while a vault is unlocked. |
 
 ## Controls
 
 ### Cryptography
-- Each secret is an age file (X25519 recipients, ChaCha20-Poly1305). Recipients per directory via `.age-recipients`, nearest file wins.
-- The identity is wrapped with age's scrypt passphrase mode. Unwrapping caps the scrypt work factor at 2^20 so a remote-supplied wrapped key cannot demand unbounded memory. Passphrases under 12 characters produce a warning (the wrapped key is in the repo and can be attacked offline).
-- **Authenticity:** every entry has a detached Ed25519 signature (`name.sig`) over `path ‖ SHA-256(ciphertext) ‖ SHA-256(metadata)`. The signing key is derived from the age identity (`SHA-256("pazz-sign-v1\0" ‖ identity)`), so it never needs storing or syncing. Allowed signers are listed in `.pazz-signers`. Reads, `run`, keyword lookup and metadata display reject anything unsigned or signed by an untrusted key. This prevents a remote from injecting, replacing, moving or relabelling entries.
-- **Trust pin:** a SHA-256 over every `.age-recipients` and `.pazz-signers` file is stored locally (outside the repo). If it changes (pull, manual edit, symlink) pazz refuses to encrypt, sign, read or push until the user reviews and runs `pazz trust`. A store without a pin is only usable while empty.
+
+**Confidentiality**
+- Each entry is an age file (X25519 recipients, ChaCha20-Poly1305).
+- Recipients come from the nearest `.age-recipients` file.
+
+**The wrapped identity**
+- The identity is wrapped with age's scrypt passphrase mode.
+- Unwrapping caps the work factor at 2^20, so a wrapped key supplied by a remote cannot demand unbounded memory.
+- Passphrases under 12 characters produce a warning, because the wrapped key is in the repo and can be attacked offline.
+
+**Signed manifest**
+
+`.pazz-manifest` maps each entry path to `SHA-256(ciphertext) ‖ SHA-256(metadata)`. It also carries one version counter per device, and the whole document is Ed25519-signed (`.pazz-manifest.sig`). The signing key is derived from the age identity (`SHA-256("pazz-sign-v1\0" ‖ identity)`), so it never has to be stored or synced. Trusted signers are listed in `.pazz-signers`.
+
+What the manifest guarantees:
+- **Unsigned entries are never used.** An entry that is not in the manifest, or whose hash differs, is never read, exported by `run`, listed or released by the broker. A remote therefore cannot inject, replace, move or relabel entries.
+- **Rollback is detected.** Each machine records the highest counters it has confirmed on the remote (`manifest.acked`, kept locally). A remote manifest with lower counters is a replay of an older state and is refused, both at sync and at every later read.
+- **Deletion is detected.** At sync, an entry that both sides' manifests still list but that vanished from disk is refused. `pazz verify` reports any mismatch between disk and manifest.
+- **Concurrent edits still merge.** When two machines both changed the vault, `pazz sync` lets git keep either manifest, rebuilds the manifest from entries that one side's signed manifest vouches for, and re-signs it.
+
+**Trust pin**
+- A SHA-256 over every `.age-recipients` and `.pazz-signers` file is stored locally.
+- If either changes, through a pull, a manual edit or a symlink, pazz refuses to encrypt, sign, read or push until you review the change and run `pazz trust`.
+- A store without a pin is usable only while it is empty.
 
 ### Agent process (`pazz unlock`)
-- Holds the decrypted identity in memory only; it is passed to the agent over stdin, never argv/env/disk.
-- Core dumps disabled (`RLIMIT_CORE=0`), `PR_SET_DUMPABLE=0` on Linux, `PT_DENY_ATTACH` on macOS.
-- TTL uses wall-clock time, so sleep does not extend it. `pazz lock` ends it immediately.
-- One thread per connection, 16 MiB request cap.
+- Holds the decrypted identity in memory only. The identity reaches the process over stdin, never through argv, environment variables or disk.
+- Core dumps are disabled (`RLIMIT_CORE=0`). Debugger attach is blocked with `PR_SET_DUMPABLE=0` on Linux and `PT_DENY_ATTACH` on macOS.
+- The TTL uses wall-clock time, so sleep doesn't extend it.
+- Each connection gets its own thread, with a 16 MiB request cap.
 
-### Leak guards for coding agents (best effort)
-- **Reveal gate:** `show`, `grep`, `edit`, clipboard, printing `generate` and `run --no-mask` refuse inside an agent session (detected via `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX*`, `PAZZ_AGENT`), and outside one without a terminal unless `PAZZ_REVEAL=1`. Overrides and `PAZZ_PASSPHRASE_STDIN` are ignored in agent sessions.
-- **Scope confinement:** in agent sessions every path must be in the current scope, a parent, or a child; sibling projects are unreachable even with `/absolute` paths; `ls /`, directory removal and access-rule changes (`bind`, `scope`, `init`, `trust`, `resign`, `vault add/rm`) are refused.
-- **Masked `run`:** output is rewritten byte-for-byte to hide each value, each line of multi-line values, and their reversed, base64/base64url, URL-encoded, hex and JSON-escaped forms.
-- **Env-name denylist:** secret names that would become `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS`, `BASH_ENV`, proxy, CA-bundle, toolchain and similar variables are never exported by `run`.
-- **Claude Code hook / Codex rules:** `pazz guard claude|codex` installs a PreToolUse hook on every tool (`pazz hook`) and Codex `forbidden` rules. The hook removes quoting before matching, refuses indirection (`$VAR` as a command, `eval`, `xargs`, `source`), environment stripping (`env -i/-u`, `unset <marker>`), any `pazz` subcommand outside an allow-list, encoders after `pazz run`, and any reference to store, identity, config or socket paths.
-- **Untrusted text:** names and metadata are printed with control characters replaced, so a hostile remote cannot inject terminal escapes.
+### Broker (`pazz broker`)
+- **Who can ask:**
+  - The peer is identified by the uid the kernel reports.
+  - Only uids given with `--for` are answered.
+- **What can be released:**
+  - The requested directory is canonicalised and must lie under an `--allow` directory.
+  - Only that directory's scope chain is released, after manifest verification and the env-name denylist.
+- **Hardening:**
+  - The broker never prompts for passphrases.
+  - Requests are capped at 64 KiB and time out after 5 seconds.
+  - Every release is logged with names only, never values.
+  - `--confirm` requires approval on the broker's terminal.
 
-**Every item in this section can be defeated by an agent that sets out to do so.** They exist to make the safe path the easy path and to stop accidents and prompt injection, not to contain a hostile process running as you.
+### Leak guards for agents running as you (best effort)
+- **Reveal gate.** These commands refuse to run inside an agent session: `show`, `grep`, `edit`, clipboard copy, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX*` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.
+- **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /` and removing directories are refused. Changing access rules is refused: `bind`, `scope`, `init`, `trust`, `resign`, `vault add` and `vault rm`.
+- **Masked `run`.** The command's output is rewritten byte for byte, hiding each value, each line of a multi-line value, and their reversed, base64, URL-encoded, hex and JSON-escaped forms.
+- **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV`, or proxy, CA-bundle and toolchain variables, are never exported.
+- **Claude Code hook and Codex rules.** The hook:
+  - removes quoting before matching;
+  - refuses indirection: `$VAR` as the command, `eval`, `xargs`, `source`;
+  - refuses environment stripping: `env -i`, `env -u`, `unset` of a marker variable;
+  - refuses `pazz` subcommands outside an allow-list;
+  - refuses encoders after `pazz run`;
+  - refuses any path into the store, identity, config or socket.
+- **Untrusted text.** Names and metadata from the vault are printed with control characters replaced.
+
+**Every item in this section can be defeated by an agent that sets out to do so.** Use the broker for a real boundary.
 
 ### Store hygiene
-- Path components may not be empty, start with `.`, or contain `\`, `:` or NUL; symlinks anywhere under the store are refused for reads and writes; writes go through an exclusively created random temp file then rename.
-- Secret files over 1 MiB and metadata over 64 KiB are refused; `generate` length is 1–1024.
-- `git clone -- <url>` prevents option injection; all external programs are run with argument vectors, never a shell.
+- **Names:** path components may not be empty, start with `.`, or contain `\`, `:` or NUL.
+- **Symlinks:** a symlink anywhere under the store is refused for both reads and writes.
+- **Writes:** each write goes to an exclusively created random temp file, which is then renamed into place.
+- **Size limits:** entries over 1 MiB and metadata over 64 KiB are refused. `generate` accepts lengths from 1 to 1024.
+- **External programs:** `git clone -- <url>` prevents option injection. All external programs run with argument vectors, never through a shell.
 
 ## Known limitations
-- **Rollback and deletion:** someone with push access can delete entries or restore an older, validly signed version of an entry. Protect the remote with branch protection and review `pazz git log` after pulls.
-- **Metadata is public to repo readers:** names, directory structure, keywords, descriptions, file sizes and commit times are plaintext.
-- **Revocation** does not hide old secrets from a removed recipient; rotate values.
-- **Same-user agents**: see trust boundaries. Masking cannot catch arbitrary transformations (e.g. `${VAR%?}`, embedding inside other encoded data); env vars of a running child are readable by same-user processes.
-- **Single signer per vault by default.** Shared sub-folders accept only signatures listed in `.pazz-signers` (yours); multi-writer sharing needs the other party's signer key added and trusted.
-- **Windows** builds in CI but has not been tested or reviewed; named-pipe ACLs and pipe-name squatting are unverified. Treat Windows as unsupported for security purposes.
-- No third-party audit has been performed.
+- **Trust on first use.** `init --remote` trusts the recipients, signers and manifest it clones. Verify `.pazz-signers` against your other machine (`pazz git show HEAD:.pazz-signers`) if the remote might already be compromised.
+- **Rollback detection needs history.** A machine detects only replays older than the state it last synced. A machine that was offline while the attacker acted has nothing to compare against.
+- **Metadata is visible to anyone with the repo.** Names, directory structure, keywords, descriptions, file sizes and commit times are plaintext.
+- **Revoking a recipient doesn't hide old secrets** from them. Rotate the values.
+- **One signer by default.** Shared sub-folders accept only signers listed in the root `.pazz-signers`, so other writers need to be added and trusted.
+- **Masking is not complete.** It cannot catch arbitrary transformations, such as `${VAR%?}` or a value embedded inside other encoded data. The environment variables of a running child process are readable by processes of the same user.
+- **Windows** builds in CI but has not been tested or reviewed. Treat it as unsupported for security purposes.
+- **No independent third-party audit has been performed.**

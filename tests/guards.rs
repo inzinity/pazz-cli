@@ -312,7 +312,7 @@ fn recipient_changes_pulled_from_a_remote_are_flagged_and_not_pushed() {
     g(&["push", "-q"]);
 
     let r = pz(&b, &["sync"], None, &[]);
-    assert!(!r.ok && r.err.contains("recipients"), "{}", r.err);
+    assert!(!r.ok && r.err.contains("who can read or sign"), "{}", r.err);
     assert!(!pz(&b, &["insert", "leak"], Some("v"), &[]).ok);
 }
 

@@ -1,5 +1,5 @@
 use crate::cli::{ScopeCmd, VaultCmd};
-use crate::{agent, crypto, guard, store, vault};
+use crate::{agent, crypto, guard, manifest, store, vault};
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, bail};
 use std::process::Command;
@@ -140,7 +140,18 @@ pub fn init(
         std::fs::create_dir_all(idp.parent().unwrap())?;
         store::write_private(&idp, &wrapped)?;
         std::fs::copy(dir.join(store::STORE_PUBKEY), store::pubkey_path()).context("remote store has no public key")?;
+        // trust on first use: whoever is in the cloned signer/recipient lists now, and the manifest they signed
         store::set_pin()?;
+        store::git_setup()?;
+        let m = manifest::load()?;
+        let problems = manifest::audit(&m);
+        if !problems.is_empty() {
+            bail!(
+                "cloned vault is inconsistent with its signed manifest:\n{}",
+                problems.join("\n")
+            );
+        }
+        manifest::ack(&m.clock)?;
         eprintln!("store cloned; run `pazz unlock`");
         return Ok(());
     }
@@ -206,6 +217,9 @@ pub fn init(
         store::git(&["init", "-q", "-b", "main"])?;
     }
     store::set_pin()?;
+    store::cache_identity(&id);
+    store::git_setup()?;
+    manifest::store_sealed(manifest::seal(manifest::Manifest::default())?)?;
     store::commit("init pazz store");
     if let Some(repo) = github {
         let ok = Command::new("gh")
@@ -255,6 +269,8 @@ pub fn sync_one() -> Result<()> {
     if git(&["remote"])?.trim().is_empty() {
         bail!("no remote; add one with `pazz git remote add origin <url>`");
     }
+    store::git_setup()?;
+    let local = manifest::load()?;
     if git(&["pull", "--rebase"]).is_err() {
         let files = git(&["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
         let _ = git(&["rebase", "--abort"]);
@@ -263,12 +279,76 @@ pub fn sync_one() -> Result<()> {
             files.trim()
         );
     }
+    manifest::invalidate();
     if !store::pin_matches() {
         bail!(
-            "pulled changes alter who can read new secrets (.age-recipients). Not pushing. Review with `pazz git log -p`, then `pazz trust` if expected"
+            "pulled changes alter who can read or sign this vault. Not pushing. Review with `pazz git log -p`, then `pazz trust` if expected"
         );
     }
+    let remote = match (
+        git(&["show", &format!("@{{u}}:{}", manifest::FILE)]),
+        git(&["show", &format!("@{{u}}:{}", manifest::SIG)]),
+    ) {
+        (Ok(json), Ok(sig)) => {
+            let r = manifest::parse_verified(json.as_bytes(), sig.as_bytes())?;
+            manifest::check_not_rolled_back(&r)?;
+            r
+        }
+        _ => manifest::Manifest::default(),
+    };
+    // every entry now on disk must be vouched for by one side's signed manifest, and nothing both sides
+    // still list may have vanished
+    let mut merged = manifest::Manifest {
+        clock: manifest::merge_clocks(&local.clock, &remote.clock),
+        ..Default::default()
+    };
+    for p in store::disk_entries("") {
+        let h = store::entry_hash_on_disk(&p)?;
+        if local.entries.get(&p) == Some(&h) || remote.entries.get(&p) == Some(&h) {
+            merged.entries.insert(p, h);
+        } else {
+            bail!(
+                "{}: content signed by neither this machine nor the remote (tampered?). Not pushing",
+                guard::clean(&p)
+            );
+        }
+    }
+    for p in local.entries.keys() {
+        if remote.entries.contains_key(p) && !merged.entries.contains_key(p) {
+            bail!(
+                "{}: deleted on the remote without a signed change (tampered?). Not pushing",
+                guard::clean(p)
+            );
+        }
+    }
+    let on_disk = manifest::load().ok();
+    let current = on_disk
+        .as_ref()
+        .is_some_and(|m| m.entries == merged.entries && manifest::covers(&m.clock, &merged.clock));
+    if !current {
+        manifest::invalidate();
+        manifest::store_sealed(manifest::seal(merged)?)?;
+        store::commit("merge vault manifest");
+    }
     git(&["push"])?;
+    manifest::ack(&manifest::load()?.clock)?;
+    Ok(())
+}
+
+pub fn verify() -> Result<()> {
+    let m = manifest::load()?;
+    let problems = manifest::audit(&m);
+    for p in &problems {
+        println!("{}", guard::clean(p));
+    }
+    if !problems.is_empty() {
+        bail!("{} problem(s) in vault {}", problems.len(), vault::current().name);
+    }
+    eprintln!(
+        "vault {}: {} entries, all signed and present",
+        vault::current().name,
+        m.entries.len()
+    );
     Ok(())
 }
 

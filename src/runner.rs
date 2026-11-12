@@ -60,9 +60,14 @@ pub fn run_with_secrets(cmd: &[String], mask: bool) -> Result<()> {
     if vault::is_multi() {
         eprintln!("[pazz] vault: {}", vault::current().name);
     }
+    exec(cmd, &secrets, mask)
+}
+
+/// Runs `cmd` with `secrets` in its environment, masking them in its output; exits with its status.
+pub fn exec(cmd: &[String], secrets: &[(String, Zeroizing<String>)], mask: bool) -> Result<()> {
     let mut c = Command::new(&cmd[0]);
     c.args(&cmd[1..]);
-    for (k, v) in &secrets {
+    for (k, v) in secrets {
         c.env(k, v.as_str());
     }
     if !mask {

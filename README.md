@@ -2,10 +2,10 @@
 
 A `pass`-style password manager for the terminal, built for people who work with AI coding agents.
 
-- **Encrypted and signed**: each secret is an [age](https://age-encryption.org) file with an Ed25519 signature, in a git repo you own.
+- **Encrypted and signed**: each secret is an [age](https://age-encryption.org) file, listed in an Ed25519-signed manifest that also catches rollback and deletion, in a git repo you own.
 - **Scoped by directory**: secrets belong to the project they are used in; children inherit, siblings never see each other.
 - **Separate vaults**: personal, employer and client secrets live in separate repos with separate keys and passphrases.
-- **Agent-friendly**: Claude Code, Codex and other local agents can *use* secrets through `pazz run` without the values being printed into the chat.
+- **Agent-friendly**: Claude Code, Codex and other local agents can *use* secrets through `pazz run` without the values being printed into the chat, and can be isolated as a separate OS user with `pazz broker`.
 - **Synced via git** across all your machines.
 
 Status: pre-1.0, macOS and Linux. Read [SECURITY.md](SECURITY.md) for exactly what is and is not protected.
@@ -15,10 +15,10 @@ Status: pre-1.0, macOS and Linux. Read [SECURITY.md](SECURITY.md) for exactly wh
 1. Replace `pass`: same hierarchy and verbs, no GPG, no bash.
 2. Keep secrets out of AI transcripts in normal use, and make the safe path (`pazz run`) the easy one.
 3. Keep unrelated worlds (personal / work / client) apart, with no accidental crossover.
-4. Make a stolen or hostile git remote unable to read, inject, swap or relabel secrets.
+4. Make a stolen or hostile git remote unable to read, inject, swap, relabel, silently delete or roll back secrets.
 5. Stay small and auditable: one Rust binary, age + Ed25519, no network except `git`/`gh`.
 
-Non-goals: containing a deliberately hostile process that runs as your user, team permission management, a cloud service, a GUI.
+Non-goals: containing a deliberately hostile process that runs as your user (run agents as another user with `pazz broker` instead), team permission management, a cloud service, a GUI.
 
 ## Install
 
@@ -94,6 +94,15 @@ ask me to run: pazz unlock
 
 Inside an agent session pazz refuses to print values (`show`, `grep`, `edit`, clipboard, printing `generate`, `run --no-mask`), confines the agent to the current scope, its parents and children, and refuses access-rule changes. Values in `run` output are masked, including common encodings. These guards stop accidents and prompt injection; they do **not** contain an agent determined to evade them, because it runs as you. See [SECURITY.md](SECURITY.md).
 
+### Strong isolation
+
+For a real boundary, run the agent as a separate OS user and let `pazz broker` (running as you) release only the scopes of directories you allow. Setup and verification steps are in [docs/agent-isolation.md](docs/agent-isolation.md).
+
+```
+pazz broker --for pazzagent --allow ~/Projects/myapp [--confirm]
+# in the agent account:  PAZZ_BROKER=/tmp/pazz-broker-<your uid>/broker.sock pazz run -- npm test
+```
+
 Don't type secrets into the agent chat. Enter them yourself with `pazz insert` in a terminal, or let the agent create them with `generate -q`.
 
 ## Syncing
@@ -106,7 +115,7 @@ pazz sync --all      # every vault
 Changes are committed locally at once; nothing is pushed until you sync (schedule it with cron/launchd if you like).
 - **Conflicts** (same secret changed on two machines): the rebase is aborted, files are listed, your version stays. Re-enter the one you want with `pazz insert -f`.
 - **Trust changes**: if a pull changes who can read (`.age-recipients`) or write (`.pazz-signers`), pazz stops: no push, no reads or writes, until you review `pazz git log -p` and run `pazz trust`.
-- **Tampering**: entries not signed by a trusted key are rejected.
+- **Tampering, rollback, deletion**: the vault manifest is signed and versioned per device. Entries it doesn't vouch for are never used, a replay of an older state or a silent deletion stops `sync`, and `pazz verify` checks everything on disk.
 
 ## Commands
 
@@ -122,8 +131,9 @@ Changes are committed locally at once; nothing is pushed until you sync (schedul
 | `find`, `grep`, `info`, `tag` | discovery |
 | `rm [-r] [-f]`, `mv`, `cp` | manage (metadata and signatures follow) |
 | `run [--no-mask] -- CMD` | run with scope secrets as env vars |
-| `git …`, `sync [--all]` | git in the vault; every change auto-commits |
-| `trust`, `resign` | accept reviewed recipient/signer changes; re-sign every entry |
+| `git …`, `sync [--all]` | git in the vault; every change auto-commits; sync merges and re-signs the manifest |
+| `trust`, `resign`, `verify` | accept reviewed recipient/signer changes; re-sign the vault as it is; check disk against the signed manifest |
+| `broker --for USER --allow DIR… [--confirm]` | serve an agent running as another OS user |
 | `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
 | `guard claude [--user]`, `guard codex`, `hook` | agent guards |
 | `completions SHELL` | shell completions |
@@ -138,6 +148,7 @@ src/
   ops.rs      secret commands      runner.rs  `pazz run` and masking
   admin.rs    init, vaults, sync   store.rs   paths, signing, trust pin, metadata
   crypto.rs   age + Ed25519        agent.rs   unlock agent and socket
+  manifest.rs signed manifest      broker.rs  separate-user broker
   vault.rs    config, bindings     guard.rs   agent detection, hook, installers
 tests/        integration tests (isolated HOME, sockets and git per test)
 ```
@@ -148,8 +159,8 @@ tests/        integration tests (isolated HOME, sockets and git per test)
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-150 tests: 10 unit and 140 integration across `cli` (pass parity, scopes, sync, recipients), `vaults` (isolation and bindings), `guards` (leak guards, masking, hook, installers, sync safety) and `audit` (regressions for every finding of the security review). CI runs fmt, clippy, tests on Linux and macOS, a Windows build, and `cargo audit`.
+Integration tests run with an isolated HOME, sockets and git per test: `cli` (pass parity, scopes, sync, recipients), `vaults` (isolation, bindings), `guards` (leak guards, masking, hook, installers), `rollback` (manifest, rollback, deletion, merges), `broker` (separate-user isolation) and `audit` (a regression test per security-review finding). CI runs fmt, clippy, tests on Linux and macOS, a Windows build and `cargo audit`. See [docs/AUDIT.md](docs/AUDIT.md) for reviewers.
 
 ## License
 
-Not yet chosen.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.

@@ -99,6 +99,7 @@ const SAFE_SUBCOMMANDS: &[&str] = &[
     "cp",
     "copy",
     "sync",
+    "verify",
     "status",
     "which",
     "lock",

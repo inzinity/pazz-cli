@@ -1,0 +1,76 @@
+# Audit package
+
+Material for an external security review. Read [SECURITY.md](../SECURITY.md) first: it defines assets, trust boundaries and known limitations. Findings that contradict SECURITY.md are the most valuable.
+
+## Scope
+
+In scope: everything under `src/`, the on-disk and on-wire formats below, the CLI's behaviour as a security boundary, and the claims in `README.md`, `SECURITY.md` and `docs/agent-isolation.md`.
+
+Out of scope: the `age`, `ed25519-dalek`, `sha2` and `interprocess` crates themselves (but not how pazz uses them), Windows (not supported for security purposes), and the user's git host.
+
+## Build and test
+
+```
+cargo build --locked
+cargo test --locked          # isolated HOME, sockets and git per test; never touches the real user's files
+cargo clippy --all-targets -- -D warnings
+```
+
+Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and broker.
+
+## Architecture
+
+| Module | Responsibility | Security-relevant |
+|---|---|---|
+| `crypto.rs` | age encrypt/decrypt, scrypt-wrapped identity, Ed25519 derived signing key | key derivation, work-factor cap |
+| `manifest.rs` | signed vault manifest, per-device clocks, rollback check | authenticity, rollback, deletion |
+| `store.rs` | paths, name validation, symlink refusal, trust pin, metadata, writes | path traversal, TOCTOU, pin |
+| `agent.rs` | `pazz unlock` daemon holding the identity; decrypt/sign over a unix socket | socket perms, process hardening |
+| `broker.rs` | serves an agent running as another OS user | peer uid check, allow-list, cwd canonicalisation |
+| `runner.rs` | `pazz run`: env injection, env-name denylist, output masking | injection, masking |
+| `guard.rs` | agent-session detection, reveal gate, PreToolUse hook, installers | best-effort controls |
+| `vault.rs` | config, directory to vault bindings, scope aliases | vault selection |
+| `admin.rs` | init/clone, sync and manifest merge, verify | merge logic, TOFU |
+| `ops.rs` | user commands | agent scope confinement |
+
+## Formats
+
+**Entry**: `<scope>/<name>.age` (binary age, X25519 recipients from the nearest `.age-recipients`) and an optional `<name>.meta` (JSON `{keywords, description}`, plaintext).
+
+**Manifest**: `.pazz-manifest` is JSON `{"clock": {device_id: u64}, "entries": {path: hex(SHA-256(ct)) ‖ hex(SHA-256(meta))}}`. `.pazz-manifest.sig` is base64 Ed25519 over `"pazz-manifest-v1\0" ‖ json_bytes`, verified with the keys in the root `.pazz-signers`.
+
+**Signing key**: `SigningKey::from_bytes(SHA-256("pazz-sign-v1\0" ‖ age_identity_bech32))`.
+
+**Local state** (config dir, never synced), all files 0600:
+- `identity.age`, the wrapped identity;
+- `recipients.pin`, a SHA-256 over every recipients and signers file;
+- `manifest.acked`, the highest clock this machine has confirmed on the remote;
+- `device.id`.
+
+**Agent socket**: `$XDG_RUNTIME_DIR` or `/tmp/pazz-<uid>`, then `/pazz/<vault>.sock`. It carries line-delimited JSON with these ops:
+- `ping` returns seconds left;
+- `decrypt` takes b64 ciphertext and returns b64 plaintext;
+- `sign` takes a b64 message and returns a b64 signature;
+- `signer` returns the public signer key;
+- `lock` stops the agent.
+
+**Broker socket**: default `/tmp/pazz-broker-<uid>/broker.sock`, mode 0666 in a 0711 directory. Requests are `{op: env|ls, cwd, argv}`. The peer uid comes from `getpeereid`/`SO_PEERCRED`.
+
+## Questions we would like answered
+
+1. Can a party with push access to the remote get a machine to accept content, metadata, a deletion or an older state that the vault key did not sign for that machine's current state? Look closely at `admin::sync_one` (merge of local and remote manifests) and the TOFU in `init --remote`.
+2. Can a process running as a *different* user obtain any secret, or influence which secret is released, through the agent socket, the broker, `/tmp` paths or files in the store?
+3. Can a cloned project directory, or a hostile `.gitattributes`, `.age-recipients`, `.pazz-signers` or metadata in the remote, change which vault, scope or recipients are used?
+4. Is the signing-key derivation from the age identity sound (domain separation, no cross-protocol use)?
+5. Are there panics, unbounded allocations or blocking behaviours reachable from remote content or another local user?
+6. Does any message, log line or error include secret values? The broker log must contain names only.
+7. Is anything claimed in the documentation not actually enforced?
+
+## Prior reviews
+
+| Date | Reviewer | Result |
+|---|---|---|
+| 2026-11 | AI-assisted adversarial review (not independent) | 12 findings, all fixed; each has a regression test in `tests/audit.rs` |
+| 2026-11 | AI-assisted adversarial review, round 2 | see `CHANGELOG.md` |
+
+No independent third-party audit has been performed yet.

@@ -1,4 +1,4 @@
-use crate::{agent, crypto};
+use crate::{agent, crypto, manifest};
 use age::secrecy::SecretString;
 use age::x25519;
 use anyhow::{Context, Result, anyhow, bail};
@@ -179,7 +179,7 @@ pub fn set_pin() -> Result<()> {
 pub fn pin_matches() -> bool {
     match fs::read_to_string(pin_path()) {
         Ok(p) => p.trim() == recipients_digest(),
-        Err(_) => all_secrets("").is_empty(),
+        Err(_) => disk_entries("").is_empty(),
     }
 }
 
@@ -226,19 +226,25 @@ pub fn recipients_for(path: &str) -> Result<Vec<x25519::Recipient>> {
         .collect()
 }
 
-fn signers_for(path: &str) -> Result<Vec<ed25519_dalek::VerifyingKey>> {
+/// Keys allowed to sign this vault's manifest (root `.pazz-signers`, covered by the trust pin).
+pub fn root_signers() -> Result<Vec<ed25519_dalek::VerifyingKey>> {
     check_pin()?;
-    nearest_list(path, SIGNERS)?
-        .iter()
-        .map(|l| crypto::parse_signer(l))
-        .collect()
+    let f = store_dir().join(SIGNERS);
+    reject_symlinks(&f)?;
+    let keys: Vec<_> = fs::read_to_string(&f)
+        .context("vault has no .pazz-signers; run `pazz resign`")?
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(crypto::parse_signer)
+        .collect::<Result<_>>()?;
+    if keys.is_empty() {
+        bail!("no trusted signers in .pazz-signers");
+    }
+    Ok(keys)
 }
 
-pub fn sig_file(path: &str) -> PathBuf {
-    store_dir().join(format!("{path}.sig"))
-}
-
-fn read_capped(p: &Path, cap: u64) -> Result<Vec<u8>> {
+pub fn read_capped(p: &Path, cap: u64) -> Result<Vec<u8>> {
     reject_symlinks(p)?;
     let m = fs::symlink_metadata(p).with_context(|| format!("{} missing", p.display()))?;
     if m.len() > cap {
@@ -247,23 +253,16 @@ fn read_capped(p: &Path, cap: u64) -> Result<Vec<u8>> {
     Ok(fs::read(p)?)
 }
 
-/// What a signature covers: the store path (so files can't be moved), the ciphertext, and the
-/// plaintext metadata (so keywords/descriptions can't be swapped to redirect lookups).
-fn signed_message(path: &str, ct: &[u8], meta: &[u8]) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
-    let mut m = b"pazz-sig-v1\0".to_vec();
-    m.extend_from_slice(path.as_bytes());
-    m.push(0);
-    m.extend_from_slice(&Sha256::digest(ct));
-    m.extend_from_slice(&Sha256::digest(meta));
-    m
-}
-
 fn meta_bytes(path: &str) -> Result<Vec<u8>> {
     match fs::symlink_metadata(meta_file(path)) {
         Ok(_) => read_capped(&meta_file(path), 64 << 10),
         Err(_) => Ok(Vec::new()),
     }
+}
+
+pub fn entry_hash_on_disk(path: &str) -> Result<String> {
+    let ct = read_capped(&file(path), MAX_SECRET_FILE)?;
+    Ok(manifest::entry_hash(&ct, &meta_bytes(path)?))
 }
 
 pub fn own_signer() -> Result<String> {
@@ -274,7 +273,7 @@ pub fn own_signer() -> Result<String> {
     }
 }
 
-fn sign_msg(msg: &[u8]) -> Result<[u8; 64]> {
+pub fn sign_msg(msg: &[u8]) -> Result<[u8; 64]> {
     if agent::is_unlocked() {
         agent::sign(msg)
     } else {
@@ -282,56 +281,75 @@ fn sign_msg(msg: &[u8]) -> Result<[u8; 64]> {
     }
 }
 
-fn write_sig(path: &str, sig: &[u8; 64]) -> Result<()> {
-    use base64::Engine;
-    write_private(
-        &sig_file(path),
-        base64::engine::general_purpose::STANDARD.encode(sig).as_bytes(),
-    )
-}
-
-/// Signs what is on disk for `path`. Needs the key (agent or passphrase).
-pub fn sign_entry(path: &str) -> Result<()> {
-    let ct = read_capped(&file(path), MAX_SECRET_FILE)?;
-    write_sig(path, &sign_msg(&signed_message(path, &ct, &meta_bytes(path)?))?)
-}
-
-/// Rejects anything not signed by a trusted signer: a remote can't inject, swap, move or relabel secrets.
+/// Only entries recorded in the signed manifest, with matching content, are ever used.
 pub fn verify_entry(path: &str) -> Result<Vec<u8>> {
-    use base64::Engine;
     let ct = read_capped(&file(path), MAX_SECRET_FILE)?;
-    let sig = read_capped(&sig_file(path), 1024)
-        .ok()
-        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b.trim_ascii()).ok())
-        .unwrap_or_default();
-    let msg = signed_message(path, &ct, &meta_bytes(path)?);
-    if !crypto::verify(&signers_for(path)?, &msg, &sig) {
-        bail!(
-            "{path}: missing or invalid signature; it was not written by a trusted key (tampered remote?). Inspect with `pazz git log -p -- '{path}.*'`"
-        );
+    let m = manifest::load()?;
+    match m.entries.get(path) {
+        Some(want) if *want == manifest::entry_hash(&ct, &meta_bytes(path)?) => Ok(ct),
+        Some(_) => {
+            bail!("{path}: content does not match the signed manifest (tampered or rolled back?); see `pazz verify`")
+        }
+        None => bail!("{path}: not in the signed manifest (not written by a trusted key); see `pazz verify`"),
     }
-    Ok(ct)
 }
 
 pub fn write(path: &str, plaintext: &[u8]) -> Result<()> {
-    signers_for(path)?;
     let ct = crypto::encrypt(&recipients_for(path)?, plaintext)?;
     let f = file(path);
     reject_symlinks(&f)?;
+    let mut m = manifest::load()?;
+    m.entries
+        .insert(path.to_string(), manifest::entry_hash(&ct, &meta_bytes(path)?));
+    let sealed = manifest::seal(m)?;
     fs::create_dir_all(f.parent().context("bad path")?)?;
     reject_symlinks(&f)?;
-    // sign before writing anything, so a missing key never leaves an unsigned file behind
-    let sig = sign_msg(&signed_message(path, &ct, &meta_bytes(path)?))?;
     write_private(&f, &ct)?;
-    write_sig(path, &sig)
+    manifest::store_sealed(sealed)
 }
 
 pub fn remove(path: &str) -> Result<()> {
-    reject_symlinks(&file(path))?;
-    fs::remove_file(file(path))?;
-    let _ = fs::remove_file(meta_file(path));
-    let _ = fs::remove_file(sig_file(path));
+    remove_many(&[path.to_string()])
+}
+
+/// Removes every entry below `prefix` (never the vault root).
+pub fn remove_dir(prefix: &str) -> Result<()> {
+    if prefix.is_empty() {
+        bail!("refusing to remove the whole vault");
+    }
+    remove_many(&all_secrets(prefix))?;
+    let dir = store_dir().join(prefix);
+    reject_symlinks(&dir)?;
+    let _ = fs::remove_dir_all(dir);
     Ok(())
+}
+
+fn remove_many(paths: &[String]) -> Result<()> {
+    let mut m = manifest::load()?;
+    for p in paths {
+        reject_symlinks(&file(p))?;
+        m.entries.remove(p);
+    }
+    let sealed = manifest::seal(m)?;
+    for p in paths {
+        fs::remove_file(file(p))?;
+        let _ = fs::remove_file(meta_file(p));
+    }
+    manifest::store_sealed(sealed)
+}
+
+/// Re-signs the vault as it is on disk now. Only after a human has reviewed it.
+pub fn reseal_from_disk() -> Result<()> {
+    let mut m = manifest::Manifest {
+        clock: manifest::load().map(|m| m.clock).unwrap_or_default(),
+        ..Default::default()
+    };
+    m.clock = manifest::merge_clocks(&m.clock, &manifest::acked());
+    for p in disk_entries("") {
+        m.entries.insert(p.clone(), entry_hash_on_disk(&p)?);
+    }
+    manifest::invalidate();
+    manifest::store_sealed(manifest::seal(m)?)
 }
 
 /// Writes via an exclusively-created random temp file (0600) and renames over the target, so a
@@ -365,7 +383,17 @@ pub fn read(path: &str) -> Result<Zeroizing<Vec<u8>>> {
     decrypt(&ct)
 }
 
+static NO_PROMPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For long-running services: fail instead of waiting for a passphrase.
+pub fn forbid_prompts() {
+    NO_PROMPTS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 pub fn prompt_passphrase(prompt: &str) -> Result<SecretString> {
+    if NO_PROMPTS.load(std::sync::atomic::Ordering::SeqCst) {
+        bail!("vault is locked; run `pazz unlock` (the broker never asks for passphrases)");
+    }
     // an agent session must never be able to feed a passphrase through its own stdin
     if std::env::var_os("PAZZ_PASSPHRASE_STDIN").is_some() && !crate::guard::agent_session() {
         let mut l = String::new();
@@ -388,6 +416,11 @@ pub fn load_identity() -> Result<x25519::Identity> {
 static LOCAL_IDENTITY: std::sync::Mutex<Option<(String, x25519::Identity)>> = std::sync::Mutex::new(None);
 
 /// The key for this vault when no agent is running: asks once per process.
+/// Lets `init` use the identity it just created without asking for the passphrase again.
+pub fn cache_identity(id: &x25519::Identity) {
+    *LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = Some((crate::vault::current().name, id.clone()));
+}
+
 pub fn identity() -> Result<x25519::Identity> {
     let name = crate::vault::current().name;
     let mut g = LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner());
@@ -408,7 +441,8 @@ pub fn decrypt(ct: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     crypto::decrypt(&identity()?, ct)
 }
 
-pub fn all_secrets(prefix: &str) -> Vec<String> {
+/// Secret files on disk under `prefix`, trusted or not.
+pub fn disk_entries(prefix: &str) -> Vec<String> {
     let root = store_dir();
     let base = if prefix.is_empty() {
         root.clone()
@@ -428,6 +462,15 @@ pub fn all_secrets(prefix: &str) -> Vec<String> {
         .collect();
     v.sort();
     v
+}
+
+/// Entries under `prefix` that the signed manifest vouches for and that exist on disk.
+pub fn all_secrets(prefix: &str) -> Vec<String> {
+    let Ok(m) = manifest::load() else {
+        return Vec::new();
+    };
+    let under = |p: &str| prefix.is_empty() || p.starts_with(&format!("{prefix}/"));
+    m.entries.keys().filter(|p| under(p) && exists(p)).cloned().collect()
 }
 
 pub fn print_tree(prefix: &str) {
@@ -464,6 +507,30 @@ fn tree(paths: &[&str], indent: &str) {
         println!("{indent}{branch}{}", crate::guard::clean(name));
         tree(children, &format!("{indent}{next}"));
     }
+}
+
+/// Concurrent edits on two machines both change the manifest; let git keep either side, because
+/// `pazz sync` rebuilds and re-signs it from what both sides signed.
+pub fn git_setup() -> Result<()> {
+    let attrs = store_dir().join(".gitattributes");
+    reject_symlinks(&attrs)?;
+    let cur = fs::read_to_string(&attrs).unwrap_or_default();
+    if !cur.contains(".pazz-manifest merge=pazz-manifest") {
+        let line = ".pazz-manifest merge=pazz-manifest\n.pazz-manifest.sig merge=pazz-manifest\n";
+        fs::write(&attrs, cur + line)?;
+    }
+    if store_dir().join(".git").exists() {
+        let set = |k: &str, v: &str| {
+            Command::new("git")
+                .arg("-C")
+                .arg(store_dir())
+                .args(["config", k, v])
+                .status()
+        };
+        set("merge.pazz-manifest.name", "pazz manifest (rebuilt by pazz sync)")?;
+        set("merge.pazz-manifest.driver", "true")?;
+    }
+    Ok(())
 }
 
 pub fn git(args: &[&str]) -> Result<bool> {
@@ -515,15 +582,23 @@ pub fn read_meta(path: &str) -> Meta {
         .unwrap_or_default()
 }
 
-pub fn write_meta(path: &str, m: &Meta) -> Result<()> {
+pub fn write_meta(path: &str, meta: &Meta) -> Result<()> {
     reject_symlinks(&meta_file(path))?;
-    if m.keywords.is_empty() && m.description.is_empty() {
+    let bytes = if meta.keywords.is_empty() && meta.description.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::to_vec_pretty(meta)?
+    };
+    let ct = read_capped(&file(path), MAX_SECRET_FILE)?;
+    let mut m = manifest::load()?;
+    m.entries.insert(path.to_string(), manifest::entry_hash(&ct, &bytes));
+    let sealed = manifest::seal(m)?;
+    if bytes.is_empty() {
         let _ = fs::remove_file(meta_file(path));
     } else {
-        fs::create_dir_all(meta_file(path).parent().context("bad path")?)?;
-        write_private(&meta_file(path), serde_json::to_string_pretty(m)?.as_bytes())?;
+        write_private(&meta_file(path), &bytes)?;
     }
-    sign_entry(path)
+    manifest::store_sealed(sealed)
 }
 
 pub fn split_keywords(raw: &[String]) -> Vec<String> {

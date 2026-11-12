@@ -2,7 +2,7 @@
 
 Cross-platform (macOS, Linux, Windows) CLI for directory-scoped secrets, built so local AI agents (Claude Code, Codex, ...) can use secrets without them entering chat history. The binary is `pazz`.
 
-- age-encrypted files in a git repo you own (`pazz-store`); `pazz sync` pushes/pulls it
+- age-encrypted files in a git repo you own (`pazz-store`); `pazz init --github` creates it, `pazz init --remote <url>` clones it on another machine, `pazz sync` pushes/pulls
 - `pass`-style hierarchy: `pazz insert prod/db-url`, `ls`, `show`, `find`, `grep`, `edit`, `generate`, `rm`, `mv`, `cp`, `git`
 - scope = working directory; children inherit parent secrets, nearest wins; `/name` is store-absolute; `.pazz` file pins a stable scope name across machines
 - keywords + description per secret (`-k`, `-d`, `pazz tag`), plaintext sidecar so agents can find secrets without decrypting

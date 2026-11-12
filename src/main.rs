@@ -28,6 +28,9 @@ enum Cmd {
         recipient: Vec<String>,
         #[arg(short, long)]
         path: Option<String>,
+        /// Create a private `pazz-store` repo on GitHub via gh and push
+        #[arg(long)]
+        github: bool,
     },
     /// Decrypt identity once and keep it in a background agent
     Unlock {
@@ -151,7 +154,7 @@ fn main() {
 fn run() -> Result<()> {
     match Cli::parse().cmd {
         None => ls(None),
-        Some(Cmd::Init { remote, recipient, path }) => init(remote, recipient, path),
+        Some(Cmd::Init { remote, recipient, path, github }) => init(remote, recipient, path, github),
         Some(Cmd::Unlock { ttl }) => {
             let id = store::load_identity()?;
             agent::unlock(&id, parse_ttl(&ttl)?)?;
@@ -241,7 +244,7 @@ fn parse_ttl(s: &str) -> Result<Duration> {
     Ok(Duration::from_secs(n * mult))
 }
 
-fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>) -> Result<()> {
+fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, github: bool) -> Result<()> {
     let dir = store::store_dir();
     if let Some(url) = remote {
         let ok = Command::new("git").arg("clone").arg(&url).arg(&dir).status()?.success();
@@ -298,6 +301,17 @@ fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>) -
         store::git(&["init", "-q", "-b", "main"])?;
     }
     store::commit("init pazz store");
+    if github {
+        let ok = Command::new("gh")
+            .args(["repo", "create", "pazz-store", "--private", "--source"])
+            .arg(&dir)
+            .args(["--remote", "origin", "--push"])
+            .status()?
+            .success();
+        if !ok {
+            bail!("gh repo create failed");
+        }
+    }
     eprintln!("store ready at {}", dir.display());
     Ok(())
 }

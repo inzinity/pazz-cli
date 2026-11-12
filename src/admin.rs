@@ -364,7 +364,7 @@ pub fn sync_one(prefer: Option<Side>) -> Result<()> {
     }
     let mut disk = std::collections::BTreeMap::new();
     for p in store::disk_entries("") {
-        let h = store::entry_hash_on_disk(&p).map_err(&restore)?;
+        let h = store::entry_hash_on_disk(&p).map_err(restore)?;
         disk.insert(p, h);
     }
     if disk != expected {
@@ -394,7 +394,7 @@ pub fn sync_one(prefer: Option<Side>) -> Result<()> {
         manifest::invalidate();
         manifest::seal(merged)
             .and_then(manifest::store_sealed)
-            .map_err(&restore)?;
+            .map_err(restore)?;
         store::commit("merge vault manifest");
     }
     manifest::ack(&remote.clock)?;

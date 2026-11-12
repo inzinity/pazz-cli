@@ -31,6 +31,12 @@
   - the key only signs manifests;
   - `.gitattributes` is pinned;
   - the env-name denylist is wider, and more buffers are zeroised.
+
+- Fixes from AI-assisted adversarial review, round 3:
+  - a directory named `@prod` no longer selects that environment: `pazz run` and the broker refuse scopes containing an `@env` level, which had released protected values without `--env` or `--allow-env`;
+  - agents cannot move or copy protected-environment entries by moving their parent directory;
+  - `agent-docs` never writes through symlinks (a cloned project's `AGENTS.md` could point at a shell profile) and replaces files atomically;
+  - the broker's `--confirm` prompt shows the environment.
 - Environments: `@env` levels inside scopes, `--env`/`PAZZ_ENV`/`pazz env set`, per-environment recipients, protected environments refused for agents, `--allow-env` on the broker.
 - `pazz agent-docs` writes agent instructions into AGENTS.md and links CLAUDE.md.
 

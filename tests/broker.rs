@@ -320,3 +320,18 @@ fn broker_releases_only_allowed_environments() {
         "postgres://app-secret"
     );
 }
+
+#[test]
+fn a_directory_named_like_an_environment_does_not_widen_the_broker() {
+    let e = seeded();
+    e.ok(&["--env", "prod", "insert", "db-url"], Some("prod-db"));
+    std::fs::create_dir_all(e.dir("proj/app/@prod")).unwrap();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let r = agent(
+        &e,
+        &b,
+        &e.dir("proj/app/@prod"),
+        &["run", "--no-mask", "--", "sh", "-c", "echo [$DB_URL]"],
+    );
+    assert!(!r.ok && !r.out.contains("prod-db"), "{} {}", r.out, r.err);
+}

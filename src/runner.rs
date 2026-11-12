@@ -1,5 +1,5 @@
 use crate::{guard, store, vault};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::io::{BufRead, Read, Write};
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
@@ -23,6 +23,14 @@ pub fn scope_secrets() -> Result<Vec<(String, Zeroizing<String>)>> {
 
 /// Secrets directly in `scope` and each parent down to (and including) `floor`; deeper wins.
 pub fn scope_secrets_for(scope: &str, floor: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
+    // a directory named `@prod` would otherwise make its environment level the scope, selecting a
+    // (possibly protected) environment without --env and past the broker's --allow-env
+    if crate::envs::of_path(scope).is_some() {
+        bail!(
+            "scope {} contains an @environment level; run from the project directory and choose the environment with --env",
+            guard::clean(scope)
+        );
+    }
     let mut prefixes = vec![String::new()];
     let mut acc = String::new();
     for part in scope.split('/').filter(|p| !p.is_empty()) {

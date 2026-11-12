@@ -451,11 +451,24 @@ Rules: stay in this directory (pazz picks the vault and scope from it); never pa
 "#;
 
 /// Writes the pazz section into AGENTS.md (creating it if needed) and makes CLAUDE.md point at the same
-/// instructions: a symlink if it doesn't exist yet, otherwise the same section inside it.
+/// instructions: a symlink if it doesn't exist yet, otherwise the same section inside it. Symlinks are
+/// never written through: in a cloned project they could point anywhere, e.g. at a shell profile.
 pub fn write_agent_docs(dir: &std::path::Path) -> Result<()> {
+    use std::io::Write;
     let block = format!("{DOC_BEGIN}\n{AGENT_DOC}{DOC_END}\n");
     let upsert = |p: &std::path::Path| -> Result<()> {
-        let cur = std::fs::read_to_string(p).unwrap_or_default();
+        let (cur, perms) = match std::fs::symlink_metadata(p) {
+            Ok(m) if !m.is_file() => {
+                eprintln!("{} is not a regular file; left as is", p.display());
+                return Ok(());
+            }
+            Ok(m) if m.len() > 1 << 20 => bail!("{} is larger than 1 MiB; refusing", p.display()),
+            Ok(m) => (
+                String::from_utf8(std::fs::read(p)?).with_context(|| format!("{} is not UTF-8", p.display()))?,
+                Some(m.permissions()),
+            ),
+            Err(_) => (String::new(), None),
+        };
         let new = match (cur.find(DOC_BEGIN), cur.find(DOC_END)) {
             (Some(a), Some(b)) if b > a => format!(
                 "{}{block}{}",
@@ -465,15 +478,24 @@ pub fn write_agent_docs(dir: &std::path::Path) -> Result<()> {
             _ if cur.is_empty() => block.clone(),
             _ => format!("{}\n\n{block}", cur.trim_end()),
         };
-        std::fs::write(p, new)?;
+        // a new file renamed into place replaces the directory entry, so a symlink swapped in after
+        // the check above is replaced rather than followed
+        let tmp = p.with_extension("md.pazz-tmp");
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let written = f
+            .write_all(new.as_bytes())
+            .and_then(|_| perms.map_or(Ok(()), |m| f.set_permissions(m)))
+            .and_then(|_| std::fs::rename(&tmp, p));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written?;
         eprintln!("updated {}", p.display());
         Ok(())
     };
-    let agents = dir.join("AGENTS.md");
-    upsert(&agents)?;
+    upsert(&dir.join("AGENTS.md"))?;
     let claude = dir.join("CLAUDE.md");
     match std::fs::symlink_metadata(&claude) {
-        Ok(m) if m.file_type().is_symlink() => eprintln!("CLAUDE.md is a symlink; left as is"),
         Ok(_) => upsert(&claude)?,
         Err(_) => {
             #[cfg(unix)]

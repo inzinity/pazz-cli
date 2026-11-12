@@ -165,3 +165,21 @@ fn find_shows_environment_entries() {
     let out = e.ok(&["find", "db-url"], None);
     assert!(out.contains("proj/app/@prod/db-url") && out.contains("proj/app/db-url"));
 }
+
+#[test]
+fn a_directory_named_like_an_environment_does_not_select_it() {
+    let e = seeded();
+    let d = e.dir("proj/app/@prod");
+    fs::create_dir_all(&d).unwrap();
+    let r = e.raw_env(&d, &["run", "--", "sh", "-c", "echo [$DB_URL]"], None, AGENT);
+    assert!(!r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
+    assert!(!String::from_utf8_lossy(&r.stdout).contains("prod-db"));
+}
+
+#[test]
+fn agents_cannot_move_protected_entries_with_their_directory() {
+    let e = seeded();
+    let r = pz(&e, &["mv", "/proj/app", "/proj/app/moved"], AGENT);
+    assert!(!r.ok && r.err.contains("protected"), "{}", r.err);
+    assert!(e.store().join("proj/app/@prod/db-url.age").is_file());
+}

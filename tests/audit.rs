@@ -492,3 +492,19 @@ fn agent_docs_update_an_existing_claude_md_in_place() {
     let c = fs::read_to_string(d.join("CLAUDE.md")).unwrap();
     assert!(c.starts_with("Claude notes") && c.contains("pazz:begin"));
 }
+
+#[cfg(unix)]
+#[test]
+fn agent_docs_never_write_through_a_symlink() {
+    let e = Env::new();
+    let d = e.dir("proj/app");
+    fs::create_dir_all(e.dir("elsewhere")).unwrap();
+    fs::create_dir_all(&d).unwrap();
+    let victim = e.dir("elsewhere").join("rc");
+    fs::write(&victim, "export X=1\n").unwrap();
+    std::os::unix::fs::symlink(&victim, d.join("AGENTS.md")).unwrap();
+    std::os::unix::fs::symlink(e.dir("elsewhere").join("new"), d.join("CLAUDE.md")).unwrap();
+    e.run(&d, &["agent-docs", "--write"], None);
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "export X=1\n");
+    assert!(!e.dir("elsewhere").join("new").exists());
+}

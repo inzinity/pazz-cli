@@ -366,6 +366,11 @@ pub fn transfer_within(from: &str, to: &str, remove: bool) -> Result<()> {
     } else {
         bail!("{from} not found");
     };
+    // a directory move or copy carries the environment levels inside it
+    for (s, d) in &pairs {
+        crate::envs::check_agent_path(s)?;
+        crate::envs::check_agent_path(d)?;
+    }
     for (s, d) in &pairs {
         let pt = store::read(s)?;
         store::write(d, &pt)?;

@@ -263,8 +263,9 @@ fn ask(uid: u32, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
     let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     write!(
         tty,
-        "[pazz broker] uid {uid} wants {} for scope {scope:?} to run {:?}. Allow? [y/N] ",
+        "[pazz broker] uid {uid} wants {} for scope {scope:?} env {:?} to run {:?}. Allow? [y/N] ",
         names.join(", "),
+        crate::envs::current().unwrap_or_else(|| "none".into()),
         argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>()
     )?;
     let mut l = String::new();

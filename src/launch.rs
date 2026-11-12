@@ -265,15 +265,23 @@ pub fn run(kind: Kind, allow_env: &[String], args: &[String]) -> Result<()> {
             for h in &hosted {
                 c.env(&h.var, h.value.as_str());
             }
+            c.args(args);
             c
         }
         Kind::Codex => {
             let mut c = Command::new("codex");
+            // Codex drops every top-level -c once a subcommand has a -c of its own (seen in 0.159),
+            // so the overrides go after the subcommand, where they merge with the user's
+            let sub = args
+                .first()
+                .filter(|a| ["exec", "e", "review", "resume", "fork"].contains(&a.as_str()));
+            c.args(sub);
             c.args(codex_args(&private, &project, &sock, env.as_deref()));
+            c.args(&args[sub.map_or(0, |_| 1)..]);
             c
         }
     };
-    c.args(args).env("PAZZ_AGENT", "1");
+    c.env("PAZZ_AGENT", "1");
     eprintln!(
         "[pazz] {} sandboxed in {}; secrets via broker (environments: {}){}; log: {}",
         match kind {

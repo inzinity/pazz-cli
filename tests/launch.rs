@@ -107,10 +107,11 @@ exit 7"#,
 fn codex_gets_deny_read_profile_and_broker_releases_everything_allowed() {
     let e = seeded();
     let (bin, out) = fake(&e, "codex", "");
-    let r = launch(&e, &bin, &["codex", "exec", "hi"]);
+    let r = launch(&e, &bin, &["codex", "exec", "-c", "model=\"m\"", "hi"]);
     assert!(r.ok, "{}", r.err);
     let args = read(out.join("args"));
-    assert!(args.contains("default_permissions=\"pazz\""), "{args}");
+    // after the subcommand: Codex ignores top-level -c once the subcommand has its own
+    assert!(args.starts_with("exec\n-c\ndefault_permissions=\"pazz\"\n"), "{args}");
     assert!(
         args.contains(&format!("\"{}\"=\"deny\"", e.store().display())),
         "{args}"
@@ -121,7 +122,7 @@ fn codex_gets_deny_read_profile_and_broker_releases_everything_allowed() {
         args.contains("hooks.PreToolUse=[{matcher=\"*\", hooks=[{type=\"command\", command="),
         "{args}"
     );
-    assert!(args.ends_with("exec\nhi\n"), "{args}");
+    assert!(args.ends_with("-c\nmodel=\"m\"\nhi\n"), "{args}");
 }
 
 #[test]

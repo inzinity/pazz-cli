@@ -6,6 +6,7 @@
 - `pazz claude` and `pazz codex` start the agent in its own OS sandbox, with a per-session broker as the only way to secrets. The sandbox denies the vault, the key, the config and the unlock sockets. Claude Code settings are passed with `--settings`; Codex gets a permission profile.
 - `pazz tag NAME --host HOST`: Claude Code sessions receive a host-tagged secret as a placeholder, which the sandbox proxy replaces only on requests to those hosts. The broker withholds such secrets (`--no-hosted`).
 - Through the broker, agents can now `find`, `info`, `generate`, `insert`, `tag` and `rm` within their directory and allowed environments, in addition to `run` and `ls`. No operation returns a value.
+- `pazz codex` puts its overrides after `exec`/`review`/`resume`/`fork`. Codex drops every top-level `-c` when a subcommand has one of its own, so `pazz codex -- exec -c …` ran in Codex's default sandbox (found by the end-to-end run).
 - `scripts/e2e-agents.sh`: an end-to-end check against the real agents, including a scan of their transcripts for secret values.
 
 ### Security

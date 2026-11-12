@@ -5,6 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use interprocess::local_socket::{ListenerOptions, Stream, prelude::*};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::str::FromStr;
@@ -193,6 +194,7 @@ pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
     Err(anyhow!("agent failed to start"))
 }
 
+#[cfg(unix)]
 /// The agent holds the only copy of the key in plaintext: keep it out of core dumps and away from
 /// debuggers run by other same-user processes.
 fn harden() {

@@ -111,5 +111,6 @@ What the manifest guarantees:
 - **Revoking a recipient doesn't hide old secrets** from them. Rotate the values.
 - **Signers are all-powerful.** Anyone listed in `.pazz-signers` can rewrite or delete any entry in the vault, including entries they cannot decrypt. Only add signers you would give full write access.
 - **Masking is not complete.** It skips values shorter than 4 characters and cannot catch arbitrary transformations, such as `${VAR%?}` or a value embedded inside other encoded data. The environment variables of a running child process are readable by processes of the same user.
+- **Dependencies.** age 0.12 always compiles P-256 support, which pulls in `crypto-bigint` 0.5 (RUSTSEC-2026-0387, timing side channels). pazz never uses P-256 recipients, so that arithmetic is unreachable from pazz; the advisory is ignored in `.cargo/audit.toml` with this justification until age updates.
 - **Windows** builds in CI but has not been tested or reviewed. Treat it as unsupported for security purposes.
 - **No independent third-party audit has been performed.**

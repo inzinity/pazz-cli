@@ -711,7 +711,7 @@ pub fn resolve_any(query: &str) -> Result<String> {
         .filter(|p| read_meta(p).keywords.contains(&q))
         .filter_map(|p| visible_depth(&p).map(|d| (d, p)))
         .collect();
-    hits.sort_by(|a, b| b.0.cmp(&a.0));
+    hits.sort_by_key(|h| std::cmp::Reverse(h.0));
     match hits.as_slice() {
         [] => bail!("{query} not found (no name or keyword match)"),
         [(_, p)] => Ok(p.clone()),

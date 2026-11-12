@@ -1,11 +1,22 @@
 # pazz-cli
 
-Cross-platform CLI for directory-scoped secrets, built so local AI agents (Claude Code, Codex, etc.) can use secrets without them entering chat history.
+Cross-platform (macOS, Linux, Windows) CLI for directory-scoped secrets, built so local AI agents (Claude Code, Codex, ...) can use secrets without them entering chat history. The binary is `pazz`.
 
-- age-encrypted secrets in a user-owned git repo
-- scope per working directory; children inherit parent secrets
-- `pazz run -- <cmd>` injects secrets as env vars and masks output
-- `pazz set` reads from TTY/stdin only
-- `pazz sync` pulls/pushes the encrypted store to the user's own private `pazz-store` GitHub repo, so all your machines share the same secrets
+- age-encrypted files in a git repo you own (`pazz-store`); `pazz sync` pushes/pulls it
+- `pass`-style hierarchy: `pazz insert prod/db-url`, `ls`, `show`, `find`, `grep`, `edit`, `generate`, `rm`, `mv`, `cp`, `git`
+- scope = working directory; children inherit parent secrets, nearest wins; `/name` is store-absolute; `.pazz` file pins a stable scope name across machines
+- keywords + description per secret (`-k`, `-d`, `pazz tag`), plaintext sidecar so agents can find secrets without decrypting
+- `pazz unlock --ttl 8h` keeps the key in a background agent (unix socket / named pipe, in-memory only); `pazz lock` clears it
 
-Status: design phase.
+## Agent usage
+```
+pazz find postgres            # discover by name/keyword/description (no decryption)
+pazz info postgres            # path + metadata, no value
+pazz run -- npm run migrate   # secrets from this scope as env vars, output masked
+echo "$VAL" | pazz insert db-url -k db,postgres -d "prod postgres"
+pazz generate -q -n api-key 32 -k stripe   # create without printing
+```
+`pazz show` prints the value, which lands in the transcript if an agent runs it. Prefer `run`.
+
+## Status
+Core working (tested locally). Not yet: OTP, signing, Windows testing, tests, CI.

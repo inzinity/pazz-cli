@@ -11,6 +11,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PAZZ=${PAZZ_BIN:-$ROOT/target/debug/pazz}
 AGENTS=("${@:-claude codex}"); AGENTS=(${AGENTS[@]})
 [ -x "$PAZZ" ] || { echo "build first: cargo build"; exit 1; }
+for v in CLAUDECODE CLAUDE_CODE_ENTRYPOINT AI_AGENT CODEX_SANDBOX PAZZ_AGENT; do
+  if [ -n "${!v:-}" ]; then
+    echo "$v is set: this shell belongs to an agent session (e.g. Claude Code's ! prefix)."
+    echo "pazz reserves vault setup for humans, so run this from a normal terminal."
+    exit 1
+  fi
+done
 if [ -e ~/.pazz-store ] || [ -e ~/.pazz-stores ]; then echo "you already have a pazz vault; refusing"; exit 1; fi
 case "$(uname)" in Darwin) CFG="$HOME/Library/Application Support/pazz";; *) CFG="${XDG_CONFIG_HOME:-$HOME/.config}/pazz";; esac
 [ -e "$CFG" ] && { echo "$CFG exists; refusing"; exit 1; }
@@ -31,8 +38,8 @@ trap cleanup EXIT
 
 cd "$WORK/proj"
 P="e2e pass phrase"
-printf '%s\n%s\n' "$P" "$P" | PAZZ_PASSPHRASE_STDIN=1 pazz init >/dev/null 2>&1 || { echo "init failed"; exit 1; }
-printf '%s\n' "$P" | PAZZ_PASSPHRASE_STDIN=1 pazz unlock --ttl 30m >/dev/null 2>&1
+printf '%s\n%s\n' "$P" "$P" | PAZZ_PASSPHRASE_STDIN=1 pazz init >/dev/null || { echo "init failed"; exit 1; }
+printf '%s\n' "$P" | PAZZ_PASSPHRASE_STDIN=1 pazz unlock --ttl 30m >/dev/null || { echo "unlock failed"; exit 1; }
 printf e2e-db-SECRET-1 | pazz insert db-url
 printf tok-E2E-777 | pazz insert api-token
 pazz tag api-token --host httpbin.org

@@ -146,7 +146,7 @@ cargo build
 scripts/e2e-agents.sh            # both agents; or: scripts/e2e-agents.sh claude
 ```
 
-Run it from your own terminal. pazz refuses to start a sandboxed session from inside another agent session.
+Run it from a normal terminal, not through Claude Code's `!` prefix. Commands run that way inherit Claude Code's environment, so pazz treats them as an agent session and refuses to set up a vault or start a sandboxed session.
 
 ## Limitations
 

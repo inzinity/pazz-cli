@@ -32,21 +32,22 @@ const MAX_SECRET_FILE: u64 = 1 << 20;
 /// Store-relative prefix for the current directory: a scope alias from the user's config if one
 /// covers it, otherwise the path relative to $HOME.
 pub fn scope_prefix() -> String {
-    let Ok(cwd) = std::env::current_dir() else {
-        return String::new();
-    };
+    crate::vault::cwd().map(|d| scope_prefix_at(&d)).unwrap_or_default()
+}
+
+/// Scope for a canonical directory, computed lexically from that one path.
+pub fn scope_prefix_at(dir: &Path) -> String {
     if let Ok(cfg) = crate::vault::load()
-        && let Some((root, name)) = crate::vault::scope_alias(&cfg, &cwd)
+        && let Some((root, name)) = crate::vault::scope_alias(&cfg, dir)
+        && let Ok(rel) = dir.strip_prefix(&root)
+        && check_name(&name).is_ok()
     {
-        let cwd = cwd.canonicalize().unwrap_or(cwd.clone());
-        if let Ok(rel) = cwd.strip_prefix(&root)
-            && check_name(&name).is_ok()
-        {
-            return join(&name, &slash(rel));
-        }
+        return join(&name, &slash(rel));
     }
+    // HOME may be a symlink (e.g. /home -> /var/home); compare canonical forms
     dirs::home_dir()
-        .and_then(|h| cwd.strip_prefix(h).ok().map(slash))
+        .map(|h| h.canonicalize().unwrap_or(h))
+        .and_then(|h| dir.strip_prefix(h).ok().map(slash))
         .unwrap_or_default()
 }
 
@@ -114,7 +115,7 @@ pub fn check_scope_name(n: &str) -> Result<()> {
 }
 
 /// Dot-components are rejected so a secret can never be named `.identity`, `.git`, or `..`.
-fn check_name(n: &str) -> Result<()> {
+pub fn check_name(n: &str) -> Result<()> {
     if n.split('/')
         .any(|c| c.is_empty() || c.starts_with('.') || c.contains(['\\', '\0', ':']))
         && !n.is_empty()
@@ -139,14 +140,18 @@ pub fn is_dir(path: &str) -> bool {
     store_dir().join(path).is_dir()
 }
 
-fn recipients_digest() -> String {
-    use sha2::{Digest, Sha256};
+/// Files that decide who can read and sign the vault, and how git merges it.
+fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
     let root = store_dir();
-    let mut files: Vec<(String, Vec<u8>)> = walkdir::WalkDir::new(&root)
+    walkdir::WalkDir::new(&root)
         .into_iter()
         .filter_entry(|e| e.file_name() != ".git")
         .flatten()
-        .filter(|e| e.file_name() == RECIPIENTS || e.file_name() == SIGNERS)
+        .filter(|e| {
+            e.file_name() == RECIPIENTS
+                || e.file_name() == SIGNERS
+                || (e.depth() == 1 && e.file_name() == ".gitattributes")
+        })
         .map(|e| {
             let content = if e.path_is_symlink() {
                 b"<symlink>".to_vec()
@@ -155,32 +160,79 @@ fn recipients_digest() -> String {
             };
             (slash(e.path().strip_prefix(&root).unwrap_or(e.path())), content)
         })
-        .collect();
-    files.sort();
+        .collect()
+}
+
+fn digest(files: &std::collections::BTreeMap<String, Vec<u8>>) -> String {
+    use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     for (p, c) in files {
         h.update(p.as_bytes());
         h.update([0]);
-        h.update(&c);
+        h.update(c);
         h.update([0]);
     }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Pin {
+    digest: String,
+    /// what was trusted, so `pazz trust` can show exactly what changed
+    files: std::collections::BTreeMap<String, String>,
 }
 
 fn pin_path() -> PathBuf {
     crate::vault::current().identity.with_file_name("recipients.pin")
 }
 
+fn read_pin() -> Option<Pin> {
+    let raw = fs::read_to_string(pin_path()).ok()?;
+    serde_json::from_str(&raw).ok().or(Some(Pin {
+        digest: raw.trim().to_string(),
+        files: Default::default(),
+    }))
+}
+
 pub fn set_pin() -> Result<()> {
-    write_private(&pin_path(), recipients_digest().as_bytes())
+    let files = trust_files();
+    let pin = Pin {
+        digest: digest(&files),
+        files: files
+            .iter()
+            .map(|(k, v)| (k.clone(), String::from_utf8_lossy(v).into_owned()))
+            .collect(),
+    };
+    write_private(&pin_path(), &serde_json::to_vec_pretty(&pin)?)
 }
 
 /// A missing pin is only acceptable for an empty store; otherwise someone must review and `pazz trust`.
 pub fn pin_matches() -> bool {
-    match fs::read_to_string(pin_path()) {
-        Ok(p) => p.trim() == recipients_digest(),
-        Err(_) => disk_entries("").is_empty(),
+    match read_pin() {
+        Some(p) => p.digest == digest(&trust_files()),
+        None => disk_entries("").is_empty(),
     }
+}
+
+/// Line-level changes since the last trusted state, with control characters neutralised.
+pub fn trust_diff() -> Vec<String> {
+    let old = read_pin().map(|p| p.files).unwrap_or_default();
+    let new: std::collections::BTreeMap<String, String> = trust_files()
+        .into_iter()
+        .map(|(k, v)| (k, String::from_utf8_lossy(&v).into_owned()))
+        .collect();
+    let mut out = Vec::new();
+    for path in old.keys().chain(new.keys()).collect::<std::collections::BTreeSet<_>>() {
+        let o: Vec<&str> = old.get(path).map(|s| s.lines().collect()).unwrap_or_default();
+        let n: Vec<&str> = new.get(path).map(|s| s.lines().collect()).unwrap_or_default();
+        for l in n.iter().filter(|l| !o.contains(l)) {
+            out.push(format!("+ {}: {}", crate::guard::clean(path), crate::guard::clean(l)));
+        }
+        for l in o.iter().filter(|l| !n.contains(l)) {
+            out.push(format!("- {}: {}", crate::guard::clean(path), crate::guard::clean(l)));
+        }
+    }
+    out
 }
 
 /// Who can read (`.age-recipients`) and who can write (`.pazz-signers`) are trust decisions. If either
@@ -188,7 +240,7 @@ pub fn pin_matches() -> bool {
 pub fn check_pin() -> Result<()> {
     if !pin_matches() {
         bail!(
-            "who can read or sign this vault changed since you last trusted it (a pull or manual edit?), or it was never trusted on this machine. Review with `pazz git log -p -- '*{RECIPIENTS}' '*{SIGNERS}'`, then run `pazz trust`"
+            "who can read or sign this vault (or its .gitattributes) changed since you last trusted it, or it was never trusted on this machine. Run `pazz trust` to see exactly what changed"
         );
     }
     if !pin_path().exists() {
@@ -274,6 +326,9 @@ pub fn own_signer() -> Result<String> {
 }
 
 pub fn sign_msg(msg: &[u8]) -> Result<[u8; 64]> {
+    if !msg.starts_with(manifest::DOMAIN) {
+        bail!("refusing to sign anything but a vault manifest");
+    }
     if agent::is_unlocked() {
         agent::sign(msg)
     } else {
@@ -396,7 +451,7 @@ pub fn prompt_passphrase(prompt: &str) -> Result<SecretString> {
     }
     // an agent session must never be able to feed a passphrase through its own stdin
     if std::env::var_os("PAZZ_PASSPHRASE_STDIN").is_some() && !crate::guard::agent_session() {
-        let mut l = String::new();
+        let mut l = Zeroizing::new(String::new());
         std::io::stdin().read_line(&mut l)?;
         return Ok(SecretString::from(l.trim_end_matches(['\r', '\n']).to_string()));
     }
@@ -516,8 +571,12 @@ pub fn git_setup() -> Result<()> {
     reject_symlinks(&attrs)?;
     let cur = fs::read_to_string(&attrs).unwrap_or_default();
     if !cur.contains(".pazz-manifest merge=pazz-manifest") {
+        let trusted = pin_matches();
         let line = ".pazz-manifest merge=pazz-manifest\n.pazz-manifest.sig merge=pazz-manifest\n";
-        fs::write(&attrs, cur + line)?;
+        write_private(&attrs, (cur + line).as_bytes())?;
+        if trusted {
+            set_pin()?;
+        }
     }
     if store_dir().join(".git").exists() {
         let set = |k: &str, v: &str| {

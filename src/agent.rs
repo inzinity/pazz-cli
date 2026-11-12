@@ -284,10 +284,16 @@ fn handle(mut conn: Stream, identity: &x25519::Identity, deadline: SystemTime) -
             },
         },
         "sign" => match B64.decode(&req.data) {
-            Ok(msg) => Resp {
+            // the key only ever signs vault manifests, never arbitrary data
+            Ok(msg) if msg.starts_with(crate::manifest::DOMAIN) => Resp {
                 ok: true,
                 data: Zeroizing::new(B64.encode(crypto::sign(identity, &msg))),
                 err: String::new(),
+            },
+            Ok(_) => Resp {
+                ok: false,
+                data: Default::default(),
+                err: "refusing to sign anything but a vault manifest".into(),
             },
             Err(e) => Resp {
                 ok: false,

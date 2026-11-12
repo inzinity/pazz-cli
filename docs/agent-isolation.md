@@ -13,7 +13,7 @@ The leak guards in pazz stop accidents and prompt injection, but an agent that r
    logs names (never values)
 ```
 
-What the agent account **can** get: the values of the scopes under `--allow`, as env vars in processes it starts. That is inherent to letting code use a secret.
+What the agent account **can** get: the values of the scopes at or below the `--allow` directories, as env vars in processes it starts. Add `--include-parents` to also release shared credentials stored in scopes above them. That is inherent to letting code use a secret.
 
 What it **cannot** get: your age key or passphrase, other scopes, other vaults, your config, the unlock socket, or anything else in your home directory.
 

@@ -645,3 +645,19 @@ fn bad_ttl_rejected() {
     e.init();
     e.fail(&["unlock", "--ttl", "5x"], Some(&format!("{PASS}\n")));
 }
+
+#[cfg(unix)]
+#[test]
+fn symlinked_home_still_scopes_by_directory() {
+    let e = Env::ready();
+    let link = tempfile::Builder::new().prefix("pzl").tempdir_in("/tmp").unwrap();
+    let home_link = link.path().join("home");
+    std::os::unix::fs::symlink(&e.home, &home_link).unwrap();
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["which", "--scope"],
+        None,
+        &[("HOME", home_link.to_str().unwrap())],
+    );
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "proj/app");
+}

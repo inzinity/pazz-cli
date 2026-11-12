@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 #[derive(Serialize, Deserialize)]
@@ -87,9 +87,17 @@ pub struct Policy {
     pub uids: Vec<u32>,
     pub allow: Vec<PathBuf>,
     pub confirm: bool,
+    /// Also release secrets from scopes above the allowed directories (e.g. shared parent credentials).
+    pub include_parents: bool,
 }
 
-pub fn serve(users: &[String], allow: &[PathBuf], confirm: bool, socket: Option<PathBuf>) -> Result<()> {
+pub fn serve(
+    users: &[String],
+    allow: &[PathBuf],
+    confirm: bool,
+    include_parents: bool,
+    socket: Option<PathBuf>,
+) -> Result<()> {
     guard::require_human("broker")?;
     if users.is_empty() || allow.is_empty() {
         bail!("give the agent's account with --for and at least one directory with --allow");
@@ -101,6 +109,7 @@ pub fn serve(users: &[String], allow: &[PathBuf], confirm: bool, socket: Option<
             .map(|d| d.canonicalize().with_context(|| format!("{}", d.display())))
             .collect::<Result<_>>()?,
         confirm,
+        include_parents,
     };
     // the broker must never block on a passphrase prompt: vaults it serves must already be unlocked
     store::forbid_prompts();
@@ -134,7 +143,6 @@ pub fn serve(users: &[String], allow: &[PathBuf], confirm: bool, socket: Option<
                 .join(", ")
         );
         for conn in listener.incoming().flatten() {
-            let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
             if let Err(e) = handle(conn, &policy) {
                 eprintln!("[pazz broker] error: {e:#}");
             }
@@ -143,18 +151,46 @@ pub fn serve(users: &[String], allow: &[PathBuf], confirm: bool, socket: Option<
     Ok(())
 }
 
+/// Reads one request line within an overall deadline, so a slow client cannot hold the broker.
+fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            bail!("request timed out");
+        }
+        conn.set_read_timeout(Some(left))?;
+        let n = conn.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.contains(&b'\n') {
+            break;
+        }
+        if buf.len() > 64 << 10 {
+            bail!("request too large");
+        }
+    }
+    Ok(String::from_utf8(buf)?)
+}
+
 fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
+    conn.set_write_timeout(Some(Duration::from_secs(5)))?;
+    // decide on the kernel-reported uid before reading anything from the peer
     let uid = peer_uid(&conn)?;
-    let mut line = String::new();
-    BufReader::new((&mut conn).take(64 << 10)).read_line(&mut line)?;
-    let resp = match answer(uid, &line, policy) {
-        Ok(r) => r,
-        Err(e) => Resp {
-            ok: false,
-            err: format!("{e:#}"),
-            ..Default::default()
-        },
+    let result = if policy.uids.contains(&uid) {
+        read_request(&mut conn, Instant::now() + Duration::from_secs(5)).and_then(|line| answer(uid, &line, policy))
+    } else {
+        eprintln!("[pazz broker] refused uid {uid}: not allowed");
+        Err(anyhow::anyhow!("uid {uid} is not allowed by this broker"))
     };
+    let resp = result.unwrap_or_else(|e| Resp {
+        ok: false,
+        err: format!("{e:#}"),
+        ..Default::default()
+    });
     let mut out = Zeroizing::new(serde_json::to_string(&resp)?);
     out.push('\n');
     conn.write_all(out.as_bytes())?;
@@ -162,26 +198,27 @@ fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
 }
 
 fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
-    if !policy.uids.contains(&uid) {
-        eprintln!("[pazz broker] refused uid {uid}: not allowed");
-        bail!("uid {uid} is not allowed by this broker");
-    }
     let req: Req = serde_json::from_str(line).context("bad request")?;
+    // resolve the path exactly once; everything after works on this string and never resolves the
+    // path again, so swapping a directory for a symlink mid-request changes nothing
     let cwd = req
         .cwd
         .canonicalize()
         .context("directory not accessible to the broker")?;
-    if !policy.allow.iter().any(|a| cwd.starts_with(a)) {
+    let Some(root) = policy.allow.iter().find(|a| cwd.starts_with(a)) else {
         eprintln!("[pazz broker] refused uid {uid}: {} is not allowed", cwd.display());
         bail!("{} is not a directory this broker serves", cwd.display());
-    }
-    // requests are handled one at a time, so changing directory is safe and reuses normal resolution
-    std::env::set_current_dir(&cwd)?;
-    vault::use_vault(vault::resolve(None, false)?);
-    let scope = store::scope_prefix();
+    };
+    vault::use_vault(vault::resolve_at(None, false, &cwd)?);
+    let scope = store::scope_prefix_at(&cwd);
+    let floor = if policy.include_parents {
+        String::new()
+    } else {
+        store::scope_prefix_at(root)
+    };
     match req.op.as_str() {
         "env" => {
-            let secrets = runner::scope_secrets()?;
+            let secrets = runner::scope_secrets_for(&scope, &floor)?;
             let names: Vec<&str> = secrets.iter().map(|(k, _)| k.as_str()).collect();
             if policy.confirm && !ask(uid, &scope, &req.argv, &names)? {
                 bail!("the user declined");

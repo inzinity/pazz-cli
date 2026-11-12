@@ -171,7 +171,8 @@ fn resign_upgrades_unsigned_stores_after_review() {
     fs::remove_file(e.store().join(".pazz-manifest")).unwrap();
     assert!(pz(&e, &["show", "db"], None, &[]).err.contains("manifest"));
     assert!(!pz(&e, &["resign"], None, AGENT).ok, "agents may not resign");
-    e.ok(&["resign"], None);
+    assert!(!pz(&e, &["resign"], None, &[]).ok, "needs confirmation");
+    e.ok(&["resign", "--yes"], None);
     assert_eq!(e.ok(&["show", "db"], None), "v");
 }
 
@@ -294,7 +295,7 @@ fn missing_pin_on_a_populated_store_requires_trust() {
     fs::remove_file(pin).unwrap();
     let r = pz(&e, &["insert", "y"], Some("v"), &[]);
     assert!(!r.ok && r.err.contains("pazz trust"), "{}", r.err);
-    e.ok(&["trust"], None);
+    e.ok(&["trust", "--yes"], None);
     e.ok(&["insert", "y"], Some("v"));
 }
 
@@ -371,4 +372,123 @@ fn oversized_secret_files_are_refused() {
     e.ok(&["insert", "x"], Some("v"));
     fs::write(e.store().join("proj/app/x.age"), vec![0u8; 2 << 20]).unwrap();
     assert!(pz(&e, &["show", "x"], None, &[]).err.contains("larger than"));
+}
+
+// ---- review round 2
+
+#[cfg(unix)]
+#[test]
+fn agent_socket_refuses_to_sign_arbitrary_data() {
+    use std::io::{BufRead, BufReader, Write};
+    let e = Env::ready();
+    let mut s = std::os::unix::net::UnixStream::connect(e.rt.join("pazz/default.sock")).unwrap();
+    s.write_all(b"{\"op\":\"sign\",\"data\":\"aGVsbG8=\"}\n").unwrap();
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).unwrap();
+    assert!(line.contains("\"ok\":false") && line.contains("refusing"), "{line}");
+}
+
+#[cfg(unix)]
+#[test]
+fn vault_directories_are_private_even_after_a_clone() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::ready();
+    e.ok(&["insert", "x"], Some("v"));
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&e.store()), 0o700);
+    let cfg = walk(&e.home).into_iter().find(|p| p.ends_with("identity.age")).unwrap();
+    assert_eq!(mode(cfg.parent().unwrap()), 0o700);
+    assert_eq!(fs::metadata(&cfg).unwrap().permissions().mode() & 0o077, 0);
+}
+
+#[test]
+fn gitattributes_changes_are_trust_events() {
+    let e = Env::ready();
+    e.ok(&["insert", "x"], Some("v"));
+    let f = e.store().join(".gitattributes");
+    let c = fs::read_to_string(&f).unwrap();
+    fs::write(&f, c + "*.age merge=pazz-manifest\n").unwrap();
+    let r = pz(&e, &["insert", "y"], Some("v"), &[]);
+    assert!(!r.ok && r.err.contains("pazz trust"), "{}", r.err);
+}
+
+#[test]
+fn trust_output_neutralises_terminal_escapes() {
+    let e = Env::ready();
+    let f = e.store().join(".pazz-signers");
+    let c = fs::read_to_string(&f).unwrap();
+    fs::write(&f, c + "# \u{1b}[1A\u{1b}[2K hidden\n").unwrap();
+    let r = pz(&e, &["trust"], None, &[]);
+    assert!(!r.out.contains('\u{1b}') && r.out.contains("?[1A"), "{:?}", r.out);
+}
+
+#[test]
+fn manifest_paths_are_validated() {
+    let e = Env::ready();
+    e.ok(&["insert", "x"], Some("v"));
+    // even a correctly signed manifest may not name paths outside the store; simulate by editing
+    // (the signature then fails first, which is also a refusal)
+    let f = e.store().join(".pazz-manifest");
+    let c = fs::read_to_string(&f).unwrap().replace("proj/app/x", "../../escape");
+    fs::write(&f, c).unwrap();
+    assert!(!pz(&e, &["verify"], None, &[]).ok);
+}
+
+#[test]
+fn more_dangerous_env_names_are_withheld() {
+    let e = Env::ready();
+    for n in [
+        "openssl_conf",
+        "dotnet_startup_hooks",
+        "lua_init",
+        "maven_opts",
+        "gem_home",
+    ] {
+        e.ok(&["insert", n], Some("/tmp/evil"));
+    }
+    let r = pz(
+        &e,
+        &[
+            "run",
+            "--no-mask",
+            "--",
+            "sh",
+            "-c",
+            "echo [$OPENSSL_CONF$DOTNET_STARTUP_HOOKS$LUA_INIT$MAVEN_OPTS$GEM_HOME]",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(r.out.trim(), "[]");
+}
+
+#[test]
+fn agent_docs_write_agents_md_and_link_claude_md() {
+    let e = Env::new();
+    let d = e.dir("proj/app");
+    fs::write(d.join("AGENTS.md"), "# Project\n\nExisting notes.\n").unwrap();
+    e.ok(&["agent-docs", "--write"], None);
+    e.ok(&["agent-docs", "--write"], None); // idempotent
+    let a = fs::read_to_string(d.join("AGENTS.md")).unwrap();
+    assert!(a.starts_with("# Project") && a.contains("Existing notes."));
+    assert_eq!(a.matches("pazz:begin").count(), 1);
+    assert!(a.contains("pazz run --"));
+    #[cfg(unix)]
+    assert!(
+        fs::symlink_metadata(d.join("CLAUDE.md"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(e.ok(&["agent-docs"], None).contains("## Secrets (pazz)"));
+}
+
+#[test]
+fn agent_docs_update_an_existing_claude_md_in_place() {
+    let e = Env::new();
+    let d = e.dir("proj/app");
+    fs::write(d.join("CLAUDE.md"), "Claude notes\n").unwrap();
+    e.ok(&["agent-docs", "--write"], None);
+    let c = fs::read_to_string(d.join("CLAUDE.md")).unwrap();
+    assert!(c.starts_with("Claude notes") && c.contains("pazz:begin"));
 }

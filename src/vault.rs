@@ -47,7 +47,34 @@ pub struct Bind {
 static CURRENT: Mutex<Option<Vault>> = Mutex::new(None);
 
 pub fn use_vault(v: Vault) {
-    *CURRENT.lock().unwrap() = Some(v);
+    #[cfg(unix)]
+    private_dirs(&v);
+    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+}
+
+/// git checks files out 0644; keep every pazz directory 0700 so other users (including a separate agent
+/// account) can't read the wrapped key or ciphertext.
+#[cfg(unix)]
+fn private_dirs(v: &Vault) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let uid = unsafe { libc::getuid() };
+    let mut dirs = vec![v.store.clone(), config_root()];
+    dirs.extend(v.identity.parent().map(Path::to_path_buf));
+    dirs.extend(
+        v.store
+            .parent()
+            .filter(|p| p.ends_with(".pazz-stores"))
+            .map(Path::to_path_buf),
+    );
+    for d in dirs {
+        if let Ok(m) = std::fs::symlink_metadata(&d)
+            && m.is_dir()
+            && m.uid() == uid
+            && m.mode() & 0o077 != 0
+        {
+            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+        }
+    }
 }
 
 pub fn current() -> Vault {
@@ -125,8 +152,9 @@ pub fn all() -> Result<Vec<Vault>> {
 }
 
 /// Longest alias covering `dir`, as (alias root, scope name).
+/// `dir` must already be canonical: it is compared lexically and never re-resolved, so a directory
+/// swapped for a symlink mid-request cannot change the answer.
 pub fn scope_alias(cfg: &Config, dir: &Path) -> Option<(PathBuf, String)> {
-    let dir = dir.canonicalize().unwrap_or(dir.to_path_buf());
     cfg.scope
         .iter()
         .filter_map(|a| {
@@ -150,8 +178,8 @@ pub fn by_name(name: &str) -> Result<Vault> {
 
 /// Vault bound to `dir` by the user's config; longest matching path wins.
 /// Bindings are deliberately not read from files inside projects, so a cloned repo cannot choose a vault.
+/// `dir` must already be canonical (see `scope_alias`).
 pub fn bound(cfg: &Config, dir: &Path) -> Option<String> {
-    let dir = dir.canonicalize().unwrap_or(dir.to_path_buf());
     cfg.bind
         .iter()
         .filter_map(|b| {
@@ -165,6 +193,15 @@ pub fn bound(cfg: &Config, dir: &Path) -> Option<String> {
 
 /// `strict`: a terminal is required to pick a vault other than the one bound here.
 pub fn resolve(explicit: Option<&str>, strict: bool) -> Result<Vault> {
+    resolve_at(explicit, strict, &cwd()?)
+}
+
+/// The canonical current directory.
+pub fn cwd() -> Result<PathBuf> {
+    Ok(std::env::current_dir()?.canonicalize()?)
+}
+
+pub fn resolve_at(explicit: Option<&str>, strict: bool, dir: &Path) -> Result<Vault> {
     let cfg = load()?;
     if cfg.vaults.is_empty() {
         if explicit.is_some_and(|v| v != DEFAULT) {
@@ -175,7 +212,7 @@ pub fn resolve(explicit: Option<&str>, strict: bool) -> Result<Vault> {
         }
         return Ok(build(DEFAULT, &VaultCfg::default()));
     }
-    let here = bound(&cfg, &std::env::current_dir()?);
+    let here = bound(&cfg, dir);
     let name = match explicit {
         Some(v) => {
             if strict

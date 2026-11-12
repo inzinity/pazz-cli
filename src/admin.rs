@@ -1,4 +1,4 @@
-use crate::cli::{ScopeCmd, VaultCmd};
+use crate::cli::{ScopeCmd, Side, VaultCmd};
 use crate::{agent, crypto, guard, manifest, store, vault};
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, bail};
@@ -175,7 +175,10 @@ pub fn init(
         let secrets = store::all_secrets(&sub);
         let plain: Vec<_> = secrets.iter().map(|s| store::read(s)).collect::<Result<_>>()?;
         std::fs::create_dir_all(dir.join(&sub))?;
-        std::fs::write(dir.join(&sub).join(store::RECIPIENTS), all.join("\n") + "\n")?;
+        store::write_private(
+            &dir.join(&sub).join(store::RECIPIENTS),
+            (all.join("\n") + "\n").as_bytes(),
+        )?;
         store::set_pin()?;
         for (s, p) in secrets.iter().zip(plain) {
             store::write(s, &p)?;
@@ -211,8 +214,11 @@ pub fn init(
     store::write_private(&store::pubkey_path(), public.as_bytes())?;
     let mut recips = vec![public];
     recips.extend(recipients);
-    std::fs::write(dir.join(store::RECIPIENTS), recips.join("\n") + "\n")?;
-    std::fs::write(dir.join(store::SIGNERS), crypto::signer_public(&id) + "\n")?;
+    store::write_private(&dir.join(store::RECIPIENTS), (recips.join("\n") + "\n").as_bytes())?;
+    store::write_private(
+        &dir.join(store::SIGNERS),
+        (crypto::signer_public(&id) + "\n").as_bytes(),
+    )?;
     if !dir.join(".git").exists() {
         store::git(&["init", "-q", "-b", "main"])?;
     }
@@ -236,7 +242,10 @@ pub fn init(
     Ok(())
 }
 
-pub fn sync(all: bool) -> Result<()> {
+pub fn sync(all: bool, prefer: Option<Side>) -> Result<()> {
+    if prefer.is_some() {
+        guard::require_human("sync --prefer")?;
+    }
     let targets = if all { vault::all()? } else { vec![vault::current()] };
     let mut failed = Vec::new();
     for t in targets {
@@ -245,7 +254,7 @@ pub fn sync(all: bool) -> Result<()> {
         if !store::store_dir().join(".git").exists() {
             continue;
         }
-        if let Err(e) = sync_one() {
+        if let Err(e) = sync_one(prefer) {
             eprintln!("{name}: {e:#}");
             failed.push(name);
         } else if all {
@@ -258,86 +267,148 @@ pub fn sync(all: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn sync_one() -> Result<()> {
-    let git = |a: &[&str]| -> Result<String> {
-        let o = Command::new("git").arg("-C").arg(store::store_dir()).args(a).output()?;
-        if !o.status.success() {
-            bail!("git {}: {}", a.join(" "), String::from_utf8_lossy(&o.stderr).trim());
+fn git_out(args: &[&str]) -> Result<String> {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(store::store_dir())
+        .args(args)
+        .output()?;
+    if !o.status.success() {
+        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// The verified manifest at a git revision, if that revision has one. Size-checked before reading.
+fn manifest_at(rev: &str) -> Result<Option<manifest::Manifest>> {
+    let path = |f: &str| format!("{rev}:{f}");
+    let Ok(size) = git_out(&["cat-file", "-s", &path(manifest::FILE)]) else {
+        let tree = git_out(&["ls-tree", "-r", "--name-only", rev])?;
+        if tree.lines().any(|l| l.ends_with(".age") && !l.starts_with(".identity")) {
+            bail!("revision {rev} has entries but no signed manifest (tampered remote?). Not syncing");
         }
-        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+        return Ok(None);
     };
-    if git(&["remote"])?.trim().is_empty() {
+    if size.trim().parse::<u64>().unwrap_or(u64::MAX) > 16 << 20 {
+        bail!("manifest at {rev} is too large");
+    }
+    let json = git_out(&["show", &path(manifest::FILE)])?;
+    let sig = git_out(&["show", &path(manifest::SIG)]).unwrap_or_default();
+    manifest::parse_verified(json.as_bytes(), sig.as_bytes()).map(Some)
+}
+
+pub fn sync_one(prefer: Option<Side>) -> Result<()> {
+    if git_out(&["remote"])?.trim().is_empty() {
         bail!("no remote; add one with `pazz git remote add origin <url>`");
     }
     store::git_setup()?;
     let local = manifest::load()?;
-    if git(&["pull", "--rebase"]).is_err() {
-        let files = git(&["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
-        let _ = git(&["rebase", "--abort"]);
-        bail!(
-            "pull conflicted (the same secret changed on two machines); nothing was lost. Conflicting files:\n{}\nResolve with `pazz git ...`, or re-enter one version with `pazz insert -f`",
-            files.trim()
-        );
+    git_out(&["fetch", "-q"])?;
+    if git_out(&["rev-parse", "--verify", "-q", "@{u}"]).is_err() {
+        // first push of this vault
+        git_out(&["push", "-q", "-u", "origin", "HEAD"])?;
+        return manifest::ack(&local.clock);
+    }
+    let remote = match manifest_at("@{u}")? {
+        Some(r) => r,
+        None if manifest::acked().is_empty() => manifest::Manifest::default(),
+        None => bail!("the remote no longer has a signed manifest (tampered?). Not syncing"),
+    };
+    manifest::check_not_rolled_back(&remote)?;
+    let mb = git_out(&["merge-base", "HEAD", "@{u}"]).context("local and remote history are unrelated")?;
+    let base = manifest_at(mb.trim())?.unwrap_or_default();
+    let expected = match manifest::expected_after_sync(&base, &local, &remote) {
+        Ok(e) => e,
+        Err(conflicts) => match prefer {
+            Some(side) => {
+                let prefer_local = Some(side == Side::Local);
+                manifest::merge3_with(&base.entries, &local.entries, &remote.entries, prefer_local).unwrap_or_default()
+            }
+            None => bail!(
+                "the same secret changed differently on two machines: {}. Nothing was changed. Decide, then run `pazz sync --prefer local` or `--prefer remote`",
+                conflicts.iter().map(|p| guard::clean(p)).collect::<Vec<_>>().join(", ")
+            ),
+        },
+    };
+
+    let before = git_out(&["rev-parse", "HEAD"])?;
+    let before = before.trim();
+    // any failure after the pull puts the vault back exactly as it was
+    let restore = |why: anyhow::Error| -> anyhow::Error {
+        let _ = git_out(&["rebase", "--abort"]);
+        let _ = git_out(&["reset", "-q", "--hard", before]);
+        manifest::invalidate();
+        why
+    };
+    // during a rebase "ours" is the remote side and "theirs" the local commits being replayed
+    let strategy = match prefer {
+        Some(Side::Local) => vec!["-X", "theirs"],
+        Some(Side::Remote) => vec!["-X", "ours"],
+        None => vec![],
+    };
+    let mut rebase = vec!["rebase", "-q"];
+    rebase.extend(strategy);
+    rebase.push("@{u}");
+    if git_out(&rebase).is_err() {
+        let files = git_out(&["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+        return Err(restore(anyhow::anyhow!(
+            "pull conflicted (the same secret changed on two machines); nothing was changed. Conflicting files:\n{}",
+            guard::clean(files.trim())
+        )));
     }
     manifest::invalidate();
     if !store::pin_matches() {
-        bail!(
-            "pulled changes alter who can read or sign this vault. Not pushing. Review with `pazz git log -p`, then `pazz trust` if expected"
-        );
+        return Err(restore(anyhow::anyhow!(
+            "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review with `pazz git log -p @{{u}}`, then `pazz trust` if expected"
+        )));
     }
-    let remote = match (
-        git(&["show", &format!("@{{u}}:{}", manifest::FILE)]),
-        git(&["show", &format!("@{{u}}:{}", manifest::SIG)]),
-    ) {
-        (Ok(json), Ok(sig)) => {
-            let r = manifest::parse_verified(json.as_bytes(), sig.as_bytes())?;
-            manifest::check_not_rolled_back(&r)?;
-            r
-        }
-        _ => manifest::Manifest::default(),
-    };
-    // every entry now on disk must be vouched for by one side's signed manifest, and nothing both sides
-    // still list may have vanished
-    let mut merged = manifest::Manifest {
-        clock: manifest::merge_clocks(&local.clock, &remote.clock),
-        ..Default::default()
-    };
+    let mut disk = std::collections::BTreeMap::new();
     for p in store::disk_entries("") {
-        let h = store::entry_hash_on_disk(&p)?;
-        if local.entries.get(&p) == Some(&h) || remote.entries.get(&p) == Some(&h) {
-            merged.entries.insert(p, h);
-        } else {
-            bail!(
-                "{}: content signed by neither this machine nor the remote (tampered?). Not pushing",
-                guard::clean(&p)
-            );
-        }
+        let h = store::entry_hash_on_disk(&p).map_err(&restore)?;
+        disk.insert(p, h);
     }
-    for p in local.entries.keys() {
-        if remote.entries.contains_key(p) && !merged.entries.contains_key(p) {
-            bail!(
-                "{}: deleted on the remote without a signed change (tampered?). Not pushing",
-                guard::clean(p)
-            );
+    if disk != expected {
+        let mut diff: Vec<String> = Vec::new();
+        for k in disk
+            .keys()
+            .chain(expected.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            if disk.get(k) != expected.get(k) {
+                diff.push(guard::clean(k));
+            }
         }
+        return Err(restore(anyhow::anyhow!(
+            "the remote's files don't match what the signed manifests allow ({}): tampering, rollback or deletion. Nothing was changed",
+            diff.join(", ")
+        )));
     }
-    let on_disk = manifest::load().ok();
-    let current = on_disk
-        .as_ref()
-        .is_some_and(|m| m.entries == merged.entries && manifest::covers(&m.clock, &merged.clock));
+    let current = manifest::load().ok().is_some_and(|m| {
+        m.entries == expected && manifest::covers(&m.clock, &manifest::merge_clocks(&local.clock, &remote.clock))
+    });
     if !current {
+        let merged = manifest::Manifest {
+            clock: manifest::merge_clocks(&local.clock, &remote.clock),
+            entries: expected,
+        };
         manifest::invalidate();
-        manifest::store_sealed(manifest::seal(merged)?)?;
+        manifest::seal(merged)
+            .and_then(manifest::store_sealed)
+            .map_err(&restore)?;
         store::commit("merge vault manifest");
     }
-    git(&["push"])?;
+    manifest::ack(&remote.clock)?;
+    git_out(&["push", "-q"])?;
     manifest::ack(&manifest::load()?.clock)?;
     Ok(())
 }
 
 pub fn verify() -> Result<()> {
-    let m = manifest::load()?;
-    let problems = manifest::audit(&m);
+    let (m, mut problems) = match manifest::load() {
+        Ok(m) => (m, Vec::new()),
+        Err(e) => (manifest::Manifest::default(), vec![format!("manifest: {e:#}")]),
+    };
+    problems.extend(manifest::audit(&m));
     for p in &problems {
         println!("{}", guard::clean(p));
     }

@@ -265,7 +265,13 @@ fn tampered_recipients_block_new_secrets_until_trusted() {
     let r = pz(&e, &["insert", "new"], Some("v"), &[]);
     assert!(!r.ok && r.err.contains("pazz trust"));
     assert!(!e.store().join("proj/app/new.age").exists());
-    assert!(pz(&e, &["trust"], None, &[]).ok);
+    let shown = pz(&e, &["trust"], None, &[]);
+    assert!(
+        !shown.ok && shown.out.contains("+ .age-recipients: age1"),
+        "{}",
+        shown.out
+    );
+    assert!(pz(&e, &["trust", "--yes"], None, &[]).ok);
     assert!(pz(&e, &["insert", "new"], Some("v"), &[]).ok);
 }
 
@@ -340,13 +346,47 @@ fn sync_conflict_is_reported_without_corrupting_the_repo() {
     b.ok(&["insert", "-f", "/shared"], Some("from-b"));
     let r = pz(&b, &["sync"], None, &[]);
     assert!(
-        !r.ok && r.err.contains("conflict") && r.err.contains("shared.age"),
+        !r.ok && r.err.contains("changed differently") && r.err.contains("shared"),
         "{}",
         r.err
     );
     // repo is usable again and still holds B's version
     assert_eq!(b.ok(&["show", "/shared"], None), "from-b");
     assert!(b.ok(&["git", "status", "--porcelain"], None).trim().is_empty());
+    // the user decides; both machines converge
+    assert!(!pz(&b, &["sync", "--prefer", "local"], None, &[("CLAUDECODE", "1")]).ok);
+    b.ok(&["sync", "--prefer", "local"], None);
+    a.ok(&["sync"], None);
+    assert_eq!(a.ok(&["show", "/shared"], None), "from-b");
+    a.ok(&["verify"], None);
+    b.ok(&["verify"], None);
+}
+
+#[test]
+fn sync_conflict_can_be_settled_in_favour_of_the_remote() {
+    let a = Env::ready();
+    a.ok(&["insert", "/shared"], Some("base"));
+    a.ok(&["insert", "/other"], Some("o"));
+    let bare = tempfile::tempdir().unwrap();
+    Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(bare.path())
+        .output()
+        .unwrap();
+    let url = bare.path().to_str().unwrap();
+    a.ok(&["git", "remote", "add", "origin", url], None);
+    a.ok(&["sync"], None);
+    let b = Env::new();
+    b.ok(&["init", "--remote", url], None);
+    b.ok(&["unlock"], Some(&format!("{PASS}\n")));
+    a.ok(&["insert", "-f", "/shared"], Some("from-a"));
+    a.ok(&["sync"], None);
+    b.ok(&["insert", "-f", "/shared"], Some("from-b"));
+    b.ok(&["insert", "/b-only"], Some("kept"));
+    b.ok(&["sync", "--prefer", "remote"], None);
+    assert_eq!(b.ok(&["show", "/shared"], None), "from-a");
+    assert_eq!(b.ok(&["show", "/b-only"], None), "kept");
+    b.ok(&["verify"], None);
 }
 
 #[test]

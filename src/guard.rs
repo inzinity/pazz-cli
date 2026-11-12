@@ -100,6 +100,7 @@ const SAFE_SUBCOMMANDS: &[&str] = &[
     "copy",
     "sync",
     "verify",
+    "agent-docs",
     "status",
     "which",
     "lock",
@@ -233,6 +234,15 @@ pub fn clean(s: &str) -> String {
 /// where they connect, or which certificates they trust.
 pub fn env_allowed(name: &str) -> bool {
     const EXACT: &[&str] = &[
+        "OPENSSL_CONF",
+        "OPENSSL_ENGINES",
+        "DOTNET_STARTUP_HOOKS",
+        "MAVEN_OPTS",
+        "GRADLE_OPTS",
+        "JAVA_OPTS",
+        "PERL5DB",
+        "SBT_OPTS",
+        "ANT_OPTS",
         "PATH",
         "HOME",
         "SHELL",
@@ -306,6 +316,12 @@ pub fn env_allowed(name: &str) -> bool {
         "AI_AGENT",
     ];
     const PREFIX: &[&str] = &[
+        "LUA_INIT",
+        "LUA_PATH",
+        "LUA_CPATH",
+        "GEM_",
+        "BUNDLE_",
+        "COMPOSER_",
         "LD_",
         "DYLD_",
         "GIT_",
@@ -410,5 +426,59 @@ pub fn install_codex() -> Result<()> {
     let p = dir.join("pazz.rules");
     std::fs::write(&p, out)?;
     eprintln!("codex: rules written to {}", p.display());
+    Ok(())
+}
+
+const DOC_BEGIN: &str = "<!-- pazz:begin (managed by `pazz agent-docs`; edits inside are replaced) -->";
+const DOC_END: &str = "<!-- pazz:end -->";
+
+pub const AGENT_DOC: &str = r#"## Secrets (pazz)
+
+Secrets for this project are managed by `pazz`. Never print, echo, log or ask for secret values, and never put them in code, commits or chat.
+
+- Find: `pazz find <word>` (searches names, keywords, descriptions), `pazz info <name-or-keyword>`, `pazz ls`
+- Use: `pazz run -- <command>` puts this directory's secrets in the command's environment (names uppercased: `db-url` → `$DB_URL`) and masks them in output
+- Create: `pazz generate -q <name> -k <keywords> -d "<what it is for>"` (never prints the value)
+- Store a value the user gave you: ask the user to run `pazz insert <name>` themselves instead
+- Check: `pazz verify`, `pazz status`
+
+Rules: stay in this directory (pazz picks the vault and scope from it); never pass `--vault`, `--no-mask`, or `PAZZ_*` variables; don't use `pazz show`, `grep` or `edit` (they are refused for agents). If pazz says "locked", ask the user to run `pazz unlock`. If a secret is missing, ask the user to add it; don't invent placeholders.
+"#;
+
+/// Writes the pazz section into AGENTS.md (creating it if needed) and makes CLAUDE.md point at the same
+/// instructions: a symlink if it doesn't exist yet, otherwise the same section inside it.
+pub fn write_agent_docs(dir: &std::path::Path) -> Result<()> {
+    let block = format!("{DOC_BEGIN}\n{AGENT_DOC}{DOC_END}\n");
+    let upsert = |p: &std::path::Path| -> Result<()> {
+        let cur = std::fs::read_to_string(p).unwrap_or_default();
+        let new = match (cur.find(DOC_BEGIN), cur.find(DOC_END)) {
+            (Some(a), Some(b)) if b > a => format!(
+                "{}{block}{}",
+                &cur[..a],
+                cur[b + DOC_END.len()..].trim_start_matches('\n')
+            ),
+            _ if cur.is_empty() => block.clone(),
+            _ => format!("{}\n\n{block}", cur.trim_end()),
+        };
+        std::fs::write(p, new)?;
+        eprintln!("updated {}", p.display());
+        Ok(())
+    };
+    let agents = dir.join("AGENTS.md");
+    upsert(&agents)?;
+    let claude = dir.join("CLAUDE.md");
+    match std::fs::symlink_metadata(&claude) {
+        Ok(m) if m.file_type().is_symlink() => eprintln!("CLAUDE.md is a symlink; left as is"),
+        Ok(_) => upsert(&claude)?,
+        Err(_) => {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink("AGENTS.md", &claude)?;
+                eprintln!("created CLAUDE.md -> AGENTS.md");
+            }
+            #[cfg(not(unix))]
+            upsert(&claude)?;
+        }
+    }
     Ok(())
 }

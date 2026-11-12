@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 pub const FILE: &str = ".pazz-manifest";
 pub const SIG: &str = ".pazz-manifest.sig";
-const DOMAIN: &[u8] = b"pazz-manifest-v1\0";
+pub const DOMAIN: &[u8] = b"pazz-manifest-v1\0";
 
 pub type Clock = BTreeMap<String, u64>;
 
@@ -48,7 +48,13 @@ pub fn parse_verified(json: &[u8], sig_b64: &[u8]) -> Result<Manifest> {
     if !crypto::verify(&store::root_signers()?, &message(json), &sig) {
         bail!("the vault manifest is not signed by a trusted key (tampered remote?); see `pazz verify`");
     }
-    serde_json::from_slice(json).context("malformed vault manifest")
+    let m: Manifest = serde_json::from_slice(json).context("malformed vault manifest")?;
+    for k in m.entries.keys() {
+        if k.is_empty() || k.starts_with(".identity") || store::check_name(k).is_err() {
+            bail!("vault manifest lists an invalid path {:?}", crate::guard::clean(k));
+        }
+    }
+    Ok(m)
 }
 
 fn state_dir() -> PathBuf {
@@ -162,6 +168,66 @@ pub fn invalidate() {
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// Three-way merge of entry maps. An entry changed on only one side takes that side's value; changed
+/// identically on both is fine; changed differently on both is a conflict. Deletion is a change.
+pub fn merge3(
+    base: &BTreeMap<String, String>,
+    local: &BTreeMap<String, String>,
+    remote: &BTreeMap<String, String>,
+) -> std::result::Result<BTreeMap<String, String>, Vec<String>> {
+    merge3_with(base, local, remote, None)
+}
+
+/// `prefer_local`: how to settle entries changed differently on both sides; `None` reports them.
+pub fn merge3_with(
+    base: &BTreeMap<String, String>,
+    local: &BTreeMap<String, String>,
+    remote: &BTreeMap<String, String>,
+    prefer_local: Option<bool>,
+) -> std::result::Result<BTreeMap<String, String>, Vec<String>> {
+    let keys: std::collections::BTreeSet<&String> = base.keys().chain(local.keys()).chain(remote.keys()).collect();
+    let mut out = BTreeMap::new();
+    let mut conflicts = Vec::new();
+    for k in keys {
+        let (b, l, r) = (base.get(k), local.get(k), remote.get(k));
+        let pick = if l == r {
+            l
+        } else if l == b {
+            r
+        } else if r == b {
+            l
+        } else {
+            match prefer_local {
+                Some(true) => l,
+                Some(false) => r,
+                None => {
+                    conflicts.push(k.clone());
+                    continue;
+                }
+            }
+        };
+        if let Some(h) = pick {
+            out.insert(k.clone(), h.clone());
+        }
+    }
+    if conflicts.is_empty() { Ok(out) } else { Err(conflicts) }
+}
+
+/// What a sync must end with: the dominating side's entries, or a three-way merge if both moved.
+pub fn expected_after_sync(
+    base: &Manifest,
+    local: &Manifest,
+    remote: &Manifest,
+) -> std::result::Result<BTreeMap<String, String>, Vec<String>> {
+    if covers(&remote.clock, &local.clock) {
+        Ok(remote.entries.clone())
+    } else if covers(&local.clock, &remote.clock) {
+        Ok(local.entries.clone())
+    } else {
+        merge3(&base.entries, &local.entries, &remote.entries)
+    }
+}
+
 /// Problems between the manifest and what is on disk; empty means consistent.
 pub fn audit(m: &Manifest) -> Vec<String> {
     let mut problems = Vec::new();
@@ -182,4 +248,62 @@ pub fn audit(m: &Manifest) -> Vec<String> {
         }
     }
     problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn one_sided_changes_win() {
+        let b = m(&[("a", "1"), ("b", "1"), ("c", "1")]);
+        let l = m(&[("a", "2"), ("b", "1"), ("c", "1"), ("new_l", "1")]);
+        let r = m(&[("a", "1"), ("c", "1"), ("new_r", "1")]); // r deleted b
+        assert_eq!(
+            merge3(&b, &l, &r).unwrap(),
+            m(&[("a", "2"), ("c", "1"), ("new_l", "1"), ("new_r", "1")])
+        );
+    }
+
+    #[test]
+    fn conflicting_changes_are_reported() {
+        let b = m(&[("a", "1"), ("d", "1")]);
+        let l = m(&[("a", "2")]); // deleted d
+        let r = m(&[("a", "3"), ("d", "2")]); // changed d
+        assert_eq!(merge3(&b, &l, &r).unwrap_err(), vec!["a".to_string(), "d".to_string()]);
+    }
+
+    #[test]
+    fn identical_changes_merge() {
+        let b = m(&[("a", "1")]);
+        let both = m(&[("a", "9")]);
+        assert_eq!(merge3(&b, &both, &both).unwrap(), both);
+    }
+
+    #[test]
+    fn dominating_clock_wins_entirely() {
+        let clock = |pairs: &[(&str, u64)]| pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect::<Clock>();
+        let base = Manifest::default();
+        let local = Manifest {
+            clock: clock(&[("A", 1)]),
+            entries: m(&[("x", "old")]),
+        };
+        let remote = Manifest {
+            clock: clock(&[("A", 1), ("B", 3)]),
+            entries: m(&[("x", "new")]),
+        };
+        assert_eq!(expected_after_sync(&base, &local, &remote).unwrap(), remote.entries);
+        assert_eq!(expected_after_sync(&base, &remote, &local).unwrap(), remote.entries);
+    }
+
+    #[test]
+    fn clocks_cover() {
+        let a: Clock = [("x".into(), 2), ("y".into(), 1)].into();
+        let b: Clock = [("x".into(), 1)].into();
+        assert!(covers(&a, &b) && !covers(&b, &a) && covers(&a, &a));
+    }
 }

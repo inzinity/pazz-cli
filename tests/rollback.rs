@@ -103,8 +103,8 @@ fn replaying_an_older_signed_state_is_detected_as_rollback() {
 
     let err = a.fail(&["sync"], None);
     assert!(err.contains("rollback"), "{err}");
-    let err = a.fail(&["show", "/db"], None);
-    assert!(err.contains("rollback"), "{err}");
+    // nothing was applied: the machine keeps the newer value
+    assert_eq!(a.ok(&["show", "/db"], None), "rotated-password");
 }
 
 #[test]
@@ -118,7 +118,8 @@ fn silent_deletion_on_the_remote_is_detected() {
     git(&r, &["commit", "-qm", "cleanup"]);
     git(&r, &["push", "-q"]);
     let err = a.fail(&["sync"], None);
-    assert!(err.contains("deleted on the remote"), "{err}");
+    assert!(err.contains("don't match"), "{err}");
+    assert_eq!(a.ok(&["show", "/keep"], None), "v");
 }
 
 #[test]
@@ -136,7 +137,8 @@ fn entries_injected_on_the_remote_are_refused_at_sync() {
     git(&r, &["commit", "-qam", "tweak"]);
     git(&r, &["push", "-q"]);
     let err = a.fail(&["sync"], None);
-    assert!(err.contains("signed by neither"), "{err}");
+    assert!(err.contains("don't match"), "{err}");
+    assert_eq!(a.ok(&["show", "/x"], None), "v");
 }
 
 #[test]
@@ -188,4 +190,80 @@ fn clone_of_an_inconsistent_vault_is_refused() {
     let b = Env::new();
     let err = b.fail(&["init", "--remote", bare.path().to_str().unwrap()], None);
     assert!(err.contains("inconsistent"), "{err}");
+}
+
+/// Review round 2, finding 1: deleting the manifest along with entries must not launder the deletion.
+#[test]
+fn deleting_the_manifest_with_entries_is_refused_and_nothing_changes() {
+    let (a, bare) = machine_a();
+    a.ok(&["insert", "/victim"], Some("v"));
+    a.ok(&["insert", "/keep"], Some("k"));
+    a.ok(&["sync"], None);
+    let t = attacker(&bare);
+    let r = t.path().join("r");
+    git(&r, &["rm", "-q", "victim.age", ".pazz-manifest", ".pazz-manifest.sig"]);
+    git(&r, &["commit", "-qm", "tidy"]);
+    git(&r, &["push", "-q"]);
+    let err = a.fail(&["sync"], None);
+    assert!(
+        err.contains("no longer has a signed manifest") || err.contains("no signed manifest"),
+        "{err}"
+    );
+    assert_eq!(a.ok(&["show", "/victim"], None), "v");
+    a.ok(&["verify"], None);
+}
+
+/// Review round 2, finding 2: a valid newer manifest with stale files must not be merged into a stale machine.
+#[test]
+fn mixing_a_valid_manifest_with_old_files_is_refused() {
+    let (b, bare) = machine_a();
+    b.ok(&["insert", "/apikey"], Some("old-key"));
+    b.ok(&["insert", "/revoked"], Some("r"));
+    b.ok(&["sync"], None);
+    let a = machine_b(&bare); // the stale machine
+    let snapshot = attacker(&bare);
+    let old = |f: &str| fs::read(snapshot.path().join("r").join(f)).unwrap();
+    let (old_key, old_revoked) = (old("apikey.age"), old("revoked.age"));
+
+    b.ok(&["insert", "-f", "/apikey"], Some("rotated-key"));
+    b.ok(&["rm", "-f", "/revoked"], None);
+    b.ok(&["insert", "/newone"], Some("n"));
+    b.ok(&["sync"], None);
+
+    let t = attacker(&bare);
+    let r = t.path().join("r");
+    fs::write(r.join("apikey.age"), old_key).unwrap();
+    fs::write(r.join("revoked.age"), old_revoked).unwrap();
+    git(&r, &["add", "-A"]);
+    git(&r, &["rm", "-q", "newone.age"]);
+    git(&r, &["commit", "-qm", "routine"]);
+    git(&r, &["push", "-q"]);
+
+    let err = a.fail(&["sync"], None);
+    assert!(err.contains("don't match what the signed manifests allow"), "{err}");
+    // the stale machine is untouched and still consistent
+    assert_eq!(a.ok(&["show", "/apikey"], None), "old-key");
+    a.ok(&["verify"], None);
+    // and the up-to-date machine refuses the tampered remote as well
+    assert!(b.fail(&["sync"], None).contains("don't match"));
+    assert_eq!(b.ok(&["show", "/apikey"], None), "rotated-key");
+}
+
+#[test]
+fn concurrent_edit_and_delete_of_different_entries_merge() {
+    let (a, bare) = machine_a();
+    a.ok(&["insert", "/one"], Some("1"));
+    a.ok(&["insert", "/two"], Some("2"));
+    a.ok(&["sync"], None);
+    let b = machine_b(&bare);
+    a.ok(&["rm", "-f", "/one"], None);
+    b.ok(&["insert", "-f", "/two"], Some("2b"));
+    a.ok(&["sync"], None);
+    b.ok(&["sync"], None);
+    a.ok(&["sync"], None);
+    for m in [&a, &b] {
+        assert!(m.fail(&["show", "/one"], None).contains("not found"));
+        assert_eq!(m.ok(&["show", "/two"], None), "2b");
+        m.ok(&["verify"], None);
+    }
 }

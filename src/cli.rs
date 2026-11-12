@@ -169,13 +169,23 @@ pub enum Cmd {
     Sync {
         #[arg(long)]
         all: bool,
+        /// When the same secret changed differently on two machines, keep this side's version
+        #[arg(long, value_enum)]
+        prefer: Option<Side>,
     },
     /// Accept the current recipient and signer lists after reviewing a change
-    Trust,
+    Trust {
+        /// Accept without asking (you have reviewed the changes)
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Check that every entry is in the signed manifest and nothing is missing or altered
     Verify,
     /// Sign every secret as it is now (after reviewing; also upgrades stores made before signing)
-    Resign,
+    Resign {
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Install leak guards for a coding agent (claude or codex)
     Guard {
         target: GuardTarget,
@@ -185,6 +195,13 @@ pub enum Cmd {
     },
     /// PreToolUse hook: reads a tool call as JSON on stdin and blocks risky pazz usage
     Hook,
+    /// Print instructions for coding agents; --write puts them in AGENTS.md and links CLAUDE.md to it
+    AgentDocs {
+        #[arg(long)]
+        write: bool,
+        /// Project directory (default: here)
+        dir: Option<std::path::PathBuf>,
+    },
     /// Serve an agent that runs as another OS user: release only the scopes of --allow directories
     Broker {
         /// The agent's account (name or uid); repeatable
@@ -196,6 +213,9 @@ pub enum Cmd {
         /// Ask on this terminal before releasing anything
         #[arg(long)]
         confirm: bool,
+        /// Also release scopes above the allowed directories (default: only the allowed trees)
+        #[arg(long)]
+        include_parents: bool,
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
     },
@@ -233,6 +253,12 @@ pub enum ScopeCmd {
         path: Option<std::path::PathBuf>,
     },
     Ls,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq)]
+pub enum Side {
+    Local,
+    Remote,
 }
 
 #[derive(clap::ValueEnum, Clone)]

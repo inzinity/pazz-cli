@@ -16,6 +16,10 @@ struct Broker {
 
 impl Broker {
     fn start(e: &Env, users: &str, allow: &[&Path]) -> Broker {
+        Self::start_with(e, users, allow, &[])
+    }
+
+    fn start_with(e: &Env, users: &str, allow: &[&Path], extra: &[&str]) -> Broker {
         let dir = tempfile::Builder::new().prefix("pzb").tempdir_in("/tmp").unwrap();
         let sock = dir.path().join("b.sock");
         let mut args = vec![
@@ -29,6 +33,7 @@ impl Broker {
             args.push("--allow".into());
             args.push(a.display().to_string());
         }
+        args.extend(extra.iter().map(|x| x.to_string()));
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let child = e
             .command(&e.home, &argv, &[])
@@ -99,7 +104,7 @@ fn seeded() -> Env {
 }
 
 #[test]
-fn allowed_agent_gets_only_its_scope_and_parents() {
+fn allowed_agent_gets_only_the_allowed_tree() {
     let e = seeded();
     let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
     let r = agent(
@@ -116,7 +121,7 @@ fn allowed_agent_gets_only_its_scope_and_parents() {
         ],
     );
     assert!(r.ok, "{}", r.err);
-    assert_eq!(r.out.trim(), "[postgres://app-secret][shared-value][]");
+    assert_eq!(r.out.trim(), "[postgres://app-secret][][]");
     let log = b.log();
     assert!(log.contains("released") && log.contains("DB_URL"), "{log}");
     assert!(
@@ -248,4 +253,43 @@ fn garbage_requests_do_not_kill_the_broker() {
         &["run", "--no-mask", "--", "sh", "-c", "echo $DB_URL"],
     );
     assert!(r.ok && r.out.contains("app-secret"), "{}", r.err);
+}
+
+#[test]
+fn parent_scopes_are_released_only_when_asked() {
+    let e = seeded();
+    let b = Broker::start_with(&e, &me(), &[&e.dir("proj/app")], &["--include-parents"]);
+    let r = agent(
+        &e,
+        &b,
+        &e.dir("proj/app"),
+        &["run", "--no-mask", "--", "sh", "-c", "echo [$SHARED][$OTHER_KEY]"],
+    );
+    assert_eq!(r.out.trim(), "[shared-value][]", "{}", r.err);
+}
+
+#[test]
+fn a_symlink_into_another_project_is_judged_by_its_target() {
+    let e = seeded();
+    std::os::unix::fs::symlink(e.dir("proj/other"), e.dir("proj/app/link")).unwrap();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let r = agent(&e, &b, &e.dir("proj/app/link"), &["run", "--", "true"]);
+    assert!(
+        !r.ok && r.err.contains("not a directory this broker serves"),
+        "{}",
+        r.err
+    );
+}
+
+#[test]
+fn a_slow_client_from_a_refused_uid_does_not_hold_the_broker() {
+    use std::io::Write;
+    let e = seeded();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let mut slow = std::os::unix::net::UnixStream::connect(&b.sock).unwrap();
+    slow.write_all(b"{").unwrap(); // allowed uid in tests, but it never finishes its line
+    let t = Instant::now();
+    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "true"]);
+    assert!(r.ok, "{}", r.err);
+    assert!(t.elapsed() < Duration::from_secs(8), "waited {:?}", t.elapsed());
 }

@@ -20,7 +20,21 @@
   - wall-clock TTL;
   - process hardening.
 
+- Fixes from AI-assisted adversarial review, round 2:
+  - sync is now a verified three-way merge against the merge-base manifest; it had accepted a missing remote manifest, mixed old and new files, and per-entry rollback;
+  - the broker resolves the request path once and checks the peer uid before reading, closing a symlink-swap race and a slow-client stall;
+  - pazz directories are kept 0700;
+  - the broker releases only the allowed trees by default;
+  - a symlinked HOME no longer collapses scopes;
+  - `trust` shows a sanitised diff and asks for confirmation;
+  - manifest size and paths are checked;
+  - the key only signs manifests;
+  - `.gitattributes` is pinned;
+  - the env-name denylist is wider, and more buffers are zeroised.
+- `pazz agent-docs` writes agent instructions into AGENTS.md and links CLAUDE.md.
+
 ### Changed
+- `trust` and `resign` ask for confirmation (`--yes` skips it). `sync --prefer local|remote` settles real conflicts.
 - Writes (`insert`, `generate`, `tag`, `rm`, `mv`, `cp`) need an unlocked vault, because they sign the manifest.
 - The `.pazz` marker file was removed. Use `pazz scope set`.
 - Licensed under MIT OR Apache-2.0.

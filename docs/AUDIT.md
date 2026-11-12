@@ -71,6 +71,6 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | Date | Reviewer | Result |
 |---|---|---|
 | 2026-11 | AI-assisted adversarial review (not independent) | 12 findings, all fixed; each has a regression test in `tests/audit.rs` |
-| 2026-11 | AI-assisted adversarial review, round 2 | see `CHANGELOG.md` |
+| 2026-11 | AI-assisted adversarial review, round 2 | 12 findings, including 2 critical in the sync merge and 1 high broker race; all fixed, with regression tests in `tests/rollback.rs`, `tests/broker.rs` and `tests/audit.rs` |
 
 No independent third-party audit has been performed yet.

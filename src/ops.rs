@@ -33,7 +33,7 @@ pub fn show(name: &str, clip: bool) -> Result<()> {
     };
     let pt = store::read(&scoped(path)?)?;
     if clip {
-        let first = String::from_utf8_lossy(&pt).lines().next().unwrap_or("").to_string();
+        let first = Zeroizing::new(String::from_utf8_lossy(&pt).lines().next().unwrap_or("").to_string());
         return clip_spawn(&first);
     }
     std::io::stdout().write_all(&pt)?;
@@ -242,7 +242,7 @@ pub fn generate(
     );
     let content = if in_place && exists {
         let old = store::read(&t)?;
-        let old = String::from_utf8_lossy(&old).to_string();
+        let old = Zeroizing::new(String::from_utf8_lossy(&old).to_string());
         let rest = old.split_once('\n').map(|x| x.1).unwrap_or("");
         Zeroizing::new(format!("{}\n{rest}", *pw))
     } else {
@@ -393,12 +393,12 @@ pub fn clip_spawn(text: &str) -> Result<()> {
 }
 
 pub fn clip_hold(secs: u64) -> Result<()> {
-    let mut text = String::new();
+    let mut text = Zeroizing::new(String::new());
     std::io::stdin().read_to_string(&mut text)?;
     let mut cb = arboard::Clipboard::new()?;
-    cb.set_text(text.clone())?;
+    cb.set_text(text.to_string())?;
     std::thread::sleep(Duration::from_secs(secs));
-    if cb.get_text().is_ok_and(|t| t == text) {
+    if cb.get_text().is_ok_and(|t| Zeroizing::new(t) == text) {
         cb.clear()?;
     }
     Ok(())

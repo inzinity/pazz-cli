@@ -18,9 +18,14 @@ pub fn env_name(s: &str) -> String {
 
 /// Secrets directly in the scope dir and each parent; deeper scopes override.
 pub fn scope_secrets() -> Result<Vec<(String, Zeroizing<String>)>> {
+    scope_secrets_for(&store::scope_prefix(), "")
+}
+
+/// Secrets directly in `scope` and each parent down to (and including) `floor`; deeper wins.
+pub fn scope_secrets_for(scope: &str, floor: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
     let mut prefixes = vec![String::new()];
     let mut acc = String::new();
-    for part in store::scope_prefix().split('/').filter(|p| !p.is_empty()) {
+    for part in scope.split('/').filter(|p| !p.is_empty()) {
         acc = if acc.is_empty() {
             part.into()
         } else {
@@ -28,6 +33,7 @@ pub fn scope_secrets() -> Result<Vec<(String, Zeroizing<String>)>> {
         };
         prefixes.push(acc.clone());
     }
+    prefixes.retain(|p| floor.is_empty() || p == floor || p.starts_with(&format!("{floor}/")));
     let mut out: Vec<(String, Zeroizing<String>)> = Vec::new();
     for p in prefixes {
         for s in store::all_secrets(&p) {

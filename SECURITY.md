@@ -16,7 +16,7 @@ Please report vulnerabilities privately to the maintainer through a GitHub secur
 
 | Boundary | Strength |
 |---|---|
-| **Another OS user** on the machine | **Strong.** <ul><li>Agent sockets are 0600 in a 0700 directory, and both sides verify ownership and mode.</li><li>The broker authenticates peers by the uid the kernel reports.</li><li>All files pazz writes are 0600.</li></ul> |
+| **Another OS user** on the machine | **Strong.** <ul><li>Agent sockets are 0600 in a 0700 directory, and both sides verify ownership and mode.</li><li>The broker authenticates peers by the uid the kernel reports.</li><li>Every pazz directory (store, config, per-vault state) is kept 0700, so files git checks out as 0644 stay unreadable to other users.</li></ul> |
 | **The git remote** (GitHub, or anyone with push access) | **Strong** for confidentiality, integrity, deletion and rollback of states this machine has synced. **No protection** for availability. A fresh clone trusts what it receives (trust on first use). |
 | **A cloned or untrusted project directory** | **Strong.** Nothing inside a project can select a vault or a scope. Bindings and scope aliases live only in your config. |
 | **A coding agent running as a separate OS user through `pazz broker`** | **Strong for everything except the scopes you allow.** It can obtain the values of those scopes, because its code uses them. It cannot obtain anything else. See [docs/agent-isolation.md](docs/agent-isolation.md). |
@@ -43,13 +43,22 @@ Please report vulnerabilities privately to the maintainer through a GitHub secur
 What the manifest guarantees:
 - **Unsigned entries are never used.** An entry that is not in the manifest, or whose hash differs, is never read, exported by `run`, listed or released by the broker. A remote therefore cannot inject, replace, move or relabel entries.
 - **Rollback is detected.** Each machine records the highest counters it has confirmed on the remote (`manifest.acked`, kept locally). A remote manifest with lower counters is a replay of an older state and is refused, both at sync and at every later read.
-- **Deletion is detected.** At sync, an entry that both sides' manifests still list but that vanished from disk is refused. `pazz verify` reports any mismatch between disk and manifest.
-- **Concurrent edits still merge.** When two machines both changed the vault, `pazz sync` lets git keep either manifest, rebuilds the manifest from entries that one side's signed manifest vouches for, and re-signs it.
+- **Deletion is detected.** `pazz verify` reports any mismatch between disk and manifest.
+- **Sync is a verified three-way merge.** Before touching the working tree, `pazz sync` verifies the remote manifest and the manifest at the git merge base.
+  - If one side's clock dominates, the result must equal that side exactly.
+  - If both moved, entries are merged per entry against the base. A one-sided change wins; conflicting changes stop the sync until you choose `--prefer local` or `--prefer remote`.
+  - After the rebase, the files on disk must equal the expected result exactly. Otherwise the vault is reset to its previous commit and nothing changes.
+  - Once this machine has synced, a remote without a signed manifest is refused.
 
 **Trust pin**
-- A SHA-256 over every `.age-recipients` and `.pazz-signers` file is stored locally.
-- If either changes, through a pull, a manual edit or a symlink, pazz refuses to encrypt, sign, read or push until you review the change and run `pazz trust`.
+- The content of every `.age-recipients` and `.pazz-signers` file, and of the root `.gitattributes`, is pinned locally.
+- If any of them changes, through a pull, a manual edit or a symlink, pazz refuses to encrypt, sign, read or push.
+- `pazz trust` shows a line diff of exactly what changed, with control characters neutralised, and asks for confirmation.
 - A store without a pin is usable only while it is empty.
+
+**Narrow signing**
+- The agent and the CLI only sign messages that carry the manifest domain prefix.
+- Manifest paths are validated like any other name.
 
 ### Agent process (`pazz unlock`)
 - Holds the decrypted identity in memory only. The identity reaches the process over stdin, never through argv, environment variables or disk.
@@ -59,19 +68,21 @@ What the manifest guarantees:
 
 ### Broker (`pazz broker`)
 - **Who can ask:**
-  - The peer is identified by the uid the kernel reports.
+  - The peer is identified by the uid the kernel reports, checked before anything is read.
   - Only uids given with `--for` are answered.
 - **What can be released:**
-  - The requested directory is canonicalised and must lie under an `--allow` directory.
-  - Only that directory's scope chain is released, after manifest verification and the env-name denylist.
+  - The requested directory is canonicalised once. Every later decision (vault, scope) is made lexically from that one path, so swapping a directory for a symlink mid-request cannot redirect it.
+  - It must lie under an `--allow` directory.
+  - Only scopes at or below the allowed directory are released; `--include-parents` adds the scopes above it.
+  - Release happens after manifest verification and the env-name denylist.
 - **Hardening:**
   - The broker never prompts for passphrases.
-  - Requests are capped at 64 KiB and time out after 5 seconds.
+  - Requests are capped at 64 KiB, with a 5-second total deadline and a write timeout.
   - Every release is logged with names only, never values.
   - `--confirm` requires approval on the broker's terminal.
 
 ### Leak guards for agents running as you (best effort)
-- **Reveal gate.** These commands refuse to run inside an agent session: `show`, `grep`, `edit`, clipboard copy, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX*` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.
+- **Reveal gate.** These commands refuse to run inside an agent session: `show`, `grep`, `edit`, clipboard copy, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.
 - **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /` and removing directories are refused. Changing access rules is refused: `bind`, `scope`, `init`, `trust`, `resign`, `vault add` and `vault rm`.
 - **Masked `run`.** The command's output is rewritten byte for byte, hiding each value, each line of a multi-line value, and their reversed, base64, URL-encoded, hex and JSON-escaped forms.
 - **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV`, or proxy, CA-bundle and toolchain variables, are never exported.
@@ -98,7 +109,7 @@ What the manifest guarantees:
 - **Rollback detection needs history.** A machine detects only replays older than the state it last synced. A machine that was offline while the attacker acted has nothing to compare against.
 - **Metadata is visible to anyone with the repo.** Names, directory structure, keywords, descriptions, file sizes and commit times are plaintext.
 - **Revoking a recipient doesn't hide old secrets** from them. Rotate the values.
-- **One signer by default.** Shared sub-folders accept only signers listed in the root `.pazz-signers`, so other writers need to be added and trusted.
-- **Masking is not complete.** It cannot catch arbitrary transformations, such as `${VAR%?}` or a value embedded inside other encoded data. The environment variables of a running child process are readable by processes of the same user.
+- **Signers are all-powerful.** Anyone listed in `.pazz-signers` can rewrite or delete any entry in the vault, including entries they cannot decrypt. Only add signers you would give full write access.
+- **Masking is not complete.** It skips values shorter than 4 characters and cannot catch arbitrary transformations, such as `${VAR%?}` or a value embedded inside other encoded data. The environment variables of a running child process are readable by processes of the same user.
 - **Windows** builds in CI but has not been tested or reviewed. Treat it as unsupported for security purposes.
 - **No independent third-party audit has been performed.**

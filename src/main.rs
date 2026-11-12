@@ -68,8 +68,9 @@ fn run() -> Result<()> {
             | Cmd::ClipHold { .. }
             | Cmd::Guard { .. }
             | Cmd::Hook
+            | Cmd::AgentDocs { .. }
             | Cmd::Broker { .. }
-            | Cmd::Sync { all: true },
+            | Cmd::Sync { all: true, .. },
         ) => {}
         Some(Cmd::Unlock { all: true, .. } | Cmd::Lock { all: true }) => {}
         Some(Cmd::Init { .. }) => select_for_init(v)?,
@@ -215,36 +216,56 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Sync { all }) => sync(all),
-        Some(Cmd::Trust) => {
+        Some(Cmd::Sync { all, prefer }) => sync(all, prefer),
+        Some(Cmd::Trust { yes }) => {
             guard::require_human("trust")?;
-            for f in walkdir::WalkDir::new(store::store_dir())
-                .into_iter()
-                .filter_entry(|e| e.file_name() != ".git")
-                .flatten()
-            {
-                if f.file_name() == store::RECIPIENTS || f.file_name() == store::SIGNERS {
-                    println!("{}:", f.path().strip_prefix(store::store_dir())?.display());
-                    print!("{}", std::fs::read_to_string(f.path())?);
-                }
+            let diff = store::trust_diff();
+            if diff.is_empty() && store::pin_matches() {
+                eprintln!("nothing changed since you last trusted this vault");
+                return Ok(());
+            }
+            println!("Changes to who can read or sign vault {}:", vault::current().name);
+            for l in &diff {
+                println!("  {l}");
+            }
+            if !yes && !ops::confirm("Trust these changes?")? {
+                anyhow::bail!("not trusted (review, then run `pazz trust` in a terminal or with --yes)");
             }
             store::set_pin()?;
-            eprintln!("recipients trusted");
+            eprintln!("trusted");
             Ok(())
         }
         Some(Cmd::Verify) => admin::verify(),
-        Some(Cmd::Resign) => {
+        Some(Cmd::Resign { yes }) => {
             guard::require_human("resign")?;
+            // resign vouches for whatever is on disk: show exactly what that adds
+            let problems = manifest::load().map(|m| manifest::audit(&m)).unwrap_or_else(|_| {
+                store::disk_entries("")
+                    .into_iter()
+                    .map(|p| format!("{p}: not covered by a valid manifest"))
+                    .collect()
+            });
+            for p in &problems {
+                println!("  {}", guard::clean(p));
+            }
+            let q = format!(
+                "Sign {} entries of vault {} as they are on disk now?",
+                store::disk_entries("").len(),
+                vault::current().name
+            );
+            if !yes && !ops::confirm(&q)? {
+                anyhow::bail!("not signed");
+            }
             let own = store::own_signer()?;
             let f = store::store_dir().join(store::SIGNERS);
             let cur = std::fs::read_to_string(&f).unwrap_or_default();
             if !cur.lines().any(|l| l.trim() == own) {
-                std::fs::write(&f, cur + &own + "\n")?;
+                store::write_private(&f, (cur + &own + "\n").as_bytes())?;
             }
             store::set_pin()?;
             store::reseal_from_disk()?;
             store::commit("resign all secrets");
-            eprintln!("signed every secret in vault {}", vault::current().name);
+            eprintln!("signed every entry in vault {}", vault::current().name);
             Ok(())
         }
         Some(Cmd::Guard { target, user }) => match target {
@@ -252,13 +273,22 @@ fn run() -> Result<()> {
             GuardTarget::Codex => guard::install_codex(),
         },
         Some(Cmd::Hook) => guard::hook(),
+        Some(Cmd::AgentDocs { write, dir }) => {
+            if write {
+                guard::write_agent_docs(&dir.unwrap_or(std::env::current_dir()?))
+            } else {
+                print!("{}", guard::AGENT_DOC);
+                Ok(())
+            }
+        }
         #[cfg(unix)]
         Some(Cmd::Broker {
             users,
             allow,
             confirm,
+            include_parents,
             socket,
-        }) => broker::serve(&users, &allow, confirm, socket),
+        }) => broker::serve(&users, &allow, confirm, include_parents, socket),
         #[cfg(not(unix))]
         Some(Cmd::Broker { .. }) => anyhow::bail!("the broker is only available on macOS and Linux"),
         Some(Cmd::Run { no_mask, cmd }) => run_with_secrets(&cmd, !no_mask),

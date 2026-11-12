@@ -81,7 +81,7 @@ pazz guard claude --user     # PreToolUse hook on every tool + deny rules (omit 
 pazz guard codex             # ~/.codex/rules/pazz.rules
 ```
 
-Then tell the agent (CLAUDE.md / AGENTS.md):
+Then tell the agent. `pazz agent-docs --write` adds a managed pazz section to the project's `AGENTS.md` and links `CLAUDE.md` to it, or updates an existing `CLAUDE.md`. Claude Code and Codex then read the same instructions. Re-run it to update the section; `pazz agent-docs` prints it. Its core:
 
 ```
 Secrets live in pazz. Never print or ask for secret values.
@@ -113,7 +113,7 @@ pazz sync --all      # every vault
 ```
 
 Changes are committed locally at once; nothing is pushed until you sync (schedule it with cron/launchd if you like).
-- **Conflicts** (same secret changed on two machines): the rebase is aborted, files are listed, your version stays. Re-enter the one you want with `pazz insert -f`.
+- **Conflicts** (the same secret changed differently on two machines): nothing is changed and the entries are listed. Decide which version to keep, then run `pazz sync --prefer local` or `pazz sync --prefer remote`.
 - **Trust changes**: if a pull changes who can read (`.age-recipients`) or write (`.pazz-signers`), pazz stops: no push, no reads or writes, until you review `pazz git log -p` and run `pazz trust`.
 - **Tampering, rollback, deletion**: the vault manifest is signed and versioned per device. Entries it doesn't vouch for are never used, a replay of an older state or a silent deletion stops `sync`, and `pazz verify` checks everything on disk.
 
@@ -131,11 +131,12 @@ Changes are committed locally at once; nothing is pushed until you sync (schedul
 | `find`, `grep`, `info`, `tag` | discovery |
 | `rm [-r] [-f]`, `mv`, `cp` | manage (metadata and signatures follow) |
 | `run [--no-mask] -- CMD` | run with scope secrets as env vars |
-| `git …`, `sync [--all]` | git in the vault; every change auto-commits; sync merges and re-signs the manifest |
-| `trust`, `resign`, `verify` | accept reviewed recipient/signer changes; re-sign the vault as it is; check disk against the signed manifest |
-| `broker --for USER --allow DIR… [--confirm]` | serve an agent running as another OS user |
+| `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; every change auto-commits; sync merges and re-signs the manifest |
+| `trust [-y]`, `resign [-y]`, `verify` | accept reviewed recipient/signer changes; re-sign the vault as it is; check disk against the signed manifest |
+| `broker --for USER --allow DIR… [--confirm] [--include-parents]` | serve an agent running as another OS user |
 | `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
 | `guard claude [--user]`, `guard codex`, `hook` | agent guards |
+| `agent-docs [--write] [DIR]` | instructions for coding agents in AGENTS.md / CLAUDE.md |
 | `completions SHELL` | shell completions |
 
 `PAZZ_DIR` overrides the default vault's store (default `~/.pazz-store`); other vaults live in `~/.pazz-stores/<name>`. Scripts: `PAZZ_PASSPHRASE_STDIN=1` reads the passphrase from stdin, `PAZZ_REVEAL=1` allows printing without a terminal (both ignored inside agent sessions).

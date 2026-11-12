@@ -1,6 +1,7 @@
 mod agent;
 mod crypto;
 mod store;
+mod vault;
 
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, bail};
@@ -13,6 +14,9 @@ use zeroize::Zeroizing;
 #[derive(Parser)]
 #[command(name = "pazz", version, about = "Directory-scoped secrets, safe for local AI agents")]
 struct Cli {
+    /// Vault to use. Without a terminal this must be the vault bound to the current directory.
+    #[arg(long, global = true, env = "PAZZ_VAULT")]
+    vault: Option<String>,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -37,11 +41,28 @@ enum Cmd {
         /// e.g. 30m, 8h, 3600
         #[arg(long, default_value = "8h")]
         ttl: String,
+        /// Unlock every vault (asks for each passphrase)
+        #[arg(long)]
+        all: bool,
     },
     /// Stop the agent and discard the key from memory
-    Lock,
-    /// Show whether the agent is unlocked
+    Lock {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show which vaults are unlocked
     Status,
+    /// Manage vaults (separate repo, identity and passphrase each)
+    Vault {
+        #[command(subcommand)]
+        cmd: VaultCmd,
+    },
+    /// Bind a directory (and everything below it) to a vault
+    Bind { vault: String, path: Option<std::path::PathBuf> },
+    /// Remove a directory binding
+    Unbind { path: Option<std::path::PathBuf> },
+    /// Print the vault that applies to the current directory
+    Which,
     /// List secrets in the current scope (use / for the whole store)
     #[command(alias = "list")]
     Ls { path: Option<String> },
@@ -137,11 +158,28 @@ enum Cmd {
     },
     Completions { shell: clap_complete::Shell },
     #[command(hide = true, name = "__agent")]
-    AgentServe { ttl: u64 },
+    AgentServe { ttl: u64, vault: String },
     #[command(hide = true, name = "__clip")]
     ClipHold { secs: u64 },
     #[command(external_subcommand)]
     External(Vec<String>),
+}
+
+#[derive(Subcommand)]
+enum VaultCmd {
+    /// Register a vault before `pazz init --vault NAME`
+    Add {
+        name: String,
+        /// Store location (default ~/.pazz-stores/NAME)
+        #[arg(long)]
+        path: Option<String>,
+        /// Non-interactive callers may `run` but not `show`/`grep`
+        #[arg(long)]
+        run_only: bool,
+    },
+    Ls,
+    /// Forget a vault (its repo and identity files are left in place)
+    Rm { name: String },
 }
 
 fn main() {
@@ -152,25 +190,59 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    match Cli::parse().cmd {
+    let cli = Cli::parse();
+    let v = cli.vault.as_deref();
+    match &cli.cmd {
+        Some(Cmd::Completions { .. } | Cmd::Vault { .. } | Cmd::Bind { .. } | Cmd::Unbind { .. } | Cmd::Status | Cmd::AgentServe { .. } | Cmd::ClipHold { .. }) => {}
+        Some(Cmd::Unlock { all: true, .. } | Cmd::Lock { all: true }) => {}
+        Some(Cmd::Init { .. }) => select_for_init(v)?,
+        // unlocking needs the passphrase and locking only reduces access, so neither needs the terminal guard
+        Some(Cmd::Unlock { .. } | Cmd::Lock { .. } | Cmd::Which) => vault::use_vault(vault::resolve(v, false)?),
+        _ => vault::use_vault(vault::resolve(v, true)?),
+    }
+    match cli.cmd {
         None => ls(None),
         Some(Cmd::Init { remote, recipient, path, github }) => init(remote, recipient, path, github),
-        Some(Cmd::Unlock { ttl }) => {
-            let id = store::load_identity()?;
-            agent::unlock(&id, parse_ttl(&ttl)?)?;
-            eprintln!("unlocked for {ttl}");
+        Some(Cmd::Unlock { ttl, all }) => {
+            let ttl_d = parse_ttl(&ttl)?;
+            let targets = if all { vault::all()? } else { vec![vault::current()] };
+            for t in targets {
+                vault::use_vault(t);
+                let id = store::load_identity()?;
+                agent::unlock(&id, ttl_d)?;
+                eprintln!("unlocked {} for {ttl}", vault::current().name);
+            }
             Ok(())
         }
-        Some(Cmd::Lock) => {
-            let _ = agent::lock();
+        Some(Cmd::Lock { all }) => {
+            let targets = if all { vault::all()? } else { vec![vault::current()] };
+            for t in targets {
+                vault::use_vault(t);
+                let _ = agent::lock();
+            }
             eprintln!("locked");
             Ok(())
         }
-        Some(Cmd::Status) => {
-            match agent::remaining() {
-                Some(d) => println!("unlocked ({}m left)", d.as_secs() / 60),
-                None => println!("locked"),
-            }
+        Some(Cmd::Status) => status(),
+        Some(Cmd::Vault { cmd }) => vault_cmd(cmd),
+        Some(Cmd::Bind { vault: name, path }) => {
+            vault::by_name(&name)?;
+            let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
+            let mut cfg = vault::load()?;
+            cfg.bind.retain(|b| std::path::Path::new(&b.path) != p);
+            cfg.bind.push(vault::Bind { path: p.to_string_lossy().into(), vault: name.clone() });
+            vault::save(&cfg)?;
+            eprintln!("{} -> {name}", p.display());
+            Ok(())
+        }
+        Some(Cmd::Unbind { path }) => {
+            let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
+            let mut cfg = vault::load()?;
+            cfg.bind.retain(|b| std::path::Path::new(&b.path) != p);
+            vault::save(&cfg)
+        }
+        Some(Cmd::Which) => {
+            println!("{}", vault::current().name);
             Ok(())
         }
         Some(Cmd::Ls { path }) => ls(path),
@@ -183,6 +255,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Grep { pattern }) => {
+            require_terminal_for_reads()?;
             let p = pattern.to_lowercase();
             for s in store::all_secrets("") {
                 let pt = store::read(&s)?;
@@ -226,9 +299,85 @@ fn run() -> Result<()> {
             clap_complete::generate(shell, &mut Cli::command(), "pazz", &mut std::io::stdout());
             Ok(())
         }
-        Some(Cmd::AgentServe { ttl }) => agent::serve(Duration::from_secs(ttl)),
+        Some(Cmd::AgentServe { ttl, vault: name }) => {
+            vault::use_vault(vault::by_name(&name)?);
+            agent::serve(Duration::from_secs(ttl))
+        }
         Some(Cmd::ClipHold { secs }) => clip_hold(secs),
     }
+}
+
+fn select_for_init(v: Option<&str>) -> Result<()> {
+    match v {
+        Some(n) if n != vault::DEFAULT || !vault::load()?.vaults.is_empty() => {
+            vault::register(n, vault::VaultCfg::default())?;
+            vault::use_vault(vault::by_name(n)?);
+        }
+        _ => vault::use_vault(vault::resolve(v, false)?),
+    }
+    Ok(())
+}
+
+fn status() -> Result<()> {
+    let vaults = vault::all()?;
+    let multi = vaults.len() > 1;
+    let here = vault::resolve(None, false).ok().map(|v| v.name);
+    for v in vaults {
+        let name = v.name.clone();
+        vault::use_vault(v);
+        let state = match agent::remaining() {
+            Some(d) => format!("unlocked ({}m left)", d.as_secs() / 60),
+            None => "locked".to_string(),
+        };
+        if multi {
+            let mark = if here.as_deref() == Some(&name) { "  <- this directory" } else { "" };
+            println!("{name}: {state}{mark}");
+        } else {
+            println!("{state}");
+        }
+    }
+    Ok(())
+}
+
+fn vault_cmd(cmd: VaultCmd) -> Result<()> {
+    match cmd {
+        VaultCmd::Add { name, path, run_only } => {
+            vault::validate_name(&name)?;
+            if vault::load()?.vaults.contains_key(&name) {
+                bail!("vault {name} already exists");
+            }
+            vault::register(&name, vault::VaultCfg { path, run_only })?;
+            eprintln!("registered {name}; create it with `pazz init --vault {name}`");
+        }
+        VaultCmd::Ls => {
+            let cfg = vault::load()?;
+            for v in vault::all()? {
+                let flag = if v.run_only { "  run-only" } else { "" };
+                println!("{}  {}{flag}", v.name, v.store.display());
+                for b in cfg.bind.iter().filter(|b| b.vault == v.name) {
+                    println!("  bound: {}", b.path);
+                }
+            }
+        }
+        VaultCmd::Rm { name } => {
+            let mut cfg = vault::load()?;
+            if cfg.vaults.remove(&name).is_none() {
+                bail!("unknown vault {name}");
+            }
+            cfg.bind.retain(|b| b.vault != name);
+            vault::save(&cfg)?;
+            eprintln!("forgot {name}; its repo and identity files were left in place");
+        }
+    }
+    Ok(())
+}
+
+fn require_terminal_for_reads() -> Result<()> {
+    let v = vault::current();
+    if v.run_only && !std::io::stdin().is_terminal() {
+        bail!("vault {} is run-only without a terminal; use `pazz run -- <cmd>`", v.name);
+    }
+    Ok(())
 }
 
 fn parse_ttl(s: &str) -> Result<Duration> {
@@ -336,6 +485,7 @@ fn ls(path: Option<String>) -> Result<()> {
 }
 
 fn show(name: &str, clip: bool) -> Result<()> {
+    require_terminal_for_reads()?;
     let path = match store::resolve_any(name) {
         Ok(p) => p,
         Err(e) => {
@@ -536,7 +686,66 @@ fn rm(name: &str, recursive: bool, force: bool) -> Result<()> {
     Ok(())
 }
 
+fn split_spec(s: &str) -> (Option<vault::Vault>, String) {
+    if let Some((v, rest)) = s.split_once(':') {
+        if let Ok(found) = vault::by_name(v) {
+            return (Some(found), rest.to_string());
+        }
+    }
+    (None, s.to_string())
+}
+
 fn transfer(from: &str, to: &str, remove: bool) -> Result<()> {
+    let (sv, from_p) = split_spec(from);
+    let (dv, to_p) = split_spec(to);
+    let cur = vault::current();
+    let (sv, dv) = (sv.unwrap_or(cur.clone()), dv.unwrap_or(cur));
+    if sv.name == dv.name {
+        vault::use_vault(sv);
+        return transfer_within(&from_p, &to_p, remove);
+    }
+    let verb = if remove { "move" } else { "copy" };
+    if !confirm(&format!("{verb} from vault {} to vault {}?", sv.name, dv.name))? {
+        bail!("cross-vault {verb} needs a terminal and your confirmation");
+    }
+    vault::use_vault(sv.clone());
+    let src = store::resolve(&from_p).unwrap_or(store::target(&from_p)?);
+    let mut items: Vec<(String, Zeroizing<Vec<u8>>, store::Meta)> = Vec::new();
+    if store::exists(&src) {
+        items.push((String::new(), store::read(&src)?, store::read_meta(&src)));
+    } else if store::is_dir(&src) {
+        for s in store::all_secrets(&src) {
+            items.push((s[src.len() + 1..].to_string(), store::read(&s)?, store::read_meta(&s)));
+        }
+    } else {
+        bail!("{from_p} not found in vault {}", sv.name);
+    }
+    vault::use_vault(dv);
+    let dst = store::target(&to_p)?;
+    for (suffix, pt, meta) in &items {
+        let d = match (suffix.is_empty(), store::is_dir(&dst)) {
+            (true, true) => format!("{dst}/{}", src.rsplit('/').next().unwrap()),
+            (true, false) => dst.clone(),
+            _ => format!("{dst}/{suffix}"),
+        };
+        store::write(&d, pt)?;
+        store::write_meta(&d, meta)?;
+    }
+    store::commit(&format!("import from vault {}", sv.name));
+    if remove {
+        vault::use_vault(sv);
+        if store::exists(&src) {
+            std::fs::remove_file(store::file(&src))?;
+            let _ = std::fs::remove_file(store::meta_file(&src));
+        } else {
+            std::fs::remove_dir_all(store::store_dir().join(&src))?;
+        }
+        store::commit(&format!("move {src} out"));
+    }
+    Ok(())
+}
+
+fn transfer_within(from: &str, to: &str, remove: bool) -> Result<()> {
     let src = store::resolve(from).unwrap_or(store::target(from)?);
     let dst = store::target(to)?;
     let pairs: Vec<(String, String)> = if store::exists(&src) {
@@ -592,6 +801,9 @@ fn scope_secrets() -> Result<Vec<(String, Zeroizing<String>)>> {
 
 fn run_with_secrets(cmd: &[String], mask: bool) -> Result<()> {
     let secrets = scope_secrets()?;
+    if vault::is_multi() {
+        eprintln!("[pazz] vault: {}", vault::current().name);
+    }
     let mut c = Command::new(&cmd[0]);
     c.args(&cmd[1..]);
     for (k, v) in &secrets {

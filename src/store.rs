@@ -10,20 +10,18 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 pub fn store_dir() -> PathBuf {
-    std::env::var_os("PAZZ_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap().join(".pazz-store"))
+    crate::vault::current().store
 }
 
 pub fn identity_path() -> PathBuf {
-    dirs::config_dir().unwrap().join("pazz").join("identity.age")
+    crate::vault::current().identity
 }
 
 pub const STORE_IDENTITY: &str = ".identity.age";
 pub const STORE_PUBKEY: &str = ".identity.pub";
 
 pub fn pubkey_path() -> PathBuf {
-    dirs::config_dir().unwrap().join("pazz").join("identity.pub")
+    crate::vault::current().pubkey
 }
 pub const RECIPIENTS: &str = ".age-recipients";
 
@@ -160,7 +158,7 @@ pub fn prompt_passphrase(prompt: &str) -> Result<SecretString> {
 
 pub fn load_identity() -> Result<x25519::Identity> {
     let wrapped = fs::read(identity_path()).context("no identity; run `pazz init`")?;
-    crypto::unwrap_identity(&wrapped, prompt_passphrase("Passphrase: ")?)
+    crypto::unwrap_identity(&wrapped, prompt_passphrase(&format!("Passphrase ({}): ", crate::vault::current().name))?)
 }
 
 pub fn decrypt(ct: &[u8]) -> Result<Zeroizing<Vec<u8>>> {

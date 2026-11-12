@@ -33,7 +33,7 @@ fn sock_path() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(format!("/tmp/pazz-{}", unsafe { libc::getuid() })));
-    base.join("pazz").join("agent.sock")
+    base.join("pazz").join(format!("{}.sock", crate::vault::current().name))
 }
 
 #[cfg(unix)]
@@ -46,7 +46,7 @@ fn name() -> Result<interprocess::local_socket::Name<'static>> {
 fn name() -> Result<interprocess::local_socket::Name<'static>> {
     use interprocess::local_socket::GenericNamespaced;
     let user = std::env::var("USERNAME").unwrap_or_default();
-    Ok(format!("pazz-agent-{user}").to_ns_name::<GenericNamespaced>()?)
+    Ok(format!("pazz-agent-{user}-{}", crate::vault::current().name).to_ns_name::<GenericNamespaced>()?)
 }
 
 fn call(req: &Req) -> Result<Resp> {
@@ -88,7 +88,7 @@ pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
         std::thread::sleep(Duration::from_millis(200));
     }
     let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg("__agent").arg(ttl.as_secs().to_string());
+    cmd.arg("__agent").arg(ttl.as_secs().to_string()).arg(&crate::vault::current().name);
     cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {

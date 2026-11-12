@@ -1,0 +1,117 @@
+#![allow(dead_code)]
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use tempfile::TempDir;
+
+pub const PASS: &str = "correct horse";
+
+pub struct Env {
+    pub _home: TempDir,
+    pub _rt: TempDir,
+    pub home: PathBuf,
+    pub rt: PathBuf,
+}
+
+pub struct Out {
+    pub ok: bool,
+    pub out: String,
+    pub err: String,
+}
+
+impl Env {
+    pub fn new() -> Env {
+        let home = tempfile::Builder::new().prefix("pzh").tempdir_in("/tmp").unwrap();
+        // short path: unix socket paths are length-limited
+        let rt = tempfile::Builder::new().prefix("pzr").tempdir_in("/tmp").unwrap();
+        let h = fs::canonicalize(home.path()).unwrap();
+        let r = fs::canonicalize(rt.path()).unwrap();
+        fs::create_dir_all(h.join("proj/app/api")).unwrap();
+        fs::create_dir_all(h.join("proj/other")).unwrap();
+        Env { _home: home, _rt: rt, home: h, rt: r }
+    }
+
+    pub fn store(&self) -> PathBuf {
+        self.home.join("store")
+    }
+
+    pub fn dir(&self, rel: &str) -> PathBuf {
+        self.home.join(rel)
+    }
+
+    pub fn raw(&self, cwd: &Path, args: &[&str], stdin: Option<&str>) -> Output {
+        self.raw_env(cwd, args, stdin, &[])
+    }
+
+    pub fn raw_env(&self, cwd: &Path, args: &[&str], stdin: Option<&str>, envs: &[(&str, &str)]) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"));
+        c.args(args)
+            .current_dir(cwd)
+            .env("HOME", &self.home)
+            .env("XDG_RUNTIME_DIR", &self.rt)
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("PAZZ_DIR", self.store())
+            .env("PAZZ_PASSPHRASE_STDIN", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .envs(envs.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let mut si = child.stdin.take().unwrap();
+        if let Some(s) = stdin {
+            si.write_all(s.as_bytes()).unwrap();
+        }
+        drop(si);
+        child.wait_with_output().unwrap()
+    }
+
+    pub fn run(&self, cwd: &Path, args: &[&str], stdin: Option<&str>) -> Out {
+        let o = self.raw(cwd, args, stdin);
+        Out {
+            ok: o.status.success(),
+            out: String::from_utf8_lossy(&o.stdout).into(),
+            err: String::from_utf8_lossy(&o.stderr).into(),
+        }
+    }
+
+    /// Runs in proj/app, expects success, returns stdout.
+    pub fn ok(&self, args: &[&str], stdin: Option<&str>) -> String {
+        let r = self.run(&self.dir("proj/app"), args, stdin);
+        assert!(r.ok, "pazz {args:?} failed: {}", r.err);
+        r.out
+    }
+
+    pub fn fail(&self, args: &[&str], stdin: Option<&str>) -> String {
+        let r = self.run(&self.dir("proj/app"), args, stdin);
+        assert!(!r.ok, "pazz {args:?} should have failed, got: {}", r.out);
+        r.err
+    }
+
+    pub fn init(&self) {
+        self.ok(&["init"], Some(&format!("{PASS}\n{PASS}\n")));
+    }
+
+    pub fn unlock(&self) {
+        self.ok(&["unlock", "--ttl", "5m"], Some(&format!("{PASS}\n")));
+    }
+
+    pub fn ready() -> Env {
+        let e = Env::new();
+        e.init();
+        e.unlock();
+        e
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = self.raw(&self.home, &["lock"], None);
+    }
+}
+
+

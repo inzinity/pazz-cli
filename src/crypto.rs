@@ -35,7 +35,9 @@ pub fn wrap_identity(identity: &x25519::Identity, passphrase: SecretString) -> R
 
 pub fn unwrap_identity(wrapped: &[u8], passphrase: SecretString) -> Result<x25519::Identity> {
     let dec = age::Decryptor::new_buffered(ArmoredReader::new(wrapped))?;
-    let id = age::scrypt::Identity::new(passphrase);
+    let mut id = age::scrypt::Identity::new(passphrase);
+    // the wrapped key can come from a remote; don't let it demand unbounded scrypt memory/time
+    id.set_max_work_factor(20);
     let mut r = dec
         .decrypt(std::iter::once(&id as &dyn age::Identity))
         .map_err(|_| anyhow!("wrong passphrase"))?;
@@ -44,8 +46,54 @@ pub fn unwrap_identity(wrapped: &[u8], passphrase: SecretString) -> Result<x2551
     x25519::Identity::from_str(s.trim()).map_err(|e| anyhow!("{e}"))
 }
 
+/// The signing key is derived from the age identity, so there is nothing extra to store or sync.
+fn signing_key(identity: &x25519::Identity) -> ed25519_dalek::SigningKey {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"pazz-sign-v1\0");
+    h.update(identity.to_string().expose_secret().as_bytes());
+    let seed: Zeroizing<[u8; 32]> = Zeroizing::new(h.finalize().into());
+    ed25519_dalek::SigningKey::from_bytes(&seed)
+}
+
+pub fn sign(identity: &x25519::Identity, msg: &[u8]) -> [u8; 64] {
+    use ed25519_dalek::Signer;
+    signing_key(identity).sign(msg).to_bytes()
+}
+
+const SIGNER_PREFIX: &str = "pazzsig1:";
+
+pub fn signer_public(identity: &x25519::Identity) -> String {
+    use base64::Engine;
+    let vk = signing_key(identity).verifying_key();
+    format!(
+        "{SIGNER_PREFIX}{}",
+        base64::engine::general_purpose::STANDARD.encode(vk.to_bytes())
+    )
+}
+
+pub fn parse_signer(s: &str) -> Result<ed25519_dalek::VerifyingKey> {
+    use base64::Engine;
+    let b = s
+        .trim()
+        .strip_prefix(SIGNER_PREFIX)
+        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .ok_or_else(|| anyhow!("bad signer key {s:?}"))?;
+    ed25519_dalek::VerifyingKey::from_bytes(&b).map_err(|e| anyhow!("bad signer key: {e}"))
+}
+
+pub fn verify(keys: &[ed25519_dalek::VerifyingKey], msg: &[u8], sig: &[u8]) -> bool {
+    let Ok(sig) = ed25519_dalek::Signature::from_slice(sig) else {
+        return false;
+    };
+    keys.iter().any(|k| k.verify_strict(msg, &sig).is_ok())
+}
+
 pub fn parse_recipient(s: &str) -> Result<x25519::Recipient> {
-    x25519::Recipient::from_str(s.trim()).map_err(|e| anyhow!("bad recipient {s:?}: {e}")).context("recipient")
+    x25519::Recipient::from_str(s.trim())
+        .map_err(|e| anyhow!("bad recipient {s:?}: {e}"))
+        .context("recipient")
 }
 
 #[cfg(test)]
@@ -75,6 +123,26 @@ mod tests {
         let back = unwrap_identity(&w, SecretString::from("pw".to_string())).unwrap();
         assert_eq!(back.to_public().to_string(), id.to_public().to_string());
         assert!(unwrap_identity(&w, SecretString::from("bad".to_string())).is_err());
+    }
+
+    #[test]
+    fn signatures_bind_key_and_message() {
+        let (a, b) = (x25519::Identity::generate(), x25519::Identity::generate());
+        let pa = parse_signer(&signer_public(&a)).unwrap();
+        let pb = parse_signer(&signer_public(&b)).unwrap();
+        let sig = sign(&a, b"msg");
+        assert!(verify(&[pa], b"msg", &sig));
+        assert!(!verify(&[pa], b"msg2", &sig));
+        assert!(!verify(&[pb], b"msg", &sig));
+        assert!(verify(&[pb, pa], b"msg", &sig));
+        assert!(!verify(&[pa], b"msg", &[0u8; 10]));
+    }
+
+    #[test]
+    fn signer_key_is_stable_per_identity() {
+        let a = x25519::Identity::generate();
+        assert_eq!(signer_public(&a), signer_public(&a));
+        assert!(parse_signer("age1nope").is_err());
     }
 
     #[test]

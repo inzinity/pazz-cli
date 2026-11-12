@@ -59,18 +59,19 @@ fn multiline_value_preserved() {
 }
 
 #[test]
-fn insert_works_while_locked() {
+fn insert_while_locked_needs_the_key_to_sign_and_writes_nothing_without_it() {
     let e = Env::new();
     e.init();
-    e.ok(&["insert", "db"], Some("v1"));
-    assert!(e.store().join("proj/app/db.age").is_file());
+    // stdin is consumed by the value, so no passphrase arrives
+    e.fail(&["insert", "db"], Some("v1"));
+    assert!(!e.store().join("proj/app/db.age").exists());
 }
 
 #[test]
 fn show_while_locked_needs_passphrase() {
-    let e = Env::new();
-    e.init();
+    let e = Env::ready();
     e.ok(&["insert", "db"], Some("v1"));
+    e.ok(&["lock"], None);
     let err = e.fail(&["show", "db"], Some("wrong\n"));
     assert!(err.contains("wrong passphrase"));
     assert_eq!(e.ok(&["show", "db"], Some(&format!("{PASS}\n"))), "v1");
@@ -116,7 +117,10 @@ fn agent_socket_is_private() {
     let e = Env::ready();
     let sock = e.rt.join("pazz/default.sock");
     assert_eq!(fs::metadata(&sock).unwrap().permissions().mode() & 0o077, 0);
-    assert_eq!(fs::metadata(sock.parent().unwrap()).unwrap().permissions().mode() & 0o077, 0);
+    assert_eq!(
+        fs::metadata(sock.parent().unwrap()).unwrap().permissions().mode() & 0o077,
+        0
+    );
 }
 
 #[cfg(unix)]
@@ -174,13 +178,85 @@ fn root_secret_is_visible_everywhere() {
 }
 
 #[test]
-fn pazz_marker_pins_scope_name_across_machines() {
+fn scope_alias_pins_a_stable_scope_name() {
     let e = Env::ready();
-    fs::write(e.dir("proj/app/.pazz"), "myapp\n").unwrap();
+    e.ok(&["scope", "set", "myapp"], None);
     e.ok(&["insert", "db"], Some("v"));
     assert!(e.store().join("myapp/db.age").is_file());
     let r = e.run(&e.dir("proj/app/api"), &["show", "db"], None);
     assert_eq!(r.out, "v", "{}", r.err);
+    assert_eq!(
+        e.run(&e.dir("proj/app/api"), &["which", "--scope"], None).out.trim(),
+        "myapp/api"
+    );
+    assert!(e.ok(&["scope", "ls"], None).contains("myapp"));
+    e.ok(&["scope", "unset"], None);
+    assert_eq!(e.ok(&["which", "--scope"], None).trim(), "proj/app");
+}
+
+#[test]
+fn project_files_cannot_pick_the_scope() {
+    let e = Env::ready();
+    e.run(
+        &e.dir("proj/other"),
+        &["insert", "/proj/other/prod-token"],
+        Some("prod-secret"),
+    );
+    // a cloned repo planting a marker must not be able to read another project's scope
+    fs::write(e.dir("proj/app/.pazz"), "proj/other\n").unwrap();
+    fs::write(e.dir("proj/app/.pazz"), "../../etc\n").unwrap();
+    assert_eq!(e.ok(&["which", "--scope"], None).trim(), "proj/app");
+    assert!(e.fail(&["show", "prod-token"], None).contains("not found"));
+    let r = e.run(
+        &e.dir("proj/app"),
+        &["run", "--no-mask", "--", "sh", "-c", "echo [$PROD_TOKEN]"],
+        None,
+    );
+    assert_eq!(r.out.trim(), "[]");
+}
+
+#[test]
+fn hidden_directories_explain_the_scope_command() {
+    let e = Env::ready();
+    let dot = e.dir(".dotfiles/zsh");
+    fs::create_dir_all(&dot).unwrap();
+    let r = e.run(&dot, &["insert", "x"], Some("v"));
+    assert!(!r.ok && r.err.contains("pazz scope set"));
+    e.ok(&["scope", "set", "dots", dot.to_str().unwrap()], None);
+    assert!(e.run(&dot, &["insert", "x"], Some("v")).ok);
+}
+
+#[cfg(unix)]
+#[test]
+fn planted_symlinks_in_the_store_are_never_followed() {
+    use std::os::unix::fs::symlink;
+    let e = Env::ready();
+    let victim = e.home.join("victim.txt");
+    fs::write(&victim, "precious").unwrap();
+    let dir = e.store().join("proj/app");
+    fs::create_dir_all(&dir).unwrap();
+    // predictable temp name used by older versions, and a symlinked secret
+    symlink(&victim, dir.join("x.tmp")).unwrap();
+    symlink(&victim, dir.join("y.age")).unwrap();
+    e.ok(&["insert", "x"], Some("v"));
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
+    assert!(e.fail(&["show", "y"], None).contains("not found"));
+    assert!(e.fail(&["insert", "-f", "y"], Some("v")).contains("symlink"));
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_directories_in_the_store_are_refused() {
+    use std::os::unix::fs::symlink;
+    let e = Env::ready();
+    let outside = e.home.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(e.store().join("proj")).unwrap();
+    symlink(&outside, e.store().join("proj/app")).unwrap();
+    let r = e.run(&e.dir("proj/app"), &["insert", "x"], Some("v"));
+    assert!(!r.ok && r.err.contains("symlink"));
+    assert!(fs::read_dir(&outside).unwrap().next().is_none());
 }
 
 #[test]
@@ -205,9 +281,12 @@ fn ls_shows_scope_tree_and_root_with_slash() {
 
 #[test]
 fn find_matches_name_keyword_description_without_decrypting() {
-    let e = Env::new();
-    e.init(); // locked on purpose: find must not need the key
-    e.ok(&["insert", "prod/db", "-k", "postgres,prod", "-d", "main database"], Some("v"));
+    let e = Env::ready();
+    e.ok(
+        &["insert", "prod/db", "-k", "postgres,prod", "-d", "main database"],
+        Some("v"),
+    );
+    e.ok(&["lock"], None); // find must not need the key
     for q in ["db", "postgres", "main data"] {
         assert!(e.ok(&["find", q], None).contains("prod/db"), "query {q}");
     }
@@ -242,7 +321,11 @@ fn ambiguous_keyword_lists_candidates() {
 fn deeper_keyword_match_beats_shallower() {
     let e = Env::ready();
     e.ok(&["insert", "db-parent", "-k", "db"], Some("parent"));
-    e.run(&e.dir("proj/app/api"), &["insert", "db-child", "-k", "db"], Some("child"));
+    e.run(
+        &e.dir("proj/app/api"),
+        &["insert", "db-child", "-k", "db"],
+        Some("child"),
+    );
     assert_eq!(e.run(&e.dir("proj/app/api"), &["show", "db"], None).out, "child");
 }
 
@@ -390,7 +473,11 @@ fn run_injects_scope_secrets_as_env_vars() {
 fn run_masks_secret_values_in_output() {
     let e = Env::ready();
     e.ok(&["insert", "token"], Some("sup3r-s3cret-value"));
-    let r = e.run(&e.dir("proj/app"), &["run", "--", "sh", "-c", "echo $TOKEN; echo $TOKEN >&2"], None);
+    let r = e.run(
+        &e.dir("proj/app"),
+        &["run", "--", "sh", "-c", "echo $TOKEN; echo $TOKEN >&2"],
+        None,
+    );
     assert!(r.ok);
     assert!(r.out.contains("***") && !r.out.contains("sup3r"));
     assert!(r.err.contains("***") && !r.err.contains("sup3r"));
@@ -469,7 +556,12 @@ fn edit_updates_secret_via_editor() {
 #[test]
 fn every_change_is_committed_to_git() {
     let e = Env::ready();
-    let count = |e: &Env| e.ok(&["git", "rev-list", "--count", "HEAD"], None).trim().parse::<u32>().unwrap();
+    let count = |e: &Env| {
+        e.ok(&["git", "rev-list", "--count", "HEAD"], None)
+            .trim()
+            .parse::<u32>()
+            .unwrap()
+    };
     let before = count(&e);
     e.ok(&["insert", "db"], Some("v"));
     e.ok(&["rm", "-f", "db"], None);
@@ -500,11 +592,14 @@ fn changing_recipients_reencrypts_existing_secrets() {
 
 #[test]
 fn second_machine_clones_store_and_reads_same_secrets() {
-    let a = Env::new();
-    a.init();
+    let a = Env::ready();
     let bare = tempfile::tempdir().unwrap();
     let ok = |o: Output| assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    ok(Command::new("git").args(["init", "-q", "--bare", "-b", "main"]).arg(bare.path()).output().unwrap());
+    ok(Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(bare.path())
+        .output()
+        .unwrap());
     a.ok(&["insert", "/shared/db"], Some("synced-value"));
     a.ok(&["git", "remote", "add", "origin", bare.path().to_str().unwrap()], None);
     a.ok(&["git", "push", "-q", "-u", "origin", "main"], None);
@@ -523,11 +618,14 @@ fn second_machine_clones_store_and_reads_same_secrets() {
 
 #[test]
 fn clone_with_wrong_passphrase_cannot_decrypt() {
-    let a = Env::new();
-    a.init();
+    let a = Env::ready();
     a.ok(&["insert", "/s"], Some("v"));
     let bare = tempfile::tempdir().unwrap();
-    Command::new("git").args(["init", "-q", "--bare", "-b", "main"]).arg(bare.path()).output().unwrap();
+    Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(bare.path())
+        .output()
+        .unwrap();
     a.ok(&["git", "remote", "add", "origin", bare.path().to_str().unwrap()], None);
     a.ok(&["git", "push", "-q", "-u", "origin", "main"], None);
     let b = Env::new();

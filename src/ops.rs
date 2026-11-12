@@ -1,0 +1,405 @@
+use crate::{guard, store, vault};
+use anyhow::{Result, bail};
+use std::io::{BufRead, IsTerminal, Read, Write};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use zeroize::Zeroizing;
+
+pub fn ls(path: Option<String>) -> Result<()> {
+    let prefix = match path.as_deref() {
+        None => store::scope_prefix(),
+        Some("/") => String::new(),
+        Some(p) => store::target(p)?,
+    };
+    if guard::agent_session() && !store::within_scope(&prefix) {
+        bail!("agents can only list this scope and below; run `pazz ls` without a path");
+    }
+    store::print_tree(&prefix);
+    Ok(())
+}
+
+pub fn show(name: &str, clip: bool) -> Result<()> {
+    guard::require_reveal("show")?;
+    let path = match store::resolve_any(name) {
+        Ok(p) => p,
+        Err(e) => {
+            let t = store::target(name)?;
+            if store::is_dir(&t) {
+                store::print_tree(&t);
+                return Ok(());
+            }
+            return Err(e);
+        }
+    };
+    let pt = store::read(&scoped(path)?)?;
+    if clip {
+        let first = String::from_utf8_lossy(&pt).lines().next().unwrap_or("").to_string();
+        return clip_spawn(&first);
+    }
+    std::io::stdout().write_all(&pt)?;
+    if !pt.ends_with(b"\n") && std::io::stdout().is_terminal() {
+        println!();
+    }
+    Ok(())
+}
+
+pub fn read_value(multiline: bool, echo: bool) -> Result<Zeroizing<String>> {
+    let mut s = Zeroizing::new(String::new());
+    if !std::io::stdin().is_terminal() {
+        std::io::stdin().read_to_string(&mut s)?;
+        if s.ends_with('\n') {
+            s.pop();
+        }
+    } else if multiline {
+        eprintln!("Enter contents, finish with Ctrl-D:");
+        std::io::stdin().read_to_string(&mut s)?;
+    } else if echo {
+        eprint!("Value: ");
+        std::io::stdin().lock().read_line(&mut s)?;
+        let n = s.trim_end_matches(['\r', '\n']).len();
+        s.truncate(n);
+    } else {
+        let a = Zeroizing::new(rpassword::prompt_password("Value: ")?);
+        if *a != *Zeroizing::new(rpassword::prompt_password("Repeat: ")?) {
+            bail!("values differ");
+        }
+        s.push_str(&a);
+    }
+    Ok(s)
+}
+
+pub fn confirm(q: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() || guard::agent_session() {
+        return Ok(false);
+    }
+    eprint!("{q} [y/N] ");
+    let mut l = String::new();
+    std::io::stdin().read_line(&mut l)?;
+    Ok(l.trim().eq_ignore_ascii_case("y"))
+}
+
+/// Agents may only reach the current scope, its parents and its children, never sibling projects,
+/// even with store-absolute `/paths`. Humans are unrestricted.
+pub fn scoped(path: String) -> Result<String> {
+    if guard::agent_session() && !store::is_visible(&path) {
+        bail!(
+            "{} is outside this directory's scope; agents can only reach secrets of this scope, its parents and its children",
+            guard::clean(&path)
+        );
+    }
+    Ok(path)
+}
+
+pub fn describe(path: &str) -> String {
+    let m = store::read_meta(path);
+    let mut out = String::new();
+    if !m.keywords.is_empty() {
+        out += &format!("  [{}]", guard::clean(&m.keywords.join(", ")));
+    }
+    if !m.description.is_empty() {
+        out += &format!("  {}", guard::clean(&m.description));
+    }
+    out
+}
+
+/// Metadata is plaintext in git: never let a secret slip into it.
+pub fn check_meta(keywords: &[String], description: Option<&str>, value: Option<&str>) -> Result<()> {
+    for t in keywords.iter().map(String::as_str).chain(description) {
+        let leaks_value = value.is_some_and(|v| v.len() >= 4 && t.contains(v));
+        if leaks_value || guard::looks_secret(t) {
+            bail!("keywords and descriptions are stored in plaintext; that text looks like a secret");
+        }
+    }
+    Ok(())
+}
+
+pub fn apply_meta(path: &str, keywords: &[String], description: Option<String>, value: Option<&str>) -> Result<()> {
+    if keywords.is_empty() && description.is_none() {
+        return Ok(());
+    }
+    check_meta(keywords, description.as_deref(), value)?;
+    let mut m = store::read_meta(path);
+    for k in store::split_keywords(keywords) {
+        if !m.keywords.contains(&k) {
+            m.keywords.push(k);
+        }
+    }
+    if let Some(d) = description {
+        m.description = d;
+    }
+    store::write_meta(path, &m)
+}
+
+pub fn tag(name: &str, keywords: &[String], description: Option<String>, remove: bool) -> Result<()> {
+    let p = scoped(store::resolve_any(name)?)?;
+    if remove {
+        let mut m = store::read_meta(&p);
+        let drop = store::split_keywords(keywords);
+        m.keywords.retain(|k| !drop.contains(k));
+        store::write_meta(&p, &m)?;
+    } else {
+        apply_meta(&p, keywords, description, None)?;
+    }
+    store::commit(&format!("tag {p}"));
+    Ok(())
+}
+
+pub fn insert(
+    name: &str,
+    multiline: bool,
+    echo: bool,
+    force: bool,
+    keywords: &[String],
+    description: Option<String>,
+) -> Result<()> {
+    let t = scoped(store::target(name)?)?;
+    if store::exists(&t) && !force && !confirm(&format!("{t} exists, overwrite?"))? {
+        bail!("not overwritten (use -f)");
+    }
+    let v = read_value(multiline, echo)?;
+    check_meta(keywords, description.as_deref(), Some(&v))?;
+    store::write(&t, v.as_bytes())?;
+    apply_meta(&t, keywords, description, Some(&v))?;
+    store::commit(&format!("add {t}"));
+    Ok(())
+}
+
+pub fn edit(name: &str) -> Result<()> {
+    guard::require_reveal("edit")?;
+    let t = scoped(store::resolve(name).or_else(|_| store::target(name))?)?;
+    let old = if store::exists(&t) {
+        store::read(&t)?
+    } else {
+        Zeroizing::new(Vec::new())
+    };
+    // tmpfs where available so plaintext never reaches disk; the dir is random and 0700
+    #[cfg(unix)]
+    let base = if std::path::Path::new("/dev/shm").is_dir() {
+        std::path::PathBuf::from("/dev/shm")
+    } else {
+        std::env::temp_dir()
+    };
+    #[cfg(not(unix))]
+    let base = std::env::temp_dir();
+    let tmpdir = tempfile::Builder::new().prefix("pazz-").tempdir_in(base)?;
+    let tmp = tmpdir.path().join("secret.txt");
+    store::write_private(&tmp, &old)?;
+    let editor = std::env::var("EDITOR").unwrap_or_else(|_| if cfg!(windows) { "notepad".into() } else { "vi".into() });
+    let mut parts = editor.split_whitespace();
+    let Some(prog) = parts.next() else {
+        bail!("EDITOR is empty")
+    };
+    let status = Command::new(prog).args(parts).arg(&tmp).status();
+    let new = std::fs::read(&tmp).map(Zeroizing::new);
+    drop(tmpdir);
+    if !status?.success() {
+        bail!("editor failed");
+    }
+    let new = new?;
+    if *new == *old {
+        eprintln!("no changes");
+        return Ok(());
+    }
+    store::write(&t, &new)?;
+    store::commit(&format!("edit {t}"));
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn generate(
+    name: &str,
+    len: usize,
+    no_symbols: bool,
+    clip: bool,
+    in_place: bool,
+    force: bool,
+    quiet: bool,
+    keywords: &[String],
+    description: Option<String>,
+) -> Result<()> {
+    use rand::RngExt;
+    if !(1..=1024).contains(&len) {
+        bail!("length must be between 1 and 1024");
+    }
+    if clip {
+        guard::require_reveal("generate -c")?;
+    }
+    let t = scoped(store::target(name)?)?;
+    let exists = store::exists(&t);
+    if exists && !force && !in_place && !confirm(&format!("{t} exists, overwrite?"))? {
+        bail!("not overwritten (use -f)");
+    }
+    let alpha: &[u8] = if no_symbols {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    } else {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{};:,.<>?"
+    };
+    let mut rng = rand::rng();
+    let pw = Zeroizing::new(
+        (0..len)
+            .map(|_| alpha[rng.random_range(0..alpha.len())] as char)
+            .collect::<String>(),
+    );
+    let content = if in_place && exists {
+        let old = store::read(&t)?;
+        let old = String::from_utf8_lossy(&old).to_string();
+        let rest = old.split_once('\n').map(|x| x.1).unwrap_or("");
+        Zeroizing::new(format!("{}\n{rest}", *pw))
+    } else {
+        Zeroizing::new(pw.to_string())
+    };
+    check_meta(keywords, description.as_deref(), Some(&pw))?;
+    store::write(&t, content.as_bytes())?;
+    apply_meta(&t, keywords, description, Some(&pw))?;
+    store::commit(&format!("generate {t}"));
+    if clip {
+        clip_spawn(&pw)?;
+    } else if !quiet {
+        if guard::can_reveal() {
+            println!("{}", *pw);
+        } else {
+            eprintln!("stored {t}; value not printed (no terminal or agent session)");
+        }
+    }
+    Ok(())
+}
+
+pub fn rm(name: &str, recursive: bool, force: bool) -> Result<()> {
+    let t = scoped(store::resolve(name).unwrap_or(store::target(name)?))?;
+    if t.is_empty() {
+        bail!("refusing to remove the whole vault");
+    }
+    if !force && !confirm(&format!("remove {t}?"))? {
+        bail!("aborted (use -f)");
+    }
+    if store::exists(&t) {
+        store::remove(&t)?;
+    } else if store::is_dir(&t) {
+        if !recursive {
+            bail!("{t} is a directory (use -r)");
+        }
+        if guard::agent_session() {
+            bail!("agents cannot remove directories; ask the user");
+        }
+        std::fs::remove_dir_all(store::store_dir().join(&t))?;
+    } else {
+        bail!("{name} not found");
+    }
+    store::commit(&format!("remove {t}"));
+    Ok(())
+}
+
+pub fn split_spec(s: &str) -> (Option<vault::Vault>, String) {
+    if let Some((v, rest)) = s.split_once(':')
+        && let Ok(found) = vault::by_name(v)
+    {
+        return (Some(found), rest.to_string());
+    }
+    (None, s.to_string())
+}
+
+pub fn transfer(from: &str, to: &str, remove: bool) -> Result<()> {
+    let (sv, from_p) = split_spec(from);
+    let (dv, to_p) = split_spec(to);
+    let cur = vault::current();
+    let (sv, dv) = (sv.unwrap_or(cur.clone()), dv.unwrap_or(cur));
+    if sv.name == dv.name {
+        vault::use_vault(sv);
+        return transfer_within(&from_p, &to_p, remove);
+    }
+    let verb = if remove { "move" } else { "copy" };
+    if !confirm(&format!("{verb} from vault {} to vault {}?", sv.name, dv.name))? {
+        bail!("cross-vault {verb} needs a terminal and your confirmation");
+    }
+    vault::use_vault(sv.clone());
+    let src = store::resolve(&from_p).unwrap_or(store::target(&from_p)?);
+    let mut items: Vec<(String, Zeroizing<Vec<u8>>, store::Meta)> = Vec::new();
+    if store::exists(&src) {
+        items.push((String::new(), store::read(&src)?, store::read_meta(&src)));
+    } else if store::is_dir(&src) {
+        for s in store::all_secrets(&src) {
+            items.push((s[src.len() + 1..].to_string(), store::read(&s)?, store::read_meta(&s)));
+        }
+    } else {
+        bail!("{from_p} not found in vault {}", sv.name);
+    }
+    vault::use_vault(dv);
+    let dst = store::target(&to_p)?;
+    for (suffix, pt, meta) in &items {
+        let d = match (suffix.is_empty(), store::is_dir(&dst)) {
+            (true, true) => format!("{dst}/{}", src.rsplit('/').next().unwrap()),
+            (true, false) => dst.clone(),
+            _ => format!("{dst}/{suffix}"),
+        };
+        store::write(&d, pt)?;
+        store::write_meta(&d, meta)?;
+    }
+    store::commit(&format!("import from vault {}", sv.name));
+    if remove {
+        vault::use_vault(sv);
+        if store::exists(&src) {
+            store::remove(&src)?;
+        } else if !src.is_empty() {
+            std::fs::remove_dir_all(store::store_dir().join(&src))?;
+        }
+        store::commit(&format!("move {src} out"));
+    }
+    Ok(())
+}
+
+pub fn transfer_within(from: &str, to: &str, remove: bool) -> Result<()> {
+    let src = scoped(store::resolve(from).unwrap_or(store::target(from)?))?;
+    let dst = scoped(store::target(to)?)?;
+    let pairs: Vec<(String, String)> = if store::exists(&src) {
+        let d = if store::is_dir(&dst) {
+            format!("{dst}/{}", src.rsplit('/').next().unwrap())
+        } else {
+            dst.clone()
+        };
+        vec![(src.clone(), d)]
+    } else if store::is_dir(&src) {
+        store::all_secrets(&src)
+            .into_iter()
+            .map(|s| (s.clone(), format!("{dst}/{}", &s[src.len() + 1..])))
+            .collect()
+    } else {
+        bail!("{from} not found");
+    };
+    for (s, d) in &pairs {
+        let pt = store::read(s)?;
+        store::write(d, &pt)?;
+        store::write_meta(d, &store::read_meta(s))?;
+    }
+    if remove {
+        for (s, _) in &pairs {
+            store::remove(s)?;
+        }
+    }
+    store::commit(&format!("{} {src} to {dst}", if remove { "move" } else { "copy" }));
+    Ok(())
+}
+
+pub fn clip_spawn(text: &str) -> Result<()> {
+    let mut c = Command::new(std::env::current_exe()?)
+        .arg("__clip")
+        .arg("45")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    c.stdin.take().unwrap().write_all(text.as_bytes())?;
+    eprintln!("copied; clears in 45s");
+    Ok(())
+}
+
+pub fn clip_hold(secs: u64) -> Result<()> {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    let mut cb = arboard::Clipboard::new()?;
+    cb.set_text(text.clone())?;
+    std::thread::sleep(Duration::from_secs(secs));
+    if cb.get_text().is_ok_and(|t| t == text) {
+        cb.clear()?;
+    }
+    Ok(())
+}

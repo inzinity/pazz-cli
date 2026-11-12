@@ -28,15 +28,28 @@ impl Multi {
             let r = e.run(cwd, args, Some(stdin));
             assert!(r.ok, "pazz {args:?}: {}", r.err);
         };
-        ok(&["init", "--vault", "personal"], &format!("{P_PASS}\n{P_PASS}\n"), &home);
+        ok(
+            &["init", "--vault", "personal"],
+            &format!("{P_PASS}\n{P_PASS}\n"),
+            &home,
+        );
         ok(&["init", "--vault", "work"], &format!("{W_PASS}\n{W_PASS}\n"), &home);
         ok(&["bind", "personal"], "", &personal);
         ok(&["bind", "work"], "", &work);
-        Multi { e, personal, work, loose }
+        Multi {
+            e,
+            personal,
+            work,
+            loose,
+        }
     }
 
     fn unlock_all(&self) {
-        let r = self.e.run(&self.e.home, &["unlock", "--all"], Some(&format!("{P_PASS}\n{W_PASS}\n")));
+        let r = self.e.run(
+            &self.e.home,
+            &["unlock", "--all"],
+            Some(&format!("{P_PASS}\n{W_PASS}\n")),
+        );
         assert!(r.ok, "{}", r.err);
     }
 
@@ -101,7 +114,18 @@ fn run_injects_only_the_bound_vault_and_names_it() {
     m.unlock_all();
     m.ok(&m.personal, &["insert", "/pers-secret"], Some("pv-123456"));
     m.ok(&m.work, &["insert", "/work-secret"], Some("wv-123456"));
-    let r = m.e.run(&m.work, &["run", "--no-mask", "--", "sh", "-c", "echo [$WORK_SECRET][$PERS_SECRET]"], None);
+    let r = m.e.run(
+        &m.work,
+        &[
+            "run",
+            "--no-mask",
+            "--",
+            "sh",
+            "-c",
+            "echo [$WORK_SECRET][$PERS_SECRET]",
+        ],
+        None,
+    );
     assert!(r.ok, "{}", r.err);
     assert_eq!(r.out.trim(), "[wv-123456][]");
     assert!(r.err.contains("vault: work"));
@@ -121,7 +145,9 @@ fn single_named_vault_applies_everywhere() {
     let e = Env::new();
     e.ok(&["init", "--vault", "solo"], Some("p\np\n"));
     assert_eq!(e.ok(&["which"], None).trim(), "solo");
+    e.ok(&["unlock"], Some("p\n"));
     e.ok(&["insert", "x"], Some("v"));
+    e.ok(&["lock"], None);
 }
 
 #[test]
@@ -150,7 +176,8 @@ fn choosing_another_vault_needs_a_terminal() {
     m.ok(&m.personal, &["insert", "pw"], Some("personal-secret"));
     let err = m.fail(&m.work, &["--vault", "personal", "show", "/personal/pw"], None);
     assert!(err.contains("needs a terminal") && err.contains("bound to work"));
-    let r = m.e.raw_env(&m.work, &["show", "/personal/pw"], None, &[("PAZZ_VAULT", "personal")]);
+    let r =
+        m.e.raw_env(&m.work, &["show", "/personal/pw"], None, &[("PAZZ_VAULT", "personal")]);
     assert!(!r.status.success());
     assert!(String::from_utf8_lossy(&r.stderr).contains("needs a terminal"));
 }
@@ -178,8 +205,9 @@ fn project_files_cannot_choose_a_vault() {
     let m = Multi::new();
     m.unlock_all();
     m.ok(&m.personal, &["insert", "/crown-jewels"], Some("personal-only"));
-    // a cloned repo planting a .pazz marker must not redirect to another vault
+    // a cloned repo planting a marker file must not redirect to another vault
     fs::write(m.work.join(".pazz"), "vault = personal\n").unwrap();
+    fs::write(m.work.join(".pazzrc"), "vault = personal\n").unwrap();
     assert_eq!(m.ok(&m.work, &["which"], None).trim(), "work");
     assert!(m.fail(&m.work, &["show", "/crown-jewels"], None).contains("not found"));
 }
@@ -187,8 +215,11 @@ fn project_files_cannot_choose_a_vault() {
 #[test]
 fn unlocking_one_vault_leaves_the_other_locked() {
     let m = Multi::new();
+    m.unlock_all();
     m.ok(&m.work, &["insert", "w"], Some("wv"));
     m.ok(&m.personal, &["insert", "p"], Some("pv"));
+    m.ok(&m.work, &["lock", "--all"], None);
+    std::thread::sleep(std::time::Duration::from_millis(300));
     m.ok(&m.work, &["unlock"], Some(&format!("{W_PASS}\n")));
     assert_eq!(m.ok(&m.work, &["show", "w"], None), "wv");
     // personal still needs its own passphrase; the work passphrase must not open it
@@ -311,14 +342,22 @@ fn same_scope_name_in_two_vaults_stays_separate() {
 fn per_vault_remote_clone_on_second_machine() {
     let a = Env::new();
     a.ok(&["init", "--vault", "work"], Some("w\nw\n"));
+    a.ok(&["unlock"], Some("w\n"));
     a.ok(&["insert", "/k"], Some("synced"));
     let bare = tempfile::tempdir().unwrap();
-    std::process::Command::new("git").args(["init", "-q", "--bare", "-b", "main"]).arg(bare.path()).output().unwrap();
+    std::process::Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(bare.path())
+        .output()
+        .unwrap();
     a.ok(&["git", "remote", "add", "origin", bare.path().to_str().unwrap()], None);
     a.ok(&["git", "push", "-q", "-u", "origin", "main"], None);
 
     let b = Env::new();
-    b.ok(&["init", "--vault", "work", "--remote", bare.path().to_str().unwrap()], None);
+    b.ok(
+        &["init", "--vault", "work", "--remote", bare.path().to_str().unwrap()],
+        None,
+    );
     b.ok(&["unlock"], Some("w\n"));
     assert_eq!(b.ok(&["show", "/k"], None), "synced");
 }

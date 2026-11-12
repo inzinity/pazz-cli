@@ -21,6 +21,16 @@ pub struct Config {
     pub vaults: BTreeMap<String, VaultCfg>,
     #[serde(default)]
     pub bind: Vec<Bind>,
+    #[serde(default)]
+    pub scope: Vec<ScopeAlias>,
+}
+
+/// Pins a directory tree to a stable scope name, the same on every machine.
+/// Lives in the user's config, never in project files: a cloned repo must not be able to pick its scope.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ScopeAlias {
+    pub path: String,
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -60,7 +70,12 @@ fn expand(p: &str) -> PathBuf {
 }
 
 pub fn validate_name(n: &str) -> Result<()> {
-    if n.is_empty() || !n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
+    if n.is_empty()
+        || n.len() > 32
+        || !n
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
         bail!("vault names are lowercase letters, digits, - and _");
     }
     Ok(())
@@ -88,10 +103,17 @@ pub fn build(name: &str, cfg: &VaultCfg) -> Vault {
     };
     let store = match (&cfg.path, name) {
         (Some(p), _) => expand(p),
-        (None, DEFAULT) => std::env::var_os("PAZZ_DIR").map(PathBuf::from).unwrap_or_else(|| dirs::home_dir().unwrap().join(".pazz-store")),
+        (None, DEFAULT) => std::env::var_os("PAZZ_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs::home_dir().unwrap().join(".pazz-store")),
         (None, n) => dirs::home_dir().unwrap().join(".pazz-stores").join(n),
     };
-    Vault { name: name.into(), store, identity, pubkey }
+    Vault {
+        name: name.into(),
+        store,
+        identity,
+        pubkey,
+    }
 }
 
 pub fn all() -> Result<Vec<Vault>> {
@@ -102,12 +124,28 @@ pub fn all() -> Result<Vec<Vault>> {
     Ok(cfg.vaults.iter().map(|(n, c)| build(n, c)).collect())
 }
 
+/// Longest alias covering `dir`, as (alias root, scope name).
+pub fn scope_alias(cfg: &Config, dir: &Path) -> Option<(PathBuf, String)> {
+    let dir = dir.canonicalize().unwrap_or(dir.to_path_buf());
+    cfg.scope
+        .iter()
+        .filter_map(|a| {
+            let p = expand(&a.path);
+            let p = p.canonicalize().unwrap_or(p);
+            dir.starts_with(&p).then(|| (p, a.name.clone()))
+        })
+        .max_by_key(|x| x.0.components().count())
+}
+
 pub fn is_multi() -> bool {
     load().map(|c| c.vaults.len() > 1).unwrap_or(false)
 }
 
 pub fn by_name(name: &str) -> Result<Vault> {
-    all()?.into_iter().find(|v| v.name == name).with_context(|| format!("unknown vault {name:?} (see `pazz vault ls`)"))
+    all()?
+        .into_iter()
+        .find(|v| v.name == name)
+        .with_context(|| format!("unknown vault {name:?} (see `pazz vault ls`)"))
 }
 
 /// Vault bound to `dir` by the user's config; longest matching path wins.
@@ -130,14 +168,20 @@ pub fn resolve(explicit: Option<&str>, strict: bool) -> Result<Vault> {
     let cfg = load()?;
     if cfg.vaults.is_empty() {
         if explicit.is_some_and(|v| v != DEFAULT) {
-            bail!("unknown vault {:?}; create it with `pazz init --vault <name>`", explicit.unwrap());
+            bail!(
+                "unknown vault {:?}; create it with `pazz init --vault <name>`",
+                explicit.unwrap()
+            );
         }
         return Ok(build(DEFAULT, &VaultCfg::default()));
     }
     let here = bound(&cfg, &std::env::current_dir()?);
     let name = match explicit {
         Some(v) => {
-            if strict && (!std::io::stdin().is_terminal() || crate::guard::agent_session()) && here.as_deref() != Some(v) {
+            if strict
+                && (!std::io::stdin().is_terminal() || crate::guard::agent_session())
+                && here.as_deref() != Some(v)
+            {
                 bail!(
                     "choosing vault {v:?} needs a terminal; this directory is bound to {}",
                     here.as_deref().unwrap_or("no vault")
@@ -154,7 +198,10 @@ pub fn resolve(explicit: Option<&str>, strict: bool) -> Result<Vault> {
             ),
         },
     };
-    let c = cfg.vaults.get(&name).with_context(|| format!("unknown vault {name:?} (see `pazz vault ls`)"))?;
+    let c = cfg
+        .vaults
+        .get(&name)
+        .with_context(|| format!("unknown vault {name:?} (see `pazz vault ls`)"))?;
     Ok(build(&name, c))
 }
 

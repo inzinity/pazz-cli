@@ -7,7 +7,14 @@ use tempfile::TempDir;
 
 pub const PASS: &str = "correct horse";
 pub const UNSET: &str = "\0unset";
-pub const AGENT_ENV: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "AI_AGENT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "PAZZ_AGENT"];
+pub const AGENT_ENV: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "AI_AGENT",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    "PAZZ_AGENT",
+];
 
 pub struct Env {
     pub _home: TempDir,
@@ -31,7 +38,12 @@ impl Env {
         let r = fs::canonicalize(rt.path()).unwrap();
         fs::create_dir_all(h.join("proj/app/api")).unwrap();
         fs::create_dir_all(h.join("proj/other")).unwrap();
-        Env { _home: home, _rt: rt, home: h, rt: r }
+        Env {
+            _home: home,
+            _rt: rt,
+            home: h,
+            rt: r,
+        }
     }
 
     pub fn store(&self) -> PathBuf {
@@ -71,10 +83,7 @@ impl Env {
                 c.env(k, v);
             }
         }
-        c
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().unwrap();
         let mut si = child.stdin.take().unwrap();
         if let Some(s) = stdin {
@@ -127,5 +136,3 @@ impl Drop for Env {
         let _ = self.raw(&self.home, &["lock"], None);
     }
 }
-
-

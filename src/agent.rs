@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::str::FromStr;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 use zeroize::Zeroizing;
 
 #[derive(Serialize, Deserialize)]
@@ -22,7 +22,7 @@ struct Req {
 struct Resp {
     ok: bool,
     #[serde(default)]
-    data: String,
+    data: Zeroizing<String>,
     #[serde(default)]
     err: String,
 }
@@ -63,7 +63,10 @@ fn secure_dirs(create: bool) -> Result<()> {
         }
         let m = std::fs::symlink_metadata(d).with_context(|| format!("{} missing", d.display()))?;
         if !m.is_dir() || m.uid() != uid || m.mode() & max_mode != 0 {
-            bail!("refusing agent directory {}: must be a directory owned by you without group/world access", d.display());
+            bail!(
+                "refusing agent directory {}: must be a directory owned by you without group/world access",
+                d.display()
+            );
         }
     }
     Ok(())
@@ -77,30 +80,67 @@ fn call(req: &Req) -> Result<Resp> {
     let mut line = serde_json::to_string(req)?;
     line.push('\n');
     conn.get_mut().write_all(line.as_bytes())?;
-    let mut buf = String::new();
+    let mut buf = Zeroizing::new(String::new());
     conn.read_line(&mut buf)?;
     Ok(serde_json::from_str(&buf)?)
 }
 
 pub fn is_unlocked() -> bool {
-    call(&Req { op: "ping".into(), data: String::new() }).is_ok_and(|r| r.ok)
+    call(&Req {
+        op: "ping".into(),
+        data: String::new(),
+    })
+    .is_ok_and(|r| r.ok)
 }
 
 pub fn remaining() -> Option<Duration> {
-    let r = call(&Req { op: "ping".into(), data: String::new() }).ok()?;
+    let r = call(&Req {
+        op: "ping".into(),
+        data: String::new(),
+    })
+    .ok()?;
     r.data.parse::<u64>().ok().map(Duration::from_secs)
 }
 
 pub fn decrypt(ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    let r = call(&Req { op: "decrypt".into(), data: B64.encode(ciphertext) })?;
+    let r = call(&Req {
+        op: "decrypt".into(),
+        data: B64.encode(ciphertext),
+    })?;
     if !r.ok {
         bail!("{}", r.err);
     }
     Ok(Zeroizing::new(B64.decode(r.data)?))
 }
 
+pub fn sign(msg: &[u8]) -> Result<[u8; 64]> {
+    let r = call(&Req {
+        op: "sign".into(),
+        data: B64.encode(msg),
+    })?;
+    if !r.ok {
+        bail!("{}", r.err);
+    }
+    <[u8; 64]>::try_from(B64.decode(r.data)?).map_err(|_| anyhow!("bad signature from agent"))
+}
+
+pub fn signer_public() -> Result<String> {
+    let r = call(&Req {
+        op: "signer".into(),
+        data: String::new(),
+    })?;
+    if !r.ok {
+        bail!("{}", r.err);
+    }
+    Ok(r.data.to_string())
+}
+
 pub fn lock() -> Result<()> {
-    call(&Req { op: "lock".into(), data: String::new() }).map(|_| ())
+    call(&Req {
+        op: "lock".into(),
+        data: String::new(),
+    })
+    .map(|_| ())
 }
 
 pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
@@ -117,7 +157,9 @@ pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
     let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg("__agent").arg(ttl.as_secs().to_string()).arg(&crate::vault::current().name);
+    cmd.arg("__agent")
+        .arg(ttl.as_secs().to_string())
+        .arg(&crate::vault::current().name);
     cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {
@@ -137,7 +179,11 @@ pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
     }
     let mut child = cmd.spawn()?;
     // identity goes over stdin so it never appears in argv or env
-    child.stdin.take().unwrap().write_all(identity.to_string().expose_secret().as_bytes())?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(identity.to_string().expose_secret().as_bytes())?;
     for _ in 0..30 {
         if is_unlocked() {
             return Ok(());
@@ -147,8 +193,26 @@ pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
     Err(anyhow!("agent failed to start"))
 }
 
+/// The agent holds the only copy of the key in plaintext: keep it out of core dumps and away from
+/// debuggers run by other same-user processes.
+fn harden() {
+    unsafe {
+        let zero = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        libc::setrlimit(libc::RLIMIT_CORE, &zero);
+        #[cfg(target_os = "linux")]
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+        #[cfg(target_os = "macos")]
+        libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0);
+    }
+}
+
 pub fn serve(ttl: Duration) -> Result<()> {
-    let mut s = String::new();
+    #[cfg(unix)]
+    harden();
+    let mut s = Zeroizing::new(String::new());
     std::io::stdin().read_to_string(&mut s)?;
     let identity = x25519::Identity::from_str(s.trim()).map_err(|e| anyhow!("{e}"))?;
     drop(s);
@@ -165,9 +229,10 @@ pub fn serve(ttl: Duration) -> Result<()> {
         std::fs::set_permissions(sock_path(), std::fs::Permissions::from_mode(0o600))?;
     }
 
-    let deadline = Instant::now() + ttl;
+    // wall clock: a monotonic clock pauses during sleep and would stretch the TTL
+    let deadline = SystemTime::now() + ttl;
     std::thread::spawn(move || {
-        while Instant::now() < deadline {
+        while SystemTime::now() < deadline {
             std::thread::sleep(Duration::from_secs(1));
         }
         cleanup_and_exit();
@@ -186,14 +251,20 @@ pub fn serve(ttl: Duration) -> Result<()> {
 
 const MAX_REQUEST: u64 = 16 << 20;
 
-fn handle(mut conn: Stream, identity: &x25519::Identity, deadline: Instant) -> Result<()> {
+fn handle(mut conn: Stream, identity: &x25519::Identity, deadline: SystemTime) -> Result<()> {
     let mut line = String::new();
     BufReader::new((&mut conn).take(MAX_REQUEST)).read_line(&mut line)?;
     let req: Req = serde_json::from_str(&line)?;
     let resp = match req.op.as_str() {
         "ping" => Resp {
             ok: true,
-            data: deadline.saturating_duration_since(Instant::now()).as_secs().to_string(),
+            data: Zeroizing::new(
+                deadline
+                    .duration_since(SystemTime::now())
+                    .unwrap_or_default()
+                    .as_secs()
+                    .to_string(),
+            ),
             err: String::new(),
         },
         "decrypt" => match B64
@@ -201,16 +272,45 @@ fn handle(mut conn: Stream, identity: &x25519::Identity, deadline: Instant) -> R
             .map_err(anyhow::Error::from)
             .and_then(|ct| crypto::decrypt(identity, &ct))
         {
-            Ok(pt) => Resp { ok: true, data: B64.encode(&*pt), err: String::new() },
-            Err(e) => Resp { ok: false, data: String::new(), err: e.to_string() },
+            Ok(pt) => Resp {
+                ok: true,
+                data: Zeroizing::new(B64.encode(&*pt)),
+                err: String::new(),
+            },
+            Err(e) => Resp {
+                ok: false,
+                data: Default::default(),
+                err: e.to_string(),
+            },
+        },
+        "sign" => match B64.decode(&req.data) {
+            Ok(msg) => Resp {
+                ok: true,
+                data: Zeroizing::new(B64.encode(crypto::sign(identity, &msg))),
+                err: String::new(),
+            },
+            Err(e) => Resp {
+                ok: false,
+                data: Default::default(),
+                err: e.to_string(),
+            },
+        },
+        "signer" => Resp {
+            ok: true,
+            data: Zeroizing::new(crypto::signer_public(identity)),
+            err: String::new(),
         },
         "lock" => {
             let _ = conn.write_all(b"{\"ok\":true}\n");
             cleanup_and_exit();
         }
-        _ => Resp { ok: false, data: String::new(), err: "unknown op".into() },
+        _ => Resp {
+            ok: false,
+            data: Default::default(),
+            err: "unknown op".into(),
+        },
     };
-    let mut out = serde_json::to_string(&resp)?;
+    let mut out = Zeroizing::new(serde_json::to_string(&resp)?);
     out.push('\n');
     conn.write_all(out.as_bytes())?;
     Ok(())

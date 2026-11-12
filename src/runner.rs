@@ -1,0 +1,171 @@
+use crate::{guard, store, vault};
+use anyhow::{Context, Result};
+use std::io::{BufRead, Read, Write};
+use std::process::{Command, Stdio};
+use zeroize::Zeroizing;
+
+pub fn env_name(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Secrets directly in the scope dir and each parent; deeper scopes override.
+pub fn scope_secrets() -> Result<Vec<(String, Zeroizing<String>)>> {
+    let mut prefixes = vec![String::new()];
+    let mut acc = String::new();
+    for part in store::scope_prefix().split('/').filter(|p| !p.is_empty()) {
+        acc = if acc.is_empty() {
+            part.into()
+        } else {
+            format!("{acc}/{part}")
+        };
+        prefixes.push(acc.clone());
+    }
+    let mut out: Vec<(String, Zeroizing<String>)> = Vec::new();
+    for p in prefixes {
+        for s in store::all_secrets(&p) {
+            let rest = if p.is_empty() { &s[..] } else { &s[p.len() + 1..] };
+            if rest.contains('/') {
+                continue;
+            }
+            if !guard::env_allowed(&env_name(rest)) {
+                eprintln!(
+                    "[pazz] not exporting {}: that variable name can change how programs run",
+                    guard::clean(&env_name(rest))
+                );
+                continue;
+            }
+            let v = Zeroizing::new(
+                String::from_utf8_lossy(&store::read(&s)?)
+                    .trim_end_matches('\n')
+                    .to_string(),
+            );
+            let k = env_name(rest);
+            out.retain(|(e, _)| *e != k);
+            out.push((k, v));
+        }
+    }
+    Ok(out)
+}
+
+pub fn run_with_secrets(cmd: &[String], mask: bool) -> Result<()> {
+    let secrets = scope_secrets()?;
+    if vault::is_multi() {
+        eprintln!("[pazz] vault: {}", vault::current().name);
+    }
+    let mut c = Command::new(&cmd[0]);
+    c.args(&cmd[1..]);
+    for (k, v) in &secrets {
+        c.env(k, v.as_str());
+    }
+    if !mask {
+        guard::require_reveal("run --no-mask")?;
+        std::process::exit(c.status()?.code().unwrap_or(1));
+    }
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().with_context(|| format!("running {}", cmd[0]))?;
+    let needles = mask_needles(secrets.iter().map(|(_, v)| v.as_str()));
+    let pump = |mut r: Box<dyn Read + Send>, err: bool| {
+        let needles = needles.clone();
+        std::thread::spawn(move || {
+            let mut br = std::io::BufReader::new(&mut r);
+            let mut buf = Vec::new();
+            while br.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+                let out = mask_bytes(&buf, &needles);
+                if err {
+                    let _ = std::io::stderr().write_all(&out);
+                } else {
+                    let _ = std::io::stdout().write_all(&out);
+                    let _ = std::io::stdout().flush();
+                }
+                buf.clear();
+            }
+        })
+    };
+    let t1 = pump(Box::new(child.stdout.take().unwrap()), false);
+    let t2 = pump(Box::new(child.stderr.take().unwrap()), true);
+    let status = child.wait()?;
+    let _ = (t1.join(), t2.join());
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+/// Everything we will hide: each secret, each line of a multi-line secret, and its common encodings.
+pub fn mask_needles<'a>(values: impl Iterator<Item = &'a str>) -> Vec<Vec<u8>> {
+    use base64::Engine;
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    let mut set = std::collections::BTreeSet::new();
+    for v in values {
+        for piece in std::iter::once(v).chain(v.lines()) {
+            let piece = piece.trim();
+            if piece.len() < 4 {
+                continue;
+            }
+            let b = piece.as_bytes();
+            set.insert(b.to_vec());
+            set.insert(piece.chars().rev().collect::<String>().into_bytes());
+            for e in [
+                STANDARD.encode(b),
+                STANDARD_NO_PAD.encode(b),
+                URL_SAFE.encode(b),
+                URL_SAFE_NO_PAD.encode(b),
+            ] {
+                set.insert(e.into_bytes());
+            }
+            let pct = |upper: bool| {
+                b.iter()
+                    .map(|c| match c {
+                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (*c as char).to_string(),
+                        _ if upper => format!("%{c:02X}"),
+                        _ => format!("%{c:02x}"),
+                    })
+                    .collect::<String>()
+            };
+            set.insert(pct(true).into_bytes());
+            set.insert(pct(false).into_bytes());
+            set.insert(b.iter().map(|c| format!("{c:02x}")).collect::<String>().into_bytes());
+            if let Ok(j) = serde_json::to_string(piece) {
+                set.insert(j.as_bytes()[1..j.len() - 1].to_vec());
+            }
+        }
+    }
+    let mut v: Vec<Vec<u8>> = set.into_iter().filter(|n| n.len() >= 4).collect();
+    v.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    v
+}
+
+pub fn mask_bytes(input: &[u8], needles: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = input.to_vec();
+    for n in needles {
+        let mut i = 0;
+        let mut next = Vec::with_capacity(out.len());
+        while i < out.len() {
+            if out[i..].starts_with(n) {
+                next.extend_from_slice(b"***");
+                i += n.len();
+            } else {
+                next.push(out[i]);
+                i += 1;
+            }
+        }
+        out = next;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_names() {
+        assert_eq!(env_name("db-url"), "DB_URL");
+        assert_eq!(env_name("my.api key"), "MY_API_KEY");
+    }
+}

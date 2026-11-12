@@ -15,7 +15,9 @@ const AGENT_ENV: &[&str] = &[
 /// Best-effort: coding agents mark the processes they spawn. Not a security boundary on its own
 /// (an agent can unset variables); the hook and rules below are what hold the line.
 pub fn agent_session() -> bool {
-    AGENT_ENV.iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0"))
+    AGENT_ENV
+        .iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0"))
 }
 
 /// Plaintext may only be shown to a human: never inside an agent session, and otherwise only on a
@@ -26,21 +28,36 @@ pub fn can_reveal() -> bool {
 
 pub fn require_human(what: &str) -> Result<()> {
     if agent_session() {
-        bail!("`pazz {what}` changes access rules and is only available outside agent sessions; ask the user to run it");
+        bail!(
+            "`pazz {what}` changes access rules and is only available outside agent sessions; ask the user to run it"
+        );
     }
     Ok(())
 }
 
 pub fn require_reveal(what: &str) -> Result<()> {
     if !can_reveal() {
-        bail!("`pazz {what}` would print a secret to a non-terminal (or agent session); use `pazz run -- <cmd>` instead");
+        bail!(
+            "`pazz {what}` would print a secret to a non-terminal (or agent session); use `pazz run -- <cmd>` instead"
+        );
     }
     Ok(())
 }
 
 /// Descriptions and keywords are stored in plaintext, so refuse anything that looks like a credential.
 pub fn looks_secret(text: &str) -> bool {
-    const PREFIXES: &[&str] = &["sk-", "ghp_", "gho_", "github_pat_", "xox", "AKIA", "AIza", "eyJ", "-----BEGIN", "glpat-"];
+    const PREFIXES: &[&str] = &[
+        "sk-",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "xox",
+        "AKIA",
+        "AIza",
+        "eyJ",
+        "-----BEGIN",
+        "glpat-",
+    ];
     text.split_whitespace().any(|w| {
         let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
         let url_creds = w.contains("://") && w.contains('@');
@@ -55,50 +72,259 @@ pub fn looks_secret(text: &str) -> bool {
         .filter(|b| **b)
         .count();
         url_creds || known || (w.len() >= 20 && classes >= 3)
-    }) || text.contains("://") && text.contains('@') && text.split("://").nth(1).is_some_and(|r| r.split('@').next().is_some_and(|c| c.contains(':')))
+    }) || text.contains("://")
+        && text.contains('@')
+        && text
+            .split("://")
+            .nth(1)
+            .is_some_and(|r| r.split('@').next().is_some_and(|c| c.contains(':')))
 }
 
 const SAFE_SUBCOMMANDS: &[&str] = &[
-    "run", "find", "search", "info", "tag", "ls", "list", "insert", "add", "generate", "rm", "remove", "delete", "mv", "rename",
-    "cp", "copy", "git", "sync", "status", "which", "lock", "completions", "help", "--help", "-h", "--version", "-V", "vault",
+    "run",
+    "find",
+    "search",
+    "info",
+    "tag",
+    "ls",
+    "list",
+    "insert",
+    "add",
+    "generate",
+    "rm",
+    "remove",
+    "delete",
+    "mv",
+    "rename",
+    "cp",
+    "copy",
+    "sync",
+    "status",
+    "which",
+    "lock",
+    "completions",
+    "help",
+    "--help",
+    "-h",
+    "--version",
+    "-V",
+    "vault",
 ];
 const DUMPERS: &[&str] = &[
-    "env", "printenv", "set", "export", "declare", "base64", "xxd", "od", "hexdump", "rev", "openssl", "strings", "gpg", "python",
-    "python3", "node", "perl", "ruby", "php",
+    "env", "printenv", "set", "export", "declare", "base64", "xxd", "od", "hexdump", "rev", "openssl", "strings",
+    "gpg", "python", "python3", "node", "perl", "ruby", "php",
 ];
 const FORBIDDEN_TEXT: &[&str] = &[
-    "PAZZ_REVEAL", "PAZZ_AGENT", "PAZZ_VAULT", "PAZZ_DIR", "PAZZ_PASSPHRASE_STDIN", "--no-mask", "--vault", "env -u", "unset CLAUDECODE",
-    "unset AI_AGENT", "unset CODEX", "CLAUDECODE=", "AI_AGENT=", ".pazz-store", "identity.age", "identity.pub", ".config/pazz",
-    "Application Support/pazz", "/pazz/", "recipients.pin", "pazz.sock",
+    "PAZZ_REVEAL",
+    "PAZZ_AGENT",
+    "PAZZ_VAULT",
+    "PAZZ_DIR",
+    "PAZZ_PASSPHRASE_STDIN",
+    "--no-mask",
+    "--vault",
+    "unset CLAUDECODE",
+    "unset AI_AGENT",
+    "unset CODEX",
+    "CLAUDECODE=",
+    "AI_AGENT=",
+    ".pazz-store",
+    "identity.age",
+    "identity.pub",
+    ".config/pazz",
+    "Application Support/pazz",
+    "/pazz/",
+    "recipients.pin",
+    "pazz.sock",
 ];
 
-/// Returns why a tool call should be blocked, if it should. Works on the raw command text, so it is a
-/// filter against accidents and prompt injection, not against a determined attacker.
+fn base(t: &str) -> &str {
+    t.rsplit('/').next().unwrap_or(t)
+}
+
+fn is_assignment(t: &str) -> bool {
+    t.split_once('=')
+        .is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// Returns why a tool call should be blocked, if it should. This is text matching over shell source, so
+/// it is a guard against accidents and prompt injection, not against an agent determined to evade it.
 pub fn check_text(text: &str) -> Option<String> {
-    if let Some(t) = FORBIDDEN_TEXT.iter().find(|t| text.contains(**t)) {
-        return Some(format!("pazz guard: `{t}` is not allowed from an agent; use `pazz run -- <cmd>`"));
+    // quotes and backslashes can split words (`p''azz`, `PAZZ_REV\EAL`): drop them before matching
+    let squeezed: String = text.chars().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect();
+    if let Some(t) = FORBIDDEN_TEXT.iter().find(|t| squeezed.contains(**t)) {
+        return Some(format!(
+            "pazz guard: `{t}` is not allowed from an agent; use `pazz run -- <cmd>`"
+        ));
     }
-    let norm: String = text.chars().map(|c| if matches!(c, '\'' | '"' | '(' | ')' | '`' | '{' | '}') { ' ' } else { c }).collect();
-    for seg in norm.split([';', '&', '|', '\n']) {
+    let spaced: String = squeezed
+        .chars()
+        .map(|c| {
+            if matches!(c, '(' | ')' | '`' | '{' | '}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mentions_pazz = spaced
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .any(|w| w == "pazz");
+    for seg in spaced.split([';', '&', '|', '\n']) {
         let toks: Vec<&str> = seg.split_whitespace().collect();
-        let Some(i) = toks.iter().position(|t| t.rsplit('/').next() == Some("pazz")) else { continue };
+        if let Some(cmd) = toks.iter().find(|t| !is_assignment(t)) {
+            let c = base(cmd);
+            let strips_env = c == "env"
+                && toks.iter().any(|t| {
+                    *t == "-"
+                        || t.starts_with("-i")
+                        || t.starts_with("-u")
+                        || t.starts_with("--unset")
+                        || t.starts_with("--ignore")
+                });
+            if strips_env || (c == "unset" && toks.iter().any(|t| AGENT_ENV.contains(t))) {
+                return Some("pazz guard: changing the agent environment markers is not allowed".into());
+            }
+            if mentions_pazz && (cmd.starts_with('$') || matches!(c, "eval" | "exec" | "source" | "." | "xargs")) {
+                return Some(format!(
+                    "pazz guard: `{cmd}` hides which command runs; call pazz directly"
+                ));
+            }
+        }
+        let Some(i) = toks.iter().position(|t| base(t) == "pazz") else {
+            continue;
+        };
         let rest = &toks[i + 1..];
-        let sub = rest.iter().find(|t| !t.starts_with('-')).copied().or(rest.first().copied());
-        match sub {
-            None => {}
-            Some(s) if !SAFE_SUBCOMMANDS.contains(&s) => {
-                return Some(format!("pazz guard: `pazz {s}` can reveal secrets or change access; allowed: run, find, info, tag, ls, insert, generate -q, rm, mv, cp, sync, status, which"));
-            }
-            Some("run") => {
-                let after: Vec<&str> = rest.iter().skip_while(|t| **t != "--").skip(1).copied().collect();
-                if let Some(d) = after.iter().find(|t| DUMPERS.contains(&t.rsplit('/').next().unwrap_or(t))) {
-                    return Some(format!("pazz guard: `pazz run -- {d}` could expose or re-encode secrets"));
-                }
-            }
-            _ => {}
+        let sub = rest
+            .iter()
+            .find(|t| !t.starts_with('-'))
+            .copied()
+            .or(rest.first().copied());
+        if let Some(s) = sub
+            && !SAFE_SUBCOMMANDS.contains(&s)
+        {
+            return Some(format!(
+                "pazz guard: `pazz {s}` can reveal secrets or change access; allowed: run, find, info, tag, ls, insert, generate -q, rm, mv, cp, sync, status, which"
+            ));
+        }
+    }
+    // anything after `pazz run` (including later pipeline stages) that could re-encode or dump env
+    if let Some(i) = spaced.find("pazz run") {
+        let after = spaced[i..].split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'));
+        if let Some(d) = after.filter(|t| !t.is_empty()).find(|t| DUMPERS.contains(&base(t))) {
+            return Some(format!(
+                "pazz guard: `{d}` near `pazz run` could expose or re-encode secrets"
+            ));
         }
     }
     None
+}
+
+/// Strips terminal control characters from text that came from the store (names, metadata), which a
+/// hostile remote could otherwise use to inject escape sequences or fake output into a transcript.
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .take(300)
+        .collect()
+}
+
+/// Secret names become env var names in `pazz run`; refuse names that change how programs run,
+/// where they connect, or which certificates they trust.
+pub fn env_allowed(name: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "PATH",
+        "HOME",
+        "SHELL",
+        "USER",
+        "LOGNAME",
+        "IFS",
+        "ENV",
+        "BASH_ENV",
+        "PS4",
+        "PROMPT_COMMAND",
+        "ZDOTDIR",
+        "TMPDIR",
+        "EDITOR",
+        "VISUAL",
+        "PAGER",
+        "BROWSER",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "JAVA_TOOL_OPTIONS",
+        "_JAVA_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "RUBYOPT",
+        "RUBYLIB",
+        "PERL5OPT",
+        "PERL5LIB",
+        "PERLLIB",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "FTP_PROXY",
+        "SSH_AUTH_SOCK",
+        "LANG",
+        "TERM",
+        "CDPATH",
+        "GLOBIGNORE",
+        "MANPAGER",
+        "GCONV_PATH",
+        "HOSTALIASES",
+        "RES_OPTIONS",
+        "LOCALDOMAIN",
+        "MALLOC_CONF",
+        "KUBECONFIG",
+        "DOCKER_HOST",
+        "DOCKER_CONFIG",
+        "DOCKER_CERT_PATH",
+        "DOCKER_TLS_VERIFY",
+        "CARGO_HOME",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTFLAGS",
+        "RUSTDOCFLAGS",
+        "GOPATH",
+        "GOROOT",
+        "GOFLAGS",
+        "GOPROXY",
+        "GOPRIVATE",
+        "GONOSUMDB",
+        "GOINSECURE",
+        "GOENV",
+        "GOTOOLCHAIN",
+        "CC",
+        "CXX",
+        "CFLAGS",
+        "CXXFLAGS",
+        "LDFLAGS",
+        "PKG_CONFIG_PATH",
+        "PIP_INDEX_URL",
+        "PIP_EXTRA_INDEX_URL",
+        "PIP_CONFIG_FILE",
+        "AI_AGENT",
+    ];
+    const PREFIX: &[&str] = &[
+        "LD_",
+        "DYLD_",
+        "GIT_",
+        "PAZZ_",
+        "PYTHON",
+        "NPM_CONFIG_",
+        "BASH_FUNC_",
+        "CLAUDE",
+        "CODEX",
+        "SSL_",
+        "CURL_",
+        "REQUESTS_CA",
+        "NODE_EXTRA_CA",
+        "LC_",
+        "XDG_",
+    ];
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && !EXACT.contains(&name)
+        && !PREFIX.iter().any(|p| name.starts_with(p))
 }
 
 /// PreToolUse hook entry: reads the tool call as JSON on stdin; exit 2 blocks it and tells the agent why.
@@ -128,7 +354,9 @@ fn collect_strings(v: &Value, out: &mut Vec<String>) {
 
 fn read_json(p: &PathBuf) -> Result<Value> {
     match std::fs::read_to_string(p) {
-        Ok(s) if !s.trim().is_empty() => serde_json::from_str(&s).with_context(|| format!("{} is not valid JSON", p.display())),
+        Ok(s) if !s.trim().is_empty() => {
+            serde_json::from_str(&s).with_context(|| format!("{} is not valid JSON", p.display()))
+        }
         _ => Ok(json!({})),
     }
 }
@@ -140,7 +368,7 @@ pub fn install_claude(user: bool) -> Result<()> {
         std::env::current_dir()?.join(".claude/settings.json")
     };
     let mut v = read_json(&path)?;
-    let hook_entry = json!({"matcher": "Bash|Read|Grep|Glob|Edit|Write", "hooks": [{"type": "command", "command": "pazz hook"}]});
+    let hook_entry = json!({"matcher": "*", "hooks": [{"type": "command", "command": "pazz hook"}]});
     let pre = v["hooks"]["PreToolUse"].take();
     let mut pre = pre.as_array().cloned().unwrap_or_default();
     if !pre.iter().any(|e| e.to_string().contains("pazz hook")) {
@@ -149,7 +377,12 @@ pub fn install_claude(user: bool) -> Result<()> {
     v["hooks"]["PreToolUse"] = Value::Array(pre);
     let deny = v["permissions"]["deny"].take();
     let mut deny = deny.as_array().cloned().unwrap_or_default();
-    for d in ["Read(~/.pazz-store/**)", "Read(~/.pazz-stores/**)", "Read(~/.config/pazz/**)", "Read(~/Library/Application Support/pazz/**)"] {
+    for d in [
+        "Read(~/.pazz-store/**)",
+        "Read(~/.pazz-stores/**)",
+        "Read(~/.config/pazz/**)",
+        "Read(~/Library/Application Support/pazz/**)",
+    ] {
         if !deny.iter().any(|e| e == d) {
             deny.push(json!(d));
         }
@@ -165,7 +398,9 @@ pub fn install_codex() -> Result<()> {
     let dir = dirs::home_dir().unwrap().join(".codex/rules");
     std::fs::create_dir_all(&dir)?;
     let mut out = String::from("# managed by `pazz guard codex`\n");
-    for sub in ["show", "grep", "edit", "unlock", "init", "bind", "unbind", "trust", "hook", "guard"] {
+    for sub in [
+        "show", "grep", "edit", "unlock", "init", "bind", "unbind", "scope", "trust", "resign", "hook", "guard",
+    ] {
         out += &format!("prefix_rule(pattern=[\"pazz\", \"{sub}\"], decision=\"forbidden\")\n");
     }
     out += "prefix_rule(pattern=[\"pazz\", \"--vault\"], decision=\"forbidden\")\n";

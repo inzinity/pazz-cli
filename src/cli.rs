@@ -1,0 +1,242 @@
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(name = "pazz", version, about = "Directory-scoped secrets, safe for local AI agents")]
+pub struct Cli {
+    /// Vault to use. Without a terminal this must be the vault bound to the current directory.
+    #[arg(long, global = true, env = "PAZZ_VAULT")]
+    pub vault: Option<String>,
+    #[command(subcommand)]
+    pub cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+pub enum Cmd {
+    /// Create a store, or clone one with --remote; -p sets recipients for a subfolder
+    Init {
+        #[arg(long)]
+        remote: Option<String>,
+        /// Extra age recipients (public keys)
+        #[arg(short, long)]
+        recipient: Vec<String>,
+        #[arg(short, long)]
+        path: Option<String>,
+        /// Create a private GitHub repo via gh and push (name defaults to pazz-store)
+        #[arg(long, num_args = 0..=1, default_missing_value = "pazz-store", value_name = "REPO")]
+        github: Option<String>,
+    },
+    /// Decrypt identity once and keep it in a background agent
+    Unlock {
+        /// e.g. 30m, 8h, 3600
+        #[arg(long, default_value = "8h")]
+        ttl: String,
+        /// Unlock every vault (asks for each passphrase)
+        #[arg(long)]
+        all: bool,
+    },
+    /// Stop the agent and discard the key from memory
+    Lock {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show which vaults are unlocked
+    Status,
+    /// Manage vaults (separate repo, identity and passphrase each)
+    Vault {
+        #[command(subcommand)]
+        cmd: VaultCmd,
+    },
+    /// Bind a directory (and everything below it) to a vault
+    Bind {
+        vault: String,
+        path: Option<std::path::PathBuf>,
+    },
+    /// Remove a directory binding
+    Unbind {
+        path: Option<std::path::PathBuf>,
+    },
+    /// Print the vault that applies to the current directory (--scope: the scope name instead)
+    Which {
+        #[arg(long)]
+        scope: bool,
+    },
+    /// Pin a directory tree to a stable scope name (kept in your config, not in the project)
+    Scope {
+        #[command(subcommand)]
+        cmd: ScopeCmd,
+    },
+    /// List secrets in the current scope (use / for the whole store)
+    #[command(alias = "list")]
+    Ls {
+        path: Option<String>,
+    },
+    /// Print a secret; walks up parent scopes to find it
+    Show {
+        name: String,
+        #[arg(short, long)]
+        clip: bool,
+    },
+    /// Find secrets by name, keyword or description (never decrypts)
+    #[command(alias = "search")]
+    Find {
+        pattern: String,
+    },
+    /// Search decrypted secret contents
+    Grep {
+        pattern: String,
+    },
+    /// Add a secret (stdin if piped, hidden prompt on a terminal)
+    #[command(alias = "add")]
+    Insert {
+        name: String,
+        #[arg(short, long)]
+        multiline: bool,
+        #[arg(short, long)]
+        echo: bool,
+        #[arg(short, long)]
+        force: bool,
+        /// Keywords for lookup, comma-separated or repeated
+        #[arg(short, long)]
+        keyword: Vec<String>,
+        /// Plaintext description; never put secrets here
+        #[arg(short, long)]
+        description: Option<String>,
+    },
+    /// Edit a secret in $EDITOR
+    Edit {
+        name: String,
+    },
+    /// Generate a random secret
+    Generate {
+        name: String,
+        length: Option<usize>,
+        #[arg(short, long)]
+        no_symbols: bool,
+        #[arg(short, long)]
+        clip: bool,
+        /// Replace only the first line, keep the rest
+        #[arg(short, long)]
+        in_place: bool,
+        #[arg(short, long)]
+        force: bool,
+        /// Do not print the value
+        #[arg(short, long)]
+        quiet: bool,
+        #[arg(short, long)]
+        keyword: Vec<String>,
+        #[arg(short, long)]
+        description: Option<String>,
+    },
+    /// Add keywords/description to a secret (metadata only, no decryption)
+    Tag {
+        name: String,
+        keywords: Vec<String>,
+        #[arg(short, long)]
+        description: Option<String>,
+        /// Remove the given keywords instead of adding
+        #[arg(short, long)]
+        remove: bool,
+    },
+    /// Show a secret's path, keywords and description without revealing it
+    Info {
+        name: String,
+    },
+    /// Remove a secret or directory
+    #[command(alias = "remove", alias = "delete")]
+    Rm {
+        name: String,
+        #[arg(short, long)]
+        recursive: bool,
+        #[arg(short, long)]
+        force: bool,
+    },
+    #[command(alias = "rename")]
+    Mv {
+        from: String,
+        to: String,
+    },
+    #[command(alias = "copy")]
+    Cp {
+        from: String,
+        to: String,
+    },
+    /// Run git in the store
+    Git {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Pull (rebase) then push the store; --all syncs every vault
+    Sync {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Accept the current recipient and signer lists after reviewing a change
+    Trust,
+    /// Sign every secret as it is now (after reviewing; also upgrades stores made before signing)
+    Resign,
+    /// Install leak guards for a coding agent (claude or codex)
+    Guard {
+        target: GuardTarget,
+        /// claude: write to ~/.claude/settings.json instead of this project
+        #[arg(long)]
+        user: bool,
+    },
+    /// PreToolUse hook: reads a tool call as JSON on stdin and blocks risky pazz usage
+    Hook,
+    /// Run a command with this scope's secrets as env vars; output is masked
+    Run {
+        #[arg(long)]
+        no_mask: bool,
+        #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
+        cmd: Vec<String>,
+    },
+    Completions {
+        shell: clap_complete::Shell,
+    },
+    #[command(hide = true, name = "__agent")]
+    AgentServe {
+        ttl: u64,
+        vault: String,
+    },
+    #[command(hide = true, name = "__clip")]
+    ClipHold {
+        secs: u64,
+    },
+    #[command(external_subcommand)]
+    External(Vec<String>),
+}
+
+#[derive(Subcommand)]
+pub enum ScopeCmd {
+    /// Secrets made below PATH (default: here) use scope NAME instead of their path under $HOME
+    Set {
+        name: String,
+        path: Option<std::path::PathBuf>,
+    },
+    Unset {
+        path: Option<std::path::PathBuf>,
+    },
+    Ls,
+}
+
+#[derive(clap::ValueEnum, Clone)]
+pub enum GuardTarget {
+    Claude,
+    Codex,
+}
+
+#[derive(Subcommand)]
+pub enum VaultCmd {
+    /// Register a vault before `pazz init --vault NAME`
+    Add {
+        name: String,
+        /// Store location (default ~/.pazz-stores/NAME)
+        #[arg(long)]
+        path: Option<String>,
+    },
+    Ls,
+    /// Forget a vault (its repo and identity files are left in place)
+    Rm {
+        name: String,
+    },
+}

@@ -2,6 +2,8 @@
 name = "pazz"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+description = "Directory-scoped, signed, age-encrypted secrets that AI coding agents can use without seeing"
 
 [dependencies]
 age = { version = "0.12.1", features = ["armor"] }
@@ -11,6 +13,7 @@ base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 clap_complete = "4.6.11"
 dirs = "7.0.0"
+ed25519-dalek = "3.0.0"
 interprocess = "2.4.8"
 libc = "0.2.191"
 rand = "0.10.3"
@@ -21,7 +24,7 @@ sha2 = "0.11.1"
 tempfile = "3.27.0"
 toml = "1.2.1"
 walkdir = "2.5.0"
-zeroize = "1.9.1"
+zeroize = { version = "1.9.1", features = ["serde"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

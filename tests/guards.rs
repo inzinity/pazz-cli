@@ -8,12 +8,19 @@ const NO_REVEAL: &[(&str, &str)] = &[("PAZZ_REVEAL", UNSET)];
 
 fn pz(e: &Env, args: &[&str], stdin: Option<&str>, envs: &[(&str, &str)]) -> Out {
     let o = e.raw_env(&e.dir("proj/app"), args, stdin, envs);
-    Out { ok: o.status.success(), out: String::from_utf8_lossy(&o.stdout).into(), err: String::from_utf8_lossy(&o.stderr).into() }
+    Out {
+        ok: o.status.success(),
+        out: String::from_utf8_lossy(&o.stdout).into(),
+        err: String::from_utf8_lossy(&o.stderr).into(),
+    }
 }
 
 fn seeded() -> Env {
     let e = Env::ready();
-    e.ok(&["insert", "db-url", "-k", "postgres"], Some("postgres://u:Sup3rS3cret@host/db"));
+    e.ok(
+        &["insert", "db-url", "-k", "postgres"],
+        Some("postgres://u:Sup3rS3cret@host/db"),
+    );
     e
 }
 
@@ -22,7 +29,13 @@ fn seeded() -> Env {
 #[test]
 fn agent_session_cannot_show_grep_or_edit() {
     let e = seeded();
-    for args in [&["show", "db-url"][..], &["db-url"], &["grep", "host"], &["edit", "db-url"], &["show", "-c", "db-url"]] {
+    for args in [
+        &["show", "db-url"][..],
+        &["db-url"],
+        &["grep", "host"],
+        &["edit", "db-url"],
+        &["show", "-c", "db-url"],
+    ] {
         let r = pz(&e, args, None, AGENT);
         assert!(!r.ok, "{args:?} should be refused");
         assert!(!r.out.contains("Sup3rS3cret") && !r.err.contains("Sup3rS3cret"));
@@ -33,7 +46,14 @@ fn agent_session_cannot_show_grep_or_edit() {
 #[test]
 fn agent_markers_are_all_recognised() {
     let e = seeded();
-    for k in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "AI_AGENT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "PAZZ_AGENT"] {
+    for k in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "AI_AGENT",
+        "CODEX_SANDBOX",
+        "CODEX_SANDBOX_NETWORK_DISABLED",
+        "PAZZ_AGENT",
+    ] {
         assert!(!pz(&e, &["show", "db-url"], None, &[(k, "1")]).ok, "{k}");
     }
 }
@@ -41,7 +61,12 @@ fn agent_markers_are_all_recognised() {
 #[test]
 fn reveal_override_is_ignored_inside_agent_sessions() {
     let e = seeded();
-    let r = pz(&e, &["show", "db-url"], None, &[("CLAUDECODE", "1"), ("PAZZ_REVEAL", "1")]);
+    let r = pz(
+        &e,
+        &["show", "db-url"],
+        None,
+        &[("CLAUDECODE", "1"), ("PAZZ_REVEAL", "1")],
+    );
     assert!(!r.ok);
 }
 
@@ -84,7 +109,16 @@ fn agent_can_still_run_find_info_and_insert() {
 #[test]
 fn agent_cannot_bind_unbind_init_trust_or_manage_vaults() {
     let e = seeded();
-    for args in [&["bind", "default"][..], &["unbind"], &["init", "--vault", "x"], &["trust"], &["vault", "add", "x"], &["vault", "rm", "default"]] {
+    for args in [
+        &["bind", "default"][..],
+        &["unbind"],
+        &["scope", "set", "x"],
+        &["scope", "unset"],
+        &["init", "--vault", "x"],
+        &["trust"],
+        &["vault", "add", "x"],
+        &["vault", "rm", "default"],
+    ] {
         let r = pz(&e, args, Some("p\np\n"), AGENT);
         assert!(!r.ok, "{args:?} should be refused for agents");
     }
@@ -122,7 +156,10 @@ fn masks_plain_value_and_common_encodings() {
         let r = run_echo(&e, expr);
         assert!(!r.out.contains("Tok3n"), "{expr}: {}", r.out);
     }
-    let url = run_echo(&e, "python3 -c \"import os,urllib.parse as u;print(u.quote(os.environ['TOKEN'],safe=''))\"");
+    let url = run_echo(
+        &e,
+        "python3 -c \"import os,urllib.parse as u;print(u.quote(os.environ['TOKEN'],safe=''))\"",
+    );
     assert!(!url.out.contains("Tok3n%2Fwith"), "{}", url.out);
 }
 
@@ -138,7 +175,11 @@ fn masks_each_line_of_multiline_secrets() {
 fn masking_is_byte_safe_for_binary_output() {
     let e = Env::ready();
     e.ok(&["insert", "token"], Some("not-in-output"));
-    let r = e.raw(&e.dir("proj/app"), &["run", "--", "sh", "-c", "printf '\\377\\376\\000abc'"], None);
+    let r = e.raw(
+        &e.dir("proj/app"),
+        &["run", "--", "sh", "-c", "printf '\\377\\376\\000abc'"],
+        None,
+    );
     assert_eq!(r.stdout, [0xff, 0xfe, 0x00, b'a', b'b', b'c']);
 }
 
@@ -163,9 +204,20 @@ fn metadata_that_looks_like_a_secret_is_refused() {
     ] {
         let r = pz(&e, &["insert", "x", "-d", bad], Some("value-123"), &[]);
         assert!(!r.ok, "{bad}");
-        assert!(!e.store().join("proj/app/x.age").exists(), "secret written despite refused metadata");
+        assert!(
+            !e.store().join("proj/app/x.age").exists(),
+            "secret written despite refused metadata"
+        );
     }
-    assert!(pz(&e, &["insert", "x", "-d", "prod postgres for the api", "-k", "db,prod"], Some("value-123"), &[]).ok);
+    assert!(
+        pz(
+            &e,
+            &["insert", "x", "-d", "prod postgres for the api", "-k", "db,prod"],
+            Some("value-123"),
+            &[]
+        )
+        .ok
+    );
 }
 
 #[test]
@@ -186,7 +238,15 @@ fn tag_also_rejects_secret_looking_text() {
 #[test]
 fn dot_components_are_rejected_so_internal_files_cannot_be_overwritten() {
     let e = Env::ready();
-    for bad in [".identity", "/.identity", "a/.hidden", "a//b", "a\\b", ".git", "/.age-recipients"] {
+    for bad in [
+        ".identity",
+        "/.identity",
+        "a/.hidden",
+        "a//b",
+        "a\\b",
+        ".git",
+        "/.age-recipients",
+    ] {
         assert!(!pz(&e, &["insert", "-f", bad], Some("x"), &[]).ok, "{bad:?}");
     }
     assert!(e.store().join(".identity.age").is_file());
@@ -214,7 +274,11 @@ fn recipient_changes_pulled_from_a_remote_are_flagged_and_not_pushed() {
     let a = Env::new();
     a.init();
     let bare = tempfile::tempdir().unwrap();
-    Command::new("git").args(["init", "-q", "--bare", "-b", "main"]).arg(bare.path()).output().unwrap();
+    Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(bare.path())
+        .output()
+        .unwrap();
     let url = bare.path().to_str().unwrap();
     a.ok(&["git", "remote", "add", "origin", url], None);
     a.ok(&["git", "push", "-q", "-u", "origin", "main"], None);
@@ -223,14 +287,26 @@ fn recipient_changes_pulled_from_a_remote_are_flagged_and_not_pushed() {
     b.ok(&["init", "--remote", url], None);
     // attacker with write access to the remote adds their key
     let evil = tempfile::tempdir().unwrap();
-    Command::new("git").args(["clone", "-q", url]).arg(evil.path().join("r")).output().unwrap();
+    Command::new("git")
+        .args(["clone", "-q", url])
+        .arg(evil.path().join("r"))
+        .output()
+        .unwrap();
     let f = evil.path().join("r/.age-recipients");
     let stranger = age::x25519::Identity::generate().to_public().to_string();
     fs::write(&f, fs::read_to_string(&f).unwrap() + &stranger + "\n").unwrap();
     let g = |args: &[&str]| {
-        Command::new("git").current_dir(evil.path().join("r")).args(args)
-            .env("GIT_AUTHOR_NAME", "x").env("GIT_AUTHOR_EMAIL", "x@x").env("GIT_COMMITTER_NAME", "x").env("GIT_COMMITTER_EMAIL", "x@x")
-            .stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+        Command::new("git")
+            .current_dir(evil.path().join("r"))
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "x")
+            .env("GIT_AUTHOR_EMAIL", "x@x")
+            .env("GIT_COMMITTER_NAME", "x")
+            .env("GIT_COMMITTER_EMAIL", "x@x")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
     };
     g(&["commit", "-qam", "add key"]);
     g(&["push", "-q"]);
@@ -244,11 +320,14 @@ fn recipient_changes_pulled_from_a_remote_are_flagged_and_not_pushed() {
 
 #[test]
 fn sync_conflict_is_reported_without_corrupting_the_repo() {
-    let a = Env::new();
-    a.init();
+    let a = Env::ready();
     a.ok(&["insert", "/shared"], Some("base"));
     let bare = tempfile::tempdir().unwrap();
-    Command::new("git").args(["init", "-q", "--bare", "-b", "main"]).arg(bare.path()).output().unwrap();
+    Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(bare.path())
+        .output()
+        .unwrap();
     let url = bare.path().to_str().unwrap();
     a.ok(&["git", "remote", "add", "origin", url], None);
     a.ok(&["git", "push", "-q", "-u", "origin", "main"], None);
@@ -260,7 +339,11 @@ fn sync_conflict_is_reported_without_corrupting_the_repo() {
     a.ok(&["sync"], None);
     b.ok(&["insert", "-f", "/shared"], Some("from-b"));
     let r = pz(&b, &["sync"], None, &[]);
-    assert!(!r.ok && r.err.contains("conflict") && r.err.contains("shared.age"), "{}", r.err);
+    assert!(
+        !r.ok && r.err.contains("conflict") && r.err.contains("shared.age"),
+        "{}",
+        r.err
+    );
     // repo is usable again and still holds B's version
     assert_eq!(b.ok(&["show", "/shared"], None), "from-b");
     assert!(b.ok(&["git", "status", "--porcelain"], None).trim().is_empty());
@@ -279,7 +362,11 @@ fn sync_all_covers_every_vault() {
     for v in ["one", "two"] {
         e.ok(&["init", "--vault", v], Some("passphrase-123\npassphrase-123\n"));
         let bare = tempfile::tempdir().unwrap();
-        Command::new("git").args(["init", "-q", "--bare", "-b", "main"]).arg(bare.path()).output().unwrap();
+        Command::new("git")
+            .args(["init", "-q", "--bare", "-b", "main"])
+            .arg(bare.path())
+            .output()
+            .unwrap();
         let store = e.home.join(format!(".pazz-stores/{v}"));
         let g = |args: &[&str]| Command::new("git").current_dir(&store).args(args).output().unwrap();
         g(&["remote", "add", "origin", bare.path().to_str().unwrap()]);
@@ -318,6 +405,7 @@ fn hook_blocks_revealing_and_access_changing_commands() {
         "cd app && pazz show x | cat",
         "echo hi; pazz unlock",
         "pazz bind personal",
+        "pazz scope set prod",
         "pazz init",
         "pazz trust",
         "pazz --vault personal ls",
@@ -364,8 +452,15 @@ fn hook_allows_the_safe_workflow() {
 
 #[test]
 fn hook_blocks_file_tools_touching_pazz_state() {
-    let payload = serde_json::json!({"tool_name": "Read", "tool_input": {"file_path": "/Users/x/.pazz-stores/work/db.age"}}).to_string();
-    let mut c = Command::new(env!("CARGO_BIN_EXE_pazz")).arg("hook").stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let payload =
+        serde_json::json!({"tool_name": "Read", "tool_input": {"file_path": "/Users/x/.pazz-stores/work/db.age"}})
+            .to_string();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"))
+        .arg("hook")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     use std::io::Write;
     c.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
     assert_eq!(c.wait_with_output().unwrap().status.code(), Some(2));
@@ -373,7 +468,12 @@ fn hook_blocks_file_tools_touching_pazz_state() {
 
 #[test]
 fn hook_tolerates_garbage_input() {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_pazz")).arg("hook").stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"))
+        .arg("hook")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     use std::io::Write;
     c.stdin.take().unwrap().write_all(b"not json").unwrap();
     assert_eq!(c.wait_with_output().unwrap().status.code(), Some(0));
@@ -385,7 +485,8 @@ fn guard_claude_installs_hook_and_deny_rules_idempotently() {
     let proj = e.dir("proj/app");
     e.ok(&["guard", "claude"], None);
     e.ok(&["guard", "claude"], None);
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(proj.join(".claude/settings.json")).unwrap()).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(proj.join(".claude/settings.json")).unwrap()).unwrap();
     assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
     assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "pazz hook");
     let deny = v["permissions"]["deny"].as_array().unwrap();
@@ -400,10 +501,17 @@ fn guard_claude_preserves_existing_settings() {
     fs::create_dir_all(proj.join(".claude")).unwrap();
     fs::write(proj.join(".claude/settings.json"), r#"{"model":"x","permissions":{"allow":["Bash(ls)"],"deny":["Bash(rm:*)"]},"hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"other"}]}]}}"#).unwrap();
     e.ok(&["guard", "claude"], None);
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(proj.join(".claude/settings.json")).unwrap()).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(proj.join(".claude/settings.json")).unwrap()).unwrap();
     assert_eq!(v["model"], "x");
     assert_eq!(v["permissions"]["allow"][0], "Bash(ls)");
-    assert!(v["permissions"]["deny"].as_array().unwrap().iter().any(|d| d == "Bash(rm:*)"));
+    assert!(
+        v["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d == "Bash(rm:*)")
+    );
     assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
 }
 
@@ -413,7 +521,10 @@ fn guard_codex_writes_forbidden_rules() {
     e.ok(&["guard", "codex"], None);
     let rules = fs::read_to_string(e.home.join(".codex/rules/pazz.rules")).unwrap();
     for sub in ["show", "grep", "edit", "unlock", "bind"] {
-        assert!(rules.contains(&format!("[\"pazz\", \"{sub}\"], decision=\"forbidden\"")), "{sub}");
+        assert!(
+            rules.contains(&format!("[\"pazz\", \"{sub}\"], decision=\"forbidden\"")),
+            "{sub}"
+        );
     }
 }
 

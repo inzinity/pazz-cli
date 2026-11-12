@@ -255,6 +255,7 @@ fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, g
         let idp = store::identity_path();
         std::fs::create_dir_all(idp.parent().unwrap())?;
         store::write_private(&idp, &wrapped)?;
+        std::fs::copy(dir.join(store::STORE_PUBKEY), store::pubkey_path()).context("remote store has no public key")?;
         eprintln!("store cloned; run `pazz unlock`");
         return Ok(());
     }
@@ -264,9 +265,14 @@ fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, g
             bail!("-p requires --recipient");
         }
         let sub = store::target(&sub)?;
-        let mut all = Vec::new();
+        // always keep our own key so re-encrypting can't lock us out
+        let own = std::fs::read_to_string(store::pubkey_path()).context("no identity; run `pazz init`")?;
+        let mut all = vec![crypto::parse_recipient(&own)?.to_string()];
         for r in &recipients {
-            all.push(crypto::parse_recipient(r)?.to_string());
+            let r = crypto::parse_recipient(r)?.to_string();
+            if !all.contains(&r) {
+                all.push(r);
+            }
         }
         // decrypt with the old recipient set before changing it
         let secrets = store::all_secrets(&sub);
@@ -294,7 +300,10 @@ fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, g
     store::write_private(&idp, &wrapped)?;
     std::fs::create_dir_all(&dir)?;
     store::write_private(&dir.join(store::STORE_IDENTITY), &wrapped)?;
-    let mut recips = vec![id.to_public().to_string()];
+    let public = id.to_public().to_string();
+    store::write_private(&dir.join(store::STORE_PUBKEY), public.as_bytes())?;
+    store::write_private(&store::pubkey_path(), public.as_bytes())?;
+    let mut recips = vec![public];
     recips.extend(recipients);
     std::fs::write(dir.join(store::RECIPIENTS), recips.join("\n") + "\n")?;
     if !dir.join(".git").exists() {
@@ -327,13 +336,16 @@ fn ls(path: Option<String>) -> Result<()> {
 }
 
 fn show(name: &str, clip: bool) -> Result<()> {
-    let Ok(path) = store::resolve_any(name) else {
-        let t = store::target(name)?;
-        if store::is_dir(&t) {
-            store::print_tree(&t);
-            return Ok(());
+    let path = match store::resolve_any(name) {
+        Ok(p) => p,
+        Err(e) => {
+            let t = store::target(name)?;
+            if store::is_dir(&t) {
+                store::print_tree(&t);
+                return Ok(());
+            }
+            return Err(e);
         }
-        bail!("{name} not found");
     };
     let pt = store::read(&path)?;
     if clip {
@@ -641,4 +653,25 @@ fn clip_hold(secs: u64) -> Result<()> {
         cb.clear()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ttl_units() {
+        assert_eq!(parse_ttl("90").unwrap().as_secs(), 90);
+        assert_eq!(parse_ttl("30m").unwrap().as_secs(), 1800);
+        assert_eq!(parse_ttl("8h").unwrap().as_secs(), 28800);
+        assert_eq!(parse_ttl("2d").unwrap().as_secs(), 172800);
+        assert!(parse_ttl("5x").is_err());
+        assert!(parse_ttl("h").is_err());
+    }
+
+    #[test]
+    fn env_names() {
+        assert_eq!(env_name("db-url"), "DB_URL");
+        assert_eq!(env_name("my.api key"), "MY_API_KEY");
+    }
 }

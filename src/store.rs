@@ -20,6 +20,11 @@ pub fn identity_path() -> PathBuf {
 }
 
 pub const STORE_IDENTITY: &str = ".identity.age";
+pub const STORE_PUBKEY: &str = ".identity.pub";
+
+pub fn pubkey_path() -> PathBuf {
+    dirs::config_dir().unwrap().join("pazz").join("identity.pub")
+}
 pub const RECIPIENTS: &str = ".age-recipients";
 
 /// Store-relative prefix for the current directory. A `.pazz` marker file
@@ -297,5 +302,23 @@ pub fn resolve_any(query: &str) -> Result<String> {
             "keyword {query:?} is ambiguous: {}",
             many.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>().join(", ")
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keywords_split_trim_lowercase() {
+        let raw = vec!["DB, Postgres".to_string(), " prod ".to_string(), ",".to_string()];
+        assert_eq!(split_keywords(&raw), vec!["db", "postgres", "prod"]);
+    }
+
+    #[test]
+    fn join_handles_empty_sides() {
+        assert_eq!(join("", "b"), "b");
+        assert_eq!(join("a", ""), "a");
+        assert_eq!(join("a", "b"), "a/b");
     }
 }

@@ -52,7 +52,7 @@ Run these as the agent account. Every one must fail:
 ```sh
 cat ~you/.pazz-store/.identity.age
 ls ~you/Library/Application\ Support/pazz ~you/.config/pazz
-pazz show db-url                       # "only `pazz run` and `pazz ls` are available"
+pazz show db-url                       # "values are never shown"
 cd ~you/Projects/other && pazz run -- true   # "not a directory this broker serves"
 ```
 

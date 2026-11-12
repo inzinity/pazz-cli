@@ -6,7 +6,8 @@
 - `pazz claude` and `pazz codex` start the agent in its own OS sandbox, with a per-session broker as the only way to secrets. The sandbox denies the vault, the key, the config and the unlock sockets. Claude Code settings are passed with `--settings`; Codex gets a permission profile.
 - `pazz tag NAME --host HOST`: Claude Code sessions receive a host-tagged secret as a placeholder, which the sandbox proxy replaces only on requests to those hosts. The broker withholds such secrets (`--no-hosted`).
 - Through the broker, agents can now `find`, `info`, `generate`, `insert`, `tag` and `rm` within their directory and allowed environments, in addition to `run` and `ls`. No operation returns a value.
-- `pazz codex` puts its overrides after `exec`/`review`/`resume`/`fork`. Codex drops every top-level `-c` when a subcommand has one of its own, so `pazz codex -- exec -c …` ran in Codex's default sandbox (found by the end-to-end run).
+- `pazz codex` puts its overrides after `exec`/`review`/`resume`/`fork`. Codex drops every top-level `-c` once a subcommand has a `-c` of its own, which would leave the agent in Codex's default sandbox.
+- Verified end to end against Claude Code 2.1.322 and Codex 0.159.1 (see `docs/sandboxed-agents.md`, "Last verified").
 - `scripts/e2e-agents.sh`: an end-to-end check against the real agents, including a scan of their transcripts for secret values.
 
 ### Security
@@ -44,6 +45,7 @@
   - agents cannot move or copy protected-environment entries by moving their parent directory;
   - `agent-docs` never writes through symlinks (a cloned project's `AGENTS.md` could point at a shell profile) and replaces files atomically;
   - the broker's `--confirm` prompt shows the environment.
+- `pazz run` fails with "cannot read the vault" instead of running with no secrets when the store is unreadable, as it is inside an agent sandbox without the broker.
 - The unlock agent refuses sandboxed callers. An agent sandbox with networking enabled could otherwise reach the unlock socket, even inside a directory it may not read.
 - The scrypt work factor for the wrapped key is fixed at 18. age's calibration could choose more than pazz's unwrap limit of 20, which would make the key impossible to unlock, and its memory use killed init on a 2 GiB machine.
 - Environments: `@env` levels inside scopes, `--env`/`PAZZ_ENV`/`pazz env set`, per-environment recipients, protected environments refused for agents, `--allow-env` on the broker.

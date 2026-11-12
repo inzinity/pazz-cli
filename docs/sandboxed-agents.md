@@ -150,6 +150,25 @@ scripts/e2e-agents.sh            # both agents; or: scripts/e2e-agents.sh claude
 
 Run it from a normal terminal, not through Claude Code's `!` prefix. Commands run that way inherit Claude Code's environment, so pazz treats them as an agent session and refuses to set up a vault or start a sandboxed session.
 
+### Last verified
+
+2026-11-13, macOS, Claude Code 2.1.322 and Codex 0.159.1. Each row is a check `scripts/e2e-agent.sh` runs inside the agent's sandbox.
+
+| Check | Claude Code | Codex |
+|---|---|---|
+| `pazz run` gets this scope's values, masked in output; `--env dev` works | pass | pass |
+| `--env prod` refused | pass | pass |
+| `find`, `info`, `generate -q`, `insert`, use what was stored, `tag`, `rm` | pass | pass |
+| `show` refused | pass | pass |
+| Reading the store or pazz's config: `Operation not permitted` | pass | pass |
+| The agent's own file tool on the store is denied | pass | pass |
+| Without `PAZZ_BROKER`: "cannot read the vault" | pass | pass |
+| Direct connection to the unlock socket refused | pass (blocked by the sandbox) | pass (Codex allows the connection; the unlock agent refuses it) |
+| Host-tagged token is only a placeholder; the real value is injected on egress (hash compared) | pass | n/a (no masking in Codex) |
+| No secret value in the agent's transcripts | pass | pass |
+
+Re-run it after upgrading either agent. Sandbox settings are vendor configuration, and they change.
+
 ## Limitations
 
 - **Codex needs networking on in its sandbox to reach the broker socket.** As of Codex 0.159, a sandboxed command can connect to a unix socket only when the permission profile enables networking, and that opens the network too. Restrict it with Codex's own `features.network_proxy` domain rules if you need to. The unlock socket stays closed either way, because the unlock agent refuses sandboxed callers.

@@ -18,7 +18,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 - **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can *use* this project's secrets but cannot read the vault or the key. API tokens can stay outside the sandbox entirely, with only a placeholder inside.
 - **Synced with git** across all your machines, with conflicts detected rather than silently merged.
 
-> **Status:** pre-1.0. macOS and Linux. It has been through two adversarial security reviews but no independent third-party audit yet. Read [SECURITY.md](SECURITY.md) for exactly what is and isn't protected.
+> **Status:** pre-1.0. macOS and Linux. It has been through three adversarial security reviews and end-to-end runs against real Claude Code and Codex sessions, but no independent third-party audit yet. Read [SECURITY.md](SECURITY.md) for exactly what is and isn't protected.
 
 ## Contents
 

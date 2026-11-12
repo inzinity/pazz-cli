@@ -14,6 +14,7 @@ Out of scope: the `age`, `ed25519-dalek`, `sha2` and `interprocess` crates thems
 cargo build --locked
 cargo test --locked          # isolated HOME, sockets and git per test; never touches the real user's files
 cargo clippy --all-targets -- -D warnings
+scripts/e2e-agents.sh        # real Claude Code and Codex sessions; run from a normal terminal
 ```
 
 Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and broker.
@@ -75,5 +76,8 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | 2026-11 | AI-assisted adversarial review (not independent) | 12 findings, all fixed; each has a regression test in `tests/audit.rs` |
 | 2026-11 | AI-assisted adversarial review, round 2 | 12 findings, including 2 critical in the sync merge and 1 high broker race; all fixed, with regression tests in `tests/rollback.rs`, `tests/broker.rs` and `tests/audit.rs` |
 | 2026-11 | AI-assisted adversarial review, round 3 (environments, sync merge, broker, agent-docs) | 4 findings, 1 high (protected environment released via a directory named `@env`); all fixed, with regression tests in `tests/envs.rs`, `tests/broker.rs` and `tests/audit.rs`. Sync merge: no findings |
+
+| 2026-11 | Multi-user end-to-end run (Linux container: owner, second device, broker client, attacker with push access) | 106 checks. Found that age's scrypt calibration could produce a key pazz itself refuses to unwrap, and a confusing error before `init`; both fixed |
+| 2026-11 | End-to-end runs of `pazz claude` / `pazz codex` against Claude Code 2.1.322 and Codex 0.159.1 (`scripts/e2e-agents.sh`) | Found that Codex silently drops top-level `-c` when a subcommand has its own (agent ran in Codex's default sandbox), a Codex hook-config error, the unlock agent failing closed on macOS (no peer pid from the socket library), and `pazz run` running with no secrets on an unreadable store. All fixed; the final runs pass for both agents |
 
 No independent third-party audit has been performed yet.

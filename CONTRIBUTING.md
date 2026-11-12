@@ -15,7 +15,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Tests create their own HOME, sockets, git remotes and vaults, and never touch your real ones. Add tests to the file that matches the area you changed:
+Tests create their own HOME, sockets, git remotes and vaults, and never touch your real ones. If `codex` is installed, `tests/launch.rs` also runs the generated config through Codex's real sandbox.
+
+Changes to `pazz claude` or `pazz codex` also need the end-to-end check against the real agents. Run it from a normal terminal, not from inside an agent:
+
+```sh
+cargo build && scripts/e2e-agents.sh       # throwaway vault; refuses if you already have one
+``` Add tests to the file that matches the area you changed:
 
 | Area | File |
 |---|---|
@@ -25,6 +31,7 @@ Tests create their own HOME, sockets, git remotes and vaults, and never touch yo
 | Agent guards | `tests/guards.rs` |
 | Sync and integrity | `tests/rollback.rs` |
 | Broker | `tests/broker.rs` |
+| `pazz claude` / `pazz codex` | `tests/launch.rs` |
 | Security regressions | `tests/audit.rs` |
 
 ## Guidelines

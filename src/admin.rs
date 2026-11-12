@@ -1,5 +1,5 @@
-use crate::cli::{ScopeCmd, Side, VaultCmd};
-use crate::{agent, crypto, guard, manifest, store, vault};
+use crate::cli::{EnvCmd, ScopeCmd, Side, VaultCmd};
+use crate::{agent, crypto, envs, guard, manifest, store, vault};
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, bail};
 use std::process::Command;
@@ -39,6 +39,66 @@ pub fn scope_cmd(cmd: ScopeCmd) -> Result<()> {
             guard::require_human("scope")?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             cfg.scope.retain(|a| std::path::Path::new(&a.path) != p);
+        }
+    }
+    vault::save(&cfg)
+}
+
+pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
+    let mut cfg = vault::load()?;
+    let here = |p: Option<std::path::PathBuf>| -> Result<std::path::PathBuf> {
+        Ok(p.unwrap_or(std::env::current_dir()?).canonicalize()?)
+    };
+    match cmd {
+        EnvCmd::Ls => {
+            for d in &cfg.envdefault {
+                println!("default {} -> {}", d.path, d.env);
+            }
+            println!("protected from agents: {}", envs::protected(&cfg).join(", "));
+            if let Ok(v) = vault::resolve(None, false) {
+                vault::use_vault(v);
+                let mut seen: Vec<&str> = Vec::new();
+                let all = store::all_secrets("");
+                for p in &all {
+                    if let Some(e) = envs::of_path(p)
+                        && !seen.contains(&e)
+                    {
+                        seen.push(e);
+                    }
+                }
+                println!("in vault {}: {}", vault::current().name, seen.join(", "));
+            }
+            return Ok(());
+        }
+        EnvCmd::Set { env, path } => {
+            guard::require_human("env set")?;
+            envs::validate(&env)?;
+            let p = here(path)?;
+            cfg.envdefault.retain(|d| std::path::Path::new(&d.path) != p);
+            cfg.envdefault.push(vault::EnvDefault {
+                path: p.to_string_lossy().into(),
+                env,
+            });
+        }
+        EnvCmd::Unset { path } => {
+            guard::require_human("env unset")?;
+            let p = here(path)?;
+            cfg.envdefault.retain(|d| std::path::Path::new(&d.path) != p);
+        }
+        EnvCmd::Protect { env } => {
+            guard::require_human("env protect")?;
+            envs::validate(&env)?;
+            let mut list = envs::protected(&cfg);
+            if !list.contains(&env) {
+                list.push(env);
+            }
+            cfg.protected_envs = Some(list);
+        }
+        EnvCmd::Unprotect { env } => {
+            guard::require_human("env unprotect")?;
+            let mut list = envs::protected(&cfg);
+            list.retain(|e| *e != env);
+            cfg.protected_envs = Some(list);
         }
     }
     vault::save(&cfg)

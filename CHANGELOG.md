@@ -31,6 +31,7 @@
   - the key only signs manifests;
   - `.gitattributes` is pinned;
   - the env-name denylist is wider, and more buffers are zeroised.
+- Environments: `@env` levels inside scopes, `--env`/`PAZZ_ENV`/`pazz env set`, per-environment recipients, protected environments refused for agents, `--allow-env` on the broker.
 - `pazz agent-docs` writes agent instructions into AGENTS.md and links CLAUDE.md.
 
 ### Changed

@@ -4,6 +4,7 @@ mod agent;
 mod broker;
 mod cli;
 mod crypto;
+mod envs;
 mod guard;
 mod manifest;
 mod ops;
@@ -50,7 +51,7 @@ fn run() -> Result<()> {
     if let Some(sock) = std::env::var_os("PAZZ_BROKER") {
         let sock = std::path::PathBuf::from(sock);
         return match cli.cmd {
-            Some(Cmd::Run { no_mask, cmd }) => broker::client_run(&sock, &cmd, !no_mask),
+            Some(Cmd::Run { no_mask, cmd }) => broker::client_run(&sock, &cmd, !no_mask, cli.environment.as_deref()),
             Some(Cmd::Ls { .. }) => broker::client_ls(&sock),
             _ => anyhow::bail!("with PAZZ_BROKER set only `pazz run` and `pazz ls` are available"),
         };
@@ -63,6 +64,7 @@ fn run() -> Result<()> {
             | Cmd::Bind { .. }
             | Cmd::Unbind { .. }
             | Cmd::Scope { .. }
+            | Cmd::Env { .. }
             | Cmd::Status
             | Cmd::AgentServe { .. }
             | Cmd::ClipHold { .. }
@@ -76,7 +78,10 @@ fn run() -> Result<()> {
         Some(Cmd::Init { .. }) => select_for_init(v)?,
         // unlocking needs the passphrase and locking only reduces access, so neither needs the terminal guard
         Some(Cmd::Unlock { .. } | Cmd::Lock { .. } | Cmd::Which { .. }) => vault::use_vault(vault::resolve(v, false)?),
-        _ => vault::use_vault(vault::resolve(v, true)?),
+        _ => {
+            vault::use_vault(vault::resolve(v, true)?);
+            envs::set(envs::select(cli.environment.as_deref(), &vault::cwd()?)?);
+        }
     }
     match cli.cmd {
         None => ls(None),
@@ -138,6 +143,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Scope { cmd }) => scope_cmd(cmd),
+        Some(Cmd::Env { cmd }) => admin::env_cmd(cmd),
         Some(Cmd::Ls { path }) => ls(path),
         Some(Cmd::Show { name, clip }) => show(&name, clip),
         Some(Cmd::External(a)) => show(&a[0], false),
@@ -182,6 +188,24 @@ fn run() -> Result<()> {
         Some(Cmd::Info { name }) => {
             let p = scoped(store::resolve_any(&name)?)?;
             println!("{}{}", guard::clean(&p), describe(&p));
+            // the same name in other environments, so an agent can see what exists without guessing
+            let leaf = p.rsplit('/').next().unwrap_or(&p);
+            let base = p
+                .split('/')
+                .filter(|c| !c.starts_with('@'))
+                .collect::<Vec<_>>()
+                .join("/");
+            for other in store::all_secrets("").into_iter().filter(|o| {
+                *o != p
+                    && o.ends_with(&format!("/{leaf}"))
+                    && o.split('/')
+                        .filter(|c| !c.starts_with('@'))
+                        .collect::<Vec<_>>()
+                        .join("/")
+                        == base
+            }) {
+                println!("  also: {}", guard::clean(&other));
+            }
             Ok(())
         }
         Some(Cmd::Edit { name }) => edit(&name),
@@ -287,8 +311,9 @@ fn run() -> Result<()> {
             allow,
             confirm,
             include_parents,
+            allow_env,
             socket,
-        }) => broker::serve(&users, &allow, confirm, include_parents, socket),
+        }) => broker::serve(&users, &allow, confirm, include_parents, &allow_env, socket),
         #[cfg(not(unix))]
         Some(Cmd::Broker { .. }) => anyhow::bail!("the broker is only available on macOS and Linux"),
         Some(Cmd::Run { no_mask, cmd }) => run_with_secrets(&cmd, !no_mask),

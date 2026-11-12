@@ -24,6 +24,8 @@ struct Req {
     cwd: PathBuf,
     #[serde(default)]
     argv: Vec<String>,
+    #[serde(default)]
+    env: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -89,6 +91,8 @@ pub struct Policy {
     pub confirm: bool,
     /// Also release secrets from scopes above the allowed directories (e.g. shared parent credentials).
     pub include_parents: bool,
+    /// Environments the agent may ask for; none means shared values only.
+    pub envs: Vec<String>,
 }
 
 pub fn serve(
@@ -96,8 +100,12 @@ pub fn serve(
     allow: &[PathBuf],
     confirm: bool,
     include_parents: bool,
+    allow_env: &[String],
     socket: Option<PathBuf>,
 ) -> Result<()> {
+    for e in allow_env {
+        crate::envs::validate(e)?;
+    }
     guard::require_human("broker")?;
     if users.is_empty() || allow.is_empty() {
         bail!("give the agent's account with --for and at least one directory with --allow");
@@ -110,6 +118,7 @@ pub fn serve(
             .collect::<Result<_>>()?,
         confirm,
         include_parents,
+        envs: allow_env.to_vec(),
     };
     // the broker must never block on a passphrase prompt: vaults it serves must already be unlocked
     store::forbid_prompts();
@@ -210,6 +219,11 @@ fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
         bail!("{} is not a directory this broker serves", cwd.display());
     };
     vault::use_vault(vault::resolve_at(None, false, &cwd)?);
+    // only environments explicitly allowed on the broker; directory defaults are ignored here
+    match &req.env {
+        Some(e) if !policy.envs.contains(e) => bail!("environment {e:?} is not allowed by this broker"),
+        e => crate::envs::set(e.clone()),
+    }
     let scope = store::scope_prefix_at(&cwd);
     let floor = if policy.include_parents {
         String::new()
@@ -224,8 +238,9 @@ fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
                 bail!("the user declined");
             }
             eprintln!(
-                "[pazz broker] uid {uid} vault {} scope {scope:?} run {:?}: released {}",
+                "[pazz broker] uid {uid} vault {} scope {scope:?} env {:?} run {:?}: released {}",
                 vault::current().name,
+                crate::envs::current().unwrap_or_default(),
                 req.argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>(),
                 names.join(", ")
             );
@@ -273,13 +288,14 @@ fn call(sock: &Path, req: &Req) -> Result<Resp> {
 }
 
 /// Client side, used when `PAZZ_BROKER` is set (the agent's account has no vaults of its own).
-pub fn client_run(sock: &Path, cmd: &[String], mask: bool) -> Result<()> {
+pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>) -> Result<()> {
     let r = call(
         sock,
         &Req {
             op: "env".into(),
             cwd: std::env::current_dir()?,
             argv: cmd.to_vec(),
+            env: env.filter(|e| *e != "none").map(String::from),
         },
     )?;
     runner::exec(cmd, &r.env, mask)
@@ -292,6 +308,7 @@ pub fn client_ls(sock: &Path) -> Result<()> {
             op: "ls".into(),
             cwd: std::env::current_dir()?,
             argv: Vec::new(),
+            env: None,
         },
     )?;
     for n in r.names {

@@ -26,7 +26,7 @@ sudo sysadminctl -addUser pazzagent -fullName "Coding agent" -password -
 chmod +a "pazzagent allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit,read,write,append,execute,delete" ~/Projects/myapp
 # 3. as you
 pazz unlock
-pazz broker --for pazzagent --allow ~/Projects/myapp          # add --confirm to approve each request
+pazz broker --for pazzagent --allow ~/Projects/myapp --allow-env dev   # add --confirm to approve each request
 # 4. start the agent as that user
 sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock \
     sh -c 'cd ~/../'"$USER"'/Projects/myapp && claude'

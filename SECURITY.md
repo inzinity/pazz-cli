@@ -74,6 +74,7 @@ What the manifest guarantees:
   - The requested directory is canonicalised once. Every later decision (vault, scope) is made lexically from that one path, so swapping a directory for a symlink mid-request cannot redirect it.
   - It must lie under an `--allow` directory.
   - Only scopes at or below the allowed directory are released; `--include-parents` adds the scopes above it.
+  - Only shared values are released unless `--allow-env` lists the requested environment; the user's directory default environment is ignored.
   - Release happens after manifest verification and the env-name denylist.
 - **Hardening:**
   - The broker never prompts for passphrases.
@@ -83,6 +84,7 @@ What the manifest guarantees:
 
 ### Leak guards for agents running as you (best effort)
 - **Reveal gate.** These commands refuse to run inside an agent session: `show`, `grep`, `edit`, clipboard copy, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.
+- **Protected environments.** Agents cannot select, read, run with or modify entries of protected environments (default `prod`, `production`, `live`), whether they come from `--env`, `PAZZ_ENV`, a directory default or an `@env` path. Only a human can change the list.
 - **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /` and removing directories are refused. Changing access rules is refused: `bind`, `scope`, `init`, `trust`, `resign`, `vault add` and `vault rm`.
 - **Masked `run`.** The command's output is rewritten byte for byte, hiding each value, each line of a multi-line value, and their reversed, base64, URL-encoded, hex and JSON-escaped forms.
 - **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV`, or proxy, CA-bundle and toolchain variables, are never exported.

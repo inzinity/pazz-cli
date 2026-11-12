@@ -34,6 +34,20 @@ pub fn scope_secrets_for(scope: &str, floor: &str) -> Result<Vec<(String, Zeroiz
         prefixes.push(acc.clone());
     }
     prefixes.retain(|p| floor.is_empty() || p == floor || p.starts_with(&format!("{floor}/")));
+    // at each level the selected environment overrides the shared values
+    if let Some(e) = crate::envs::current() {
+        prefixes = prefixes
+            .into_iter()
+            .flat_map(|p| {
+                let env = if p.is_empty() {
+                    format!("@{e}")
+                } else {
+                    format!("{p}/@{e}")
+                };
+                [p, env]
+            })
+            .collect();
+    }
     let mut out: Vec<(String, Zeroizing<String>)> = Vec::new();
     for p in prefixes {
         for s in store::all_secrets(&p) {

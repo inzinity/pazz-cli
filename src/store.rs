@@ -66,10 +66,15 @@ fn join(a: &str, b: &str) -> String {
     }
 }
 
-/// Write target: `/x` is store-absolute, anything else is relative to the scope.
+/// Write target: `/x` is store-absolute, anything else is relative to the scope (inside the selected
+/// environment, unless the name already names one).
 pub fn target(name: &str) -> Result<String> {
     let n = if let Some(abs) = name.strip_prefix('/') {
         abs.to_string()
+    } else if let Some(e) = crate::envs::current()
+        && crate::envs::of_path(name).is_none()
+    {
+        join(&join(&scope_prefix(), &format!("@{e}")), name)
     } else {
         join(&scope_prefix(), name)
     };
@@ -89,7 +94,14 @@ pub fn resolve(name: &str) -> Result<String> {
         };
     }
     let mut prefix = scope_prefix();
+    let env = crate::envs::current().filter(|_| crate::envs::of_path(name).is_none());
     loop {
+        if let Some(e) = &env {
+            let cand = target_in(&join(&prefix, &format!("@{e}")), name)?;
+            if exists(&cand) {
+                return Ok(cand);
+            }
+        }
         let cand = target_in(&prefix, name)?;
         if exists(&cand) {
             return Ok(cand);
@@ -116,6 +128,12 @@ pub fn check_scope_name(n: &str) -> Result<()> {
 
 /// Dot-components are rejected so a secret can never be named `.identity`, `.git`, or `..`.
 pub fn check_name(n: &str) -> Result<()> {
+    if n.split('/')
+        .filter_map(|c| c.strip_prefix('@'))
+        .any(|e| crate::envs::validate(e).is_err())
+    {
+        bail!("invalid environment in path {n:?}");
+    }
     if n.split('/')
         .any(|c| c.is_empty() || c.starts_with('.') || c.contains(['\\', '\0', ':']))
         && !n.is_empty()

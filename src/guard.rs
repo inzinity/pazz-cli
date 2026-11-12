@@ -101,6 +101,7 @@ const SAFE_SUBCOMMANDS: &[&str] = &[
     "sync",
     "verify",
     "agent-docs",
+    "env",
     "status",
     "which",
     "lock",
@@ -422,6 +423,9 @@ pub fn install_codex() -> Result<()> {
     }
     out += "prefix_rule(pattern=[\"pazz\", \"--vault\"], decision=\"forbidden\")\n";
     out += "prefix_rule(pattern=[\"pazz\", \"vault\", \"add\"], decision=\"forbidden\")\n";
+    for sub in ["set", "unset", "protect", "unprotect"] {
+        out += &format!("prefix_rule(pattern=[\"pazz\", \"env\", \"{sub}\"], decision=\"forbidden\")\n");
+    }
     out += "prefix_rule(pattern=[\"pazz\", \"vault\", \"rm\"], decision=\"forbidden\")\n";
     let p = dir.join("pazz.rules");
     std::fs::write(&p, out)?;
@@ -438,7 +442,8 @@ Secrets for this project are managed by `pazz`. Never print, echo, log or ask fo
 
 - Find: `pazz find <word>` (searches names, keywords, descriptions), `pazz info <name-or-keyword>`, `pazz ls`
 - Use: `pazz run -- <command>` puts this directory's secrets in the command's environment (names uppercased: `db-url` → `$DB_URL`) and masks them in output
-- Create: `pazz generate -q <name> -k <keywords> -d "<what it is for>"` (never prints the value)
+- Environments: values can differ per environment (`dev`, `test`, …). `pazz run --env test -- <command>` picks one; without `--env` the directory's default is used (`pazz env ls`). `pazz info <name>` lists which environments a secret exists in. Protected environments such as `prod` are refused for agents: ask the user
+- Create: `pazz generate -q <name> -k <keywords> -d "<what it is for>"` (never prints the value; add `--env dev` to create it for one environment only)
 - Store a value the user gave you: ask the user to run `pazz insert <name>` themselves instead
 - Check: `pazz verify`, `pazz status`
 

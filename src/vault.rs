@@ -23,6 +23,17 @@ pub struct Config {
     pub bind: Vec<Bind>,
     #[serde(default)]
     pub scope: Vec<ScopeAlias>,
+    #[serde(default)]
+    pub envdefault: Vec<EnvDefault>,
+    /// Environments agents may never use; `None` means the defaults (prod, production, live).
+    #[serde(default)]
+    pub protected_envs: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct EnvDefault {
+    pub path: String,
+    pub env: String,
 }
 
 /// Pins a directory tree to a stable scope name, the same on every machine.
@@ -89,7 +100,7 @@ fn config_path() -> PathBuf {
     config_root().join("config.toml")
 }
 
-fn expand(p: &str) -> PathBuf {
+pub fn expand(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
         Some(rest) => dirs::home_dir().unwrap().join(rest),
         None => PathBuf::from(p),

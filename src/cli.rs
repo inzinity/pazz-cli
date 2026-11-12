@@ -6,6 +6,9 @@ pub struct Cli {
     /// Vault to use. Without a terminal this must be the vault bound to the current directory.
     #[arg(long, global = true, env = "PAZZ_VAULT")]
     pub vault: Option<String>,
+    /// Environment (dev, test, prod, …); `none` for shared values only. Default: the directory's (`pazz env set`)
+    #[arg(long = "env", global = true, env = "PAZZ_ENV", value_name = "ENV")]
+    pub environment: Option<String>,
     #[command(subcommand)]
     pub cmd: Option<Cmd>,
 }
@@ -59,6 +62,11 @@ pub enum Cmd {
     Which {
         #[arg(long)]
         scope: bool,
+    },
+    /// Environments: per-directory defaults and which ones agents may never use
+    Env {
+        #[command(subcommand)]
+        cmd: EnvCmd,
     },
     /// Pin a directory tree to a stable scope name (kept in your config, not in the project)
     Scope {
@@ -216,6 +224,9 @@ pub enum Cmd {
         /// Also release scopes above the allowed directories (default: only the allowed trees)
         #[arg(long)]
         include_parents: bool,
+        /// Environments the agent may request (default: shared values only); repeatable
+        #[arg(long = "allow-env")]
+        allow_env: Vec<String>,
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
     },
@@ -240,6 +251,27 @@ pub enum Cmd {
     },
     #[command(external_subcommand)]
     External(Vec<String>),
+}
+
+#[derive(Subcommand)]
+pub enum EnvCmd {
+    /// Default environment for PATH (default: here) and everything below
+    Set {
+        env: String,
+        path: Option<std::path::PathBuf>,
+    },
+    Unset {
+        path: Option<std::path::PathBuf>,
+    },
+    /// Defaults, protected environments, and environments present in this vault
+    Ls,
+    /// Agents may never use this environment
+    Protect {
+        env: String,
+    },
+    Unprotect {
+        env: String,
+    },
 }
 
 #[derive(Subcommand)]

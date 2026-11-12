@@ -1,167 +1,240 @@
 # pazz
 
-A `pass`-style password manager for the terminal, built for people who work with AI coding agents.
+[![CI](https://github.com/stefanzvonar/pazz-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/stefanzvonar/pazz-cli/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-- **Encrypted and signed**: each secret is an [age](https://age-encryption.org) file, listed in an Ed25519-signed manifest that also catches rollback and deletion, in a git repo you own.
-- **Scoped by directory**: secrets belong to the project they are used in; children inherit, siblings never see each other.
-- **Separate vaults**: personal, employer and client secrets live in separate repos with separate keys and passphrases.
-- **Agent-friendly**: Claude Code, Codex and other local agents can *use* secrets through `pazz run` without the values being printed into the chat, and can be isolated as a separate OS user with `pazz broker`.
-- **Synced via git** across all your machines.
+**A `pass`-style password manager for the terminal, built for people who work with AI coding agents.**
 
-Status: pre-1.0, macOS and Linux. Read [SECURITY.md](SECURITY.md) for exactly what is and is not protected.
+Your agent needs the database URL to run migrations. It shouldn't see it, print it into the chat log, or wander into your other clients' credentials. pazz makes the safe path the easy one:
 
-## Goals
+```sh
+pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out as ***
+```
 
-1. Replace `pass`: same hierarchy and verbs, no GPG, no bash.
-2. Keep secrets out of AI transcripts in normal use, and make the safe path (`pazz run`) the easy one.
-3. Keep unrelated worlds (personal / work / client) apart, with no accidental crossover.
-4. Make a stolen or hostile git remote unable to read, inject, swap, relabel, silently delete or roll back secrets.
-5. Stay small and auditable: one Rust binary, age + Ed25519, no network except `git`/`gh`.
+- **Encrypted and signed.** Every secret is an [age](https://age-encryption.org) file, listed in an Ed25519-signed manifest. The manifest also catches tampering, rollback and silent deletion. Everything lives in a git repo you own.
+- **Scoped by directory.** Secrets belong to the project that uses them. Child directories inherit them; sibling projects never see each other's.
+- **Environments.** `dev`, `test` and `prod` values live side by side, `--env prod` picks the right one, and `prod` can be kept away from agents entirely.
+- **Separate vaults.** Personal, employer and client secrets live in separate repos with separate keys and passphrases.
+- **Built for agents.** Claude Code, Codex and other local agents can find and *use* secrets without seeing them. For a hard boundary, run the agent as a separate OS user behind `pazz broker`.
+- **Synced with git** across all your machines, with conflicts detected rather than silently merged.
 
-Non-goals: containing a deliberately hostile process that runs as your user (run agents as another user with `pazz broker` instead), team permission management, a cloud service, a GUI.
+> **Status:** pre-1.0. macOS and Linux. It has been through two adversarial security reviews but no independent third-party audit yet. Read [SECURITY.md](SECURITY.md) for exactly what is and isn't protected.
+
+## Contents
+
+[Install](#install) · [Quick start](#quick-start) · [Organising secrets](#organising-secrets) · [Working with AI agents](#working-with-ai-agents) · [Syncing](#syncing) · [Commands](#commands) · [Security](#security) · [Development](#development)
 
 ## Install
 
+```sh
+cargo install --git https://github.com/stefanzvonar/pazz-cli    # or, from a checkout: cargo install --path .
 ```
-cargo install --path .
-```
+
+This needs Rust 1.88 or newer and `git`. `gh` is optional; `pazz init --github` uses it to create the vault repo.
 
 ## Quick start
 
-```
-pazz init --github                 # create a vault and a private GitHub repo (name: --github my-repo)
-pazz unlock --ttl 8h               # passphrase once; key held in memory by a background agent
+```sh
+pazz init --github          # create a vault and a private GitHub repo for it
+pazz unlock --ttl 8h        # enter your passphrase once; a background agent holds the key in memory
 
 cd ~/Projects/myapp
-pazz insert db-url -k postgres -d "prod database"   # hidden prompt, or piped stdin
-pazz run -- npm run migrate                         # $DB_URL injected, output masked
-pazz sync                                           # pull --rebase, push
+pazz insert db-url -k postgres -d "app database"    # hidden prompt, or piped stdin
+pazz --env prod insert db-url                       # a different value for prod
+pazz run -- npm test                                # shared value as $DB_URL
+pazz run --env prod -- ./deploy.sh                  # prod value
+pazz sync                                           # pull, verify, merge, push
 pazz lock
 ```
 
-On another machine: `pazz init --remote <repo-url>`, then `pazz unlock` with the same passphrase.
+On another machine, run `pazz init --remote <repo-url>`, then `pazz unlock` with the same passphrase.
 
-## Concepts
+## Organising secrets
+
+Four dimensions, each with one job:
+
+| Dimension | Answers | Example | How it's set |
+|---|---|---|---|
+| **Vault** | Whose secrets are these? | `personal`, `acme`, `client-x` | `pazz bind acme` in a directory tree |
+| **Scope** | Which project or service uses this? | `Projects/myapp/api` | The directory you're in, or `pazz scope set myapp` |
+| **Environment** | Which deployment? | `dev`, `test`, `prod` | `--env`, `PAZZ_ENV`, or `pazz env set dev` per directory |
+| **Keywords and description** | How would someone find it? | `postgres`, `stripe`, "billing webhook" | `-k`, `-d`, `pazz tag` |
+
+A typical layout for one vault:
+
+```
+Projects/myapp/
+├── db-url                 shared default, or the dev value
+├── stripe-key
+├── @test/db-url           overrides db-url when --env test
+├── @prod/db-url           overrides db-url when --env prod (readable only by the keys you choose)
+└── api/
+    └── jwt-secret         only for ~/Projects/myapp/api and below
+```
 
 ### Scopes
-A secret's scope is the directory it was created in, relative to `$HOME` (`~/Projects/myapp/db-url` is stored as `Projects/myapp/db-url`).
 
-| Command | Run in | Resolves to |
-|---|---|---|
-| `pazz show db-url` | `~/Projects/myapp/api` | `…/api/db-url`, else `…/myapp/db-url`, else up to the vault root |
-| `pazz show /shared/key` | anywhere | vault-absolute path |
-| `pazz ls` | `~/Projects/myapp` | this scope and below |
-| `pazz run -- cmd` | `~/Projects/myapp` | secrets directly in this scope and each parent, nearest wins |
+A secret's scope is the directory it was created in, relative to `$HOME`. `pazz run` exports the secrets directly in the current scope and in every parent scope; the nearest one wins. `pazz show db-url` looks for the name the same way.
 
-`pazz scope set myapp` pins the current directory tree to a stable scope name, so the same project at a different path on another machine sees the same secrets. Scope names and vault bindings live in your config (`pazz scope ls`, `pazz vault ls`), never in project files, so a cloned repo cannot choose them.
+`pazz scope set myapp` pins a directory tree to a stable name, so the same project at a different path on another machine sees the same secrets. A store-absolute path such as `/shared/key` reaches anywhere.
 
-### Keywords
-`-k` and `-d` on `insert`/`generate`, or `pazz tag`, attach keywords and a description. They are plaintext (signed, but readable by anyone with the repo), so pazz refuses text that looks like a credential. `pazz find <word>` and `pazz info <word>` search them without decrypting; `pazz show <keyword>` falls back to a unique keyword match in visible scopes.
+Scope names and vault bindings live in your config, never in project files. A cloned repo can't choose them.
+
+### Environments
+
+An environment is an `@name` level inside a scope:
+- `pazz --env prod insert db-url` writes `myapp/@prod/db-url`.
+- `pazz run --env prod` uses it in place of `myapp/db-url`. Anything without a prod-specific value falls back to the shared one.
+- `pazz env set dev` gives a directory tree a default environment.
+- `--env none` forces the shared values.
+
+Environments also give you access control:
+- Recipients can differ per environment: `pazz init -p @prod -r <ops-team-key>`.
+- `prod`, `production` and `live` are **protected** by default. Agents can't read, run with, or modify them. Change the list with `pazz env protect` and `pazz env unprotect`.
+- `pazz info db-url` lists the environments a secret exists in.
+
+### Keywords and descriptions
+
+Keywords and descriptions are signed but stored in plaintext, so pazz refuses anything that looks like a credential. `pazz find <word>` searches names, keywords and descriptions without decrypting anything. `pazz show <keyword>` falls back to a unique keyword match.
 
 ### Vaults
-A vault is its own repo, age identity, passphrase, unlock agent and TTL.
 
-```
+```sh
 pazz init --vault personal --github my-personal-secrets
-pazz init --vault acme --github acme-org/pazz-store
-cd ~/Projects/acme && pazz bind acme      # this directory and below
-pazz which                                # vault for this directory (script-friendly)
-pazz unlock --all                         # asks each vault's passphrase
-pazz status
+pazz init --vault acme --github acme-org/pazz-store     # an org repo works too
+cd ~/Projects/acme && pazz bind acme                    # this directory and below
+pazz which                                              # which vault applies here
+pazz unlock --all
 ```
 
-With more than one vault, an unbound directory is an error. Without a terminal (agents, cron) you can only use the vault bound to the current directory. Cross-vault copies (`pazz cp personal:aws acme:aws`) need a terminal and confirmation.
+Each vault has its own repo, key, passphrase and unlock timeout.
 
-## Using with Claude Code and Codex
+Guards against crossover:
+- Once you have more than one vault, an unbound directory is an error.
+- Without a terminal, only the vault bound to the current directory is reachable.
+- Cross-vault copies need confirmation.
 
-Install the guards once:
+## Working with AI agents
 
-```
-pazz guard claude --user     # PreToolUse hook on every tool + deny rules (omit --user for one project)
-pazz guard codex             # ~/.codex/rules/pazz.rules
-```
+Set up a project once:
 
-Then tell the agent. `pazz agent-docs --write` adds a managed pazz section to the project's `AGENTS.md` and links `CLAUDE.md` to it, or updates an existing `CLAUDE.md`. Claude Code and Codex then read the same instructions. Re-run it to update the section; `pazz agent-docs` prints it. Its core:
-
-```
-Secrets live in pazz. Never print or ask for secret values.
-- find:  pazz find <keyword>        inspect: pazz info <keyword>
-- use:   pazz run -- <command>      (this directory's secrets as env vars, output masked)
-- new:   pazz generate -q <name> -k <keywords>
-Never pass --vault or cd elsewhere to reach other secrets. If pazz says "locked",
-ask me to run: pazz unlock
+```sh
+pazz guard claude --user        # Claude Code hook on every tool, plus deny rules
+pazz guard codex                # Codex forbidden-command rules
+pazz agent-docs --write         # pazz section in AGENTS.md; CLAUDE.md linked to it
 ```
 
-Inside an agent session pazz refuses to print values (`show`, `grep`, `edit`, clipboard, printing `generate`, `run --no-mask`), confines the agent to the current scope, its parents and children, and refuses access-rule changes. Values in `run` output are masked, including common encodings. These guards stop accidents and prompt injection; they do **not** contain an agent determined to evade them, because it runs as you. See [SECURITY.md](SECURITY.md).
+The agent can then:
+- **find** secrets with `pazz find` and `pazz info`;
+- **use** them with `pazz run -- <cmd>`, in the right environment;
+- **create** new ones with `pazz generate -q`, without ever printing a value.
+
+Inside an agent session pazz:
+- refuses to reveal values;
+- confines the agent to the current scope, its parents and its children;
+- refuses protected environments and any change to access rules;
+- masks values in `run` output, including common encodings.
+
+These guards stop accidents and prompt injection. They **cannot** stop an agent that runs as you and sets out to evade them.
 
 ### Strong isolation
 
-For a real boundary, run the agent as a separate OS user and let `pazz broker` (running as you) release only the scopes of directories you allow. Setup and verification steps are in [docs/agent-isolation.md](docs/agent-isolation.md).
+For a real boundary, run the agent as its own OS user. `pazz broker`, running as you, releases only the scopes and environments you allow:
 
-```
-pazz broker --for pazzagent --allow ~/Projects/myapp [--confirm]
-# in the agent account:  PAZZ_BROKER=/tmp/pazz-broker-<your uid>/broker.sock pazz run -- npm test
+```sh
+pazz broker --for pazzagent --allow ~/Projects/myapp --allow-env dev [--confirm]
+# in the agent's account:
+PAZZ_BROKER=/tmp/pazz-broker-<your uid>/broker.sock pazz run -- npm test
 ```
 
-Don't type secrets into the agent chat. Enter them yourself with `pazz insert` in a terminal, or let the agent create them with `generate -q`.
+The kernel identifies the caller, every release is logged by name and never by value, and `--confirm` lets you approve each one. Setup and verification are in [docs/agent-isolation.md](docs/agent-isolation.md).
 
 ## Syncing
 
-```
-pazz sync            # this vault: pull --rebase, then push
+```sh
+pazz sync            # this vault
 pazz sync --all      # every vault
 ```
 
-Changes are committed locally at once; nothing is pushed until you sync (schedule it with cron/launchd if you like).
-- **Conflicts** (the same secret changed differently on two machines): nothing is changed and the entries are listed. Decide which version to keep, then run `pazz sync --prefer local` or `pazz sync --prefer remote`.
-- **Trust changes**: if a pull changes who can read (`.age-recipients`) or write (`.pazz-signers`), pazz stops: no push, no reads or writes, until you review `pazz git log -p` and run `pazz trust`.
-- **Tampering, rollback, deletion**: the vault manifest is signed and versioned per device. Entries it doesn't vouch for are never used, a replay of an older state or a silent deletion stops `sync`, and `pazz verify` checks everything on disk.
+Every change is committed locally at once; `sync` moves the commits. Before anything touches your working tree, sync:
+- verifies the remote's signed manifest;
+- checks it isn't older than one this machine has already seen;
+- works out what the result *must* be (a three-way merge against the last shared state);
+- resets and changes nothing if the files don't match exactly.
+
+The cases you can hit:
+- **The same secret changed differently on two machines.** Nothing changes. Run `pazz sync --prefer local` or `--prefer remote`.
+- **Who can read or sign the vault changed.** Sync stops, and `pazz trust` shows exactly what changed.
+- **You want to check the vault.** `pazz verify` checks every entry on disk against the signed manifest.
 
 ## Commands
 
-| Command | |
+| Command | Does |
 |---|---|
 | `init [--vault N] [--github [REPO]] [--remote URL]` | create a vault, or clone one |
-| `init -p PATH -r KEY…` | set recipients for a sub-folder (re-encrypts, keeps your key) |
-| `unlock [--ttl 8h] [--all]`, `lock [--all]`, `status` | in-memory key agent per vault |
-| `ls [PATH]`, `show NAME [-c]`, `NAME` | list / print / copy (clears after 45s) |
-| `insert NAME [-m] [-e] [-f] [-k KW] [-d DESC]` | add from hidden prompt or stdin |
+| `init -p PATH -r KEY…` | set the recipients for a sub-folder or environment (re-encrypts; keeps your key) |
+| `unlock [--ttl 8h] [--all]`, `lock [--all]`, `status` | in-memory key agent, one per vault |
+| `ls [PATH]`, `show NAME [-c]`, `NAME` | list, print, or copy to the clipboard (cleared after 45s) |
+| `insert NAME [-m] [-e] [-f] [-k KW] [-d DESC]` | add a secret from a hidden prompt or stdin |
 | `generate NAME [LEN] [-n] [-c] [-i] [-f] [-q] [-k] [-d]` | random secret |
 | `edit NAME` | `$EDITOR` on a private temp file |
 | `find`, `grep`, `info`, `tag` | discovery |
-| `rm [-r] [-f]`, `mv`, `cp` | manage (metadata and signatures follow) |
-| `run [--no-mask] -- CMD` | run with scope secrets as env vars |
-| `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; every change auto-commits; sync merges and re-signs the manifest |
-| `trust [-y]`, `resign [-y]`, `verify` | accept reviewed recipient/signer changes; re-sign the vault as it is; check disk against the signed manifest |
-| `broker --for USER --allow DIR… [--confirm] [--include-parents]` | serve an agent running as another OS user |
+| `rm [-r] [-f]`, `mv`, `cp` | manage (metadata follows) |
+| `run [--no-mask] -- CMD` | run with the scope's secrets as env vars |
+| `--env ENV` (any command), `env set/unset/ls/protect/unprotect` | environments |
+| `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; verified sync |
+| `trust [-y]`, `resign [-y]`, `verify` | review trust changes; re-sign after review; check integrity |
 | `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
-| `guard claude [--user]`, `guard codex`, `hook` | agent guards |
-| `agent-docs [--write] [DIR]` | instructions for coding agents in AGENTS.md / CLAUDE.md |
+| `broker --for USER --allow DIR… [--allow-env E] [--include-parents] [--confirm]` | serve an agent running as another OS user |
+| `guard claude [--user]`, `guard codex`, `hook`, `agent-docs [--write]` | agent setup |
 | `completions SHELL` | shell completions |
 
-`PAZZ_DIR` overrides the default vault's store (default `~/.pazz-store`); other vaults live in `~/.pazz-stores/<name>`. Scripts: `PAZZ_PASSPHRASE_STDIN=1` reads the passphrase from stdin, `PAZZ_REVEAL=1` allows printing without a terminal (both ignored inside agent sessions).
+Environment variables:
+- `PAZZ_DIR`: store location of the default vault (default `~/.pazz-store`). Other vaults live in `~/.pazz-stores/<name>`.
+- `PAZZ_ENV`: the environment to use.
+- `PAZZ_VAULT`: the vault to use.
+- `PAZZ_PASSPHRASE_STDIN=1`: read the passphrase from stdin, for scripts.
+- `PAZZ_REVEAL=1`: allow printing values without a terminal.
 
-## Layout
+`PAZZ_PASSPHRASE_STDIN` and `PAZZ_REVEAL` are ignored inside agent sessions.
 
-```
-src/
-  main.rs     dispatch            cli.rs     argument definitions
-  ops.rs      secret commands      runner.rs  `pazz run` and masking
-  admin.rs    init, vaults, sync   store.rs   paths, signing, trust pin, metadata
-  crypto.rs   age + Ed25519        agent.rs   unlock agent and socket
-  manifest.rs signed manifest      broker.rs  separate-user broker
-  vault.rs    config, bindings     guard.rs   agent detection, hook, installers
-tests/        integration tests (isolated HOME, sockets and git per test)
-```
+## Security
+
+- [SECURITY.md](SECURITY.md): threat model, trust boundaries, controls, known limitations, and how to report a vulnerability.
+- [docs/AUDIT.md](docs/AUDIT.md): material for external reviewers.
+- [docs/agent-isolation.md](docs/agent-isolation.md): running agents as a separate OS user.
 
 ## Development
 
-```
+```sh
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-Integration tests run with an isolated HOME, sockets and git per test: `cli` (pass parity, scopes, sync, recipients), `vaults` (isolation, bindings), `guards` (leak guards, masking, hook, installers), `rollback` (manifest, rollback, deletion, merges), `broker` (separate-user isolation) and `audit` (a regression test per security-review finding). CI runs fmt, clippy, tests on Linux and macOS, a Windows build and `cargo audit`. See [docs/AUDIT.md](docs/AUDIT.md) for reviewers.
+Tests never touch your real vaults. Each test gets its own HOME, sockets and git remotes.
+
+| Area | Test file |
+|---|---|
+| `pass` parity, scopes, sync, recipients | `cli` |
+| Vault isolation and bindings | `vaults` |
+| Environments | `envs` |
+| Leak guards, masking, hook | `guards` |
+| Manifest, rollback, deletion, merges | `rollback` |
+| Separate-user isolation | `broker` |
+| One regression test per security-review finding | `audit` |
+
+CI runs everything on Linux and macOS, builds on Windows, and runs `cargo audit`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+```
+src/
+  main.rs      dispatch               cli.rs       argument definitions
+  ops.rs       secret commands        runner.rs    `pazz run`, masking
+  admin.rs     init, sync, vaults     store.rs     paths, trust pin, metadata
+  manifest.rs  signed manifest        crypto.rs    age + Ed25519
+  agent.rs     unlock agent           broker.rs    separate-user broker
+  vault.rs     config, bindings       envs.rs      environments
+  guard.rs     agent detection, hook, agent docs
+```
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution you intentionally submit for inclusion is dual-licensed as above, without additional terms or conditions.

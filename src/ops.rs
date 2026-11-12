@@ -81,6 +81,7 @@ pub fn confirm(q: &str) -> Result<bool> {
 /// Agents may only reach the current scope, its parents and its children, never sibling projects,
 /// even with store-absolute `/paths`. Humans are unrestricted.
 pub fn scoped(path: String) -> Result<String> {
+    crate::envs::check_agent_path(&path)?;
     if guard::agent_session() && !store::is_visible(&path) {
         bail!(
             "{} is outside this directory's scope; agents can only reach secrets of this scope, its parents and its children",

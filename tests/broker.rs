@@ -293,3 +293,30 @@ fn a_slow_client_from_a_refused_uid_does_not_hold_the_broker() {
     assert!(r.ok, "{}", r.err);
     assert!(t.elapsed() < Duration::from_secs(8), "waited {:?}", t.elapsed());
 }
+
+#[test]
+fn broker_releases_only_allowed_environments() {
+    let e = seeded();
+    e.ok(&["--env", "dev", "insert", "db-url"], Some("dev-db"));
+    e.ok(&["--env", "prod", "insert", "db-url"], Some("prod-db"));
+    let b = Broker::start_with(&e, &me(), &[&e.dir("proj/app")], &["--allow-env", "dev"]);
+    let echo = ["run", "--no-mask", "--", "sh", "-c", "echo $DB_URL"];
+    let with_env = |env: &str| {
+        let mut a = vec!["--env", env];
+        a.extend(echo);
+        agent(&e, &b, &e.dir("proj/app"), &a)
+    };
+    assert_eq!(
+        agent(&e, &b, &e.dir("proj/app"), &echo).out.trim(),
+        "postgres://app-secret"
+    );
+    assert_eq!(with_env("dev").out.trim(), "dev-db");
+    let r = with_env("prod");
+    assert!(!r.ok && r.err.contains("not allowed"), "{}", r.err);
+    // the user's directory default never widens what the broker releases
+    e.ok(&["env", "set", "prod"], None);
+    assert_eq!(
+        agent(&e, &b, &e.dir("proj/app"), &echo).out.trim(),
+        "postgres://app-secret"
+    );
+}

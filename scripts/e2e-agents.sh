@@ -5,6 +5,7 @@
 # It creates a throwaway vault, starts each agent sandboxed, has the agent run e2e-agent.sh, checks
 # every result, scans the agent's transcripts for the secret values and removes everything again.
 # Needs: a built pazz (cargo build), logged-in claude and/or codex, network for the egress check.
+# CODEX_MODEL=<model> overrides the model from your Codex config.
 # Refuses to run if you already have a pazz vault, so it can never touch real secrets.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -74,7 +75,7 @@ for a in "${AGENTS[@]}"; do
   case $a in
     claude) pazz claude -- -p "${PROMPT/OUT/out-claude.txt}" --model haiku 2>&1 | tail -3 | sed 's/^/  agent: /'
             check out-claude.txt; leaks ~/.claude/projects/*pazz-e2e* ;;
-    codex)  pazz codex -- exec --skip-git-repo-check -c 'approval_policy="never"' "${PROMPT/OUT/out-codex.txt}" 2>&1 | tail -3 | sed 's/^/  agent: /'
+    codex)  pazz codex -- exec --skip-git-repo-check -c 'approval_policy="never"' ${CODEX_MODEL:+-m "$CODEX_MODEL"} "${PROMPT/OUT/out-codex.txt}" 2>&1 | tail -3 | sed 's/^/  agent: /'
             check out-codex.txt; leaks ~/.codex/sessions ;;
   esac
   ls /tmp/pazz-broker-$(id -u)/agent-*.sock >/dev/null 2>&1 && { echo "  FAIL broker socket left behind"; FAILS=$((FAILS+1)); }

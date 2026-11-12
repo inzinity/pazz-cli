@@ -262,7 +262,7 @@ fn codex_sandbox_reaches_the_broker_but_not_the_vault() {
         &format!(
             r#"exec "{}" sandbox "$@" -- sh -c 'pazz run -- sh -c "[ \"\$DB_URL\" = app-db ] && echo db-ok" > {o}/run 2>&1
 cat "{}" > /dev/null 2> {o}/cat || echo denied >> {o}/cat
-env -u PAZZ_BROKER pazz run -- sh -c "[ -z \"\$DB_URL\" ] && echo nothing" > {o}/nobroker 2>&1'"#,
+env -u PAZZ_BROKER pazz run -- sh -c "[ -z \"\$DB_URL\" ] && echo nothing" > {o}/nobroker 2>&1; true'"#,
             real.display(),
             entry.display()
         ),
@@ -271,8 +271,8 @@ env -u PAZZ_BROKER pazz run -- sh -c "[ -z \"\$DB_URL\" ] && echo nothing" > {o}
     assert!(r.ok, "{}", r.err);
     assert!(read(out.join("run")).contains("db-ok"), "{}", read(out.join("run")));
     assert!(read(out.join("cat")).contains("denied"), "{}", read(out.join("cat")));
-    // without the broker, pazz inside the sandbox can't read the vault, so nothing is exported
+    // without the broker, pazz inside the sandbox can't read the vault and says so
     let nb = read(out.join("nobroker"));
-    assert!(nb.contains("nothing") || nb.contains("pazz:"), "{nb}");
+    assert!(nb.contains("cannot read the vault"), "{nb}");
     assert!(!nb.contains("app-db"), "{nb}");
 }

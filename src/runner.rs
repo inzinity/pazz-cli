@@ -95,6 +95,14 @@ pub fn scope_entries(scope: &str, floor: &str) -> Result<Vec<(String, String)>> 
 }
 
 pub fn run_with_secrets(cmd: &[String], mask: bool) -> Result<()> {
+    // an unreadable store would otherwise look empty and run the command with no secrets
+    if let Err(e) = std::fs::read_dir(store::store_dir())
+        && e.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        bail!(
+            "cannot read the vault ({e}); inside an agent sandbox pazz works through the session's broker (PAZZ_BROKER)"
+        );
+    }
     let secrets = scope_secrets()?;
     if vault::is_multi() {
         eprintln!("[pazz] vault: {}", vault::current().name);

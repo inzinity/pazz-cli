@@ -23,8 +23,16 @@ pub fn decrypt(identity: &x25519::Identity, ciphertext: &[u8]) -> Result<Zeroizi
     Ok(out)
 }
 
+/// scrypt log2(N). age would calibrate to ~1s with no upper bound: on a fast CPU that exceeds the cap
+/// below (the key could never be unwrapped again) and needs more memory than a small machine has.
+/// 18 is 256 MiB, age's own default when it cannot measure.
+const WORK_FACTOR: u8 = 18;
+const MAX_WORK_FACTOR: u8 = 20;
+
 pub fn wrap_identity(identity: &x25519::Identity, passphrase: SecretString) -> Result<Vec<u8>> {
-    let enc = age::Encryptor::with_user_passphrase(passphrase);
+    let mut r = age::scrypt::Recipient::new(passphrase);
+    r.set_work_factor(WORK_FACTOR);
+    let enc = age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient))?;
     let mut out = Vec::new();
     let armored = ArmoredWriter::wrap_output(&mut out, Format::AsciiArmor)?;
     let mut w = enc.wrap_output(armored)?;
@@ -37,10 +45,15 @@ pub fn unwrap_identity(wrapped: &[u8], passphrase: SecretString) -> Result<x2551
     let dec = age::Decryptor::new_buffered(ArmoredReader::new(wrapped))?;
     let mut id = age::scrypt::Identity::new(passphrase);
     // the wrapped key can come from a remote; don't let it demand unbounded scrypt memory/time
-    id.set_max_work_factor(20);
+    id.set_max_work_factor(MAX_WORK_FACTOR);
     let mut r = dec
         .decrypt(std::iter::once(&id as &dyn age::Identity))
-        .map_err(|_| anyhow!("wrong passphrase"))?;
+        .map_err(|e| match e {
+            age::DecryptError::ExcessiveWork { required, .. } => {
+                anyhow!("the key is wrapped with scrypt work factor {required} (max {MAX_WORK_FACTOR}); refusing")
+            }
+            _ => anyhow!("wrong passphrase"),
+        })?;
     let mut s = Zeroizing::new(String::new());
     r.read_to_string(&mut s)?;
     x25519::Identity::from_str(s.trim()).map_err(|e| anyhow!("{e}"))
@@ -123,6 +136,16 @@ mod tests {
         let back = unwrap_identity(&w, SecretString::from("pw".to_string())).unwrap();
         assert_eq!(back.to_public().to_string(), id.to_public().to_string());
         assert!(unwrap_identity(&w, SecretString::from("bad".to_string())).is_err());
+    }
+
+    #[test]
+    fn wrapped_identity_uses_the_fixed_work_factor() {
+        let w = wrap_identity(&x25519::Identity::generate(), SecretString::from("pw".to_string())).unwrap();
+        let mut raw = Vec::new();
+        ArmoredReader::new(&w[..]).read_to_end(&mut raw).unwrap();
+        let header = String::from_utf8_lossy(&raw);
+        let stanza = header.lines().find(|l| l.starts_with("-> scrypt ")).unwrap();
+        assert!(stanza.ends_with(" 18"), "{stanza}");
     }
 
     #[test]

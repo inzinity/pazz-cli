@@ -661,3 +661,10 @@ fn symlinked_home_still_scopes_by_directory() {
     );
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "proj/app");
 }
+
+#[test]
+fn insert_before_init_says_to_init() {
+    let e = Env::new();
+    let err = e.fail(&["insert", "x"], Some("v"));
+    assert!(err.contains("pazz init"), "{err}");
+}

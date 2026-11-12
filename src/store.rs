@@ -289,11 +289,11 @@ fn nearest_list(path: &str, name: &str) -> Result<Vec<String>> {
 }
 
 pub fn recipients_for(path: &str) -> Result<Vec<x25519::Recipient>> {
+    // reading the list first only so an uninitialised store says "run `pazz init`"; nothing uses it
+    // before the pin is checked
+    let list = nearest_list(path, RECIPIENTS)?;
     check_pin()?;
-    nearest_list(path, RECIPIENTS)?
-        .iter()
-        .map(|l| crypto::parse_recipient(l))
-        .collect()
+    list.iter().map(|l| crypto::parse_recipient(l)).collect()
 }
 
 /// Keys allowed to sign this vault's manifest (root `.pazz-signers`, covered by the trust pin).

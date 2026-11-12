@@ -457,7 +457,11 @@ fn edit_updates_secret_via_editor() {
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@t")
         .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t");
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .env("PAZZ_REVEAL", "1");
+    for k in AGENT_ENV {
+        c.env_remove(k);
+    }
     assert!(c.output().unwrap().status.success());
     assert_eq!(e.ok(&["show", "db"], None), "new");
 }

@@ -37,6 +37,25 @@ pazz sync                                                # git pull --rebase && 
 pazz lock
 ```
 
+## Syncing across devices
+Each vault is a git repo; `.age` files, `.meta` sidecars and recipient lists all travel through it. The repo is safe to host publicly-accessible-but-private on GitHub: it holds only ciphertext and your passphrase-wrapped key.
+```
+# first device
+pazz init --vault work --github              # creates private repo, pushes
+
+# every other device
+pazz init --vault work --remote <repo-url>   # clone; asks nothing, trusts that remote's recipients
+pazz unlock                                  # same passphrase
+
+# any device, any time
+pazz sync            # this vault: pull --rebase, then push
+pazz sync --all      # every vault
+```
+Every change is committed locally at once; `sync` moves commits. Nothing is pushed automatically, so run `pazz sync` after changes, or from a cron/launchd job on each machine.
+- **Conflicts** (the same secret changed on two machines between syncs): `sync` aborts the rebase, lists the files, and leaves your repo clean with your version intact. Re-enter the version you want with `pazz insert -f`, or resolve with `pazz git ...`.
+- **Recipient-list changes are trust events.** Secrets are encrypted to whoever is in `.age-recipients`. pazz pins a hash of every recipient file locally; if a pull (or an edit) changes it, `sync` does not push and `insert`/`generate`/`edit` refuse until you review (`pazz git log -p`) and run `pazz trust`. This stops someone with write access to your GitHub repo from quietly adding their own key.
+- **Revocation**: removing a key from `.age-recipients` does not hide old secrets from them (they have the old ciphertext). Rotate the secrets themselves.
+
 ## Scopes
 The scope of a secret is the directory it was created in, relative to `$HOME` (`~/Projects/myapp/db-url` is stored as `Projects/myapp/db-url`).
 
@@ -81,8 +100,7 @@ Guards:
 4. **Without a terminal you can only use the vault bound here.** `--vault other` and `PAZZ_VAULT=other` are refused when stdin is not a TTY, which is the case for agent shells and cron. Naming the bound vault explicitly is fine. `unlock`, `lock` and `status` are exempt: they need the passphrase or only reduce access.
 5. **Cross-vault copy is human-only**: `pazz cp personal:aws work:aws` asks for confirmation and refuses without a terminal.
 6. **Separate passphrases**: unlocking `work` does not open `personal`.
-7. **Run-only vaults**: `pazz vault add prod --run-only` makes `show` and `grep` refuse without a terminal; `run` still works. Good for production credentials an agent should use but never read.
-8. **Visibility**: with several vaults, `pazz run` prints `[pazz] vault: <name>` to stderr.
+7. **Visibility**: with several vaults, `pazz run` prints `[pazz] vault: <name>` to stderr.
 
 Existing single-store setups keep working unchanged and become the vault `default` when you add a second one.
 
@@ -92,6 +110,25 @@ Handing a client engagement over: add the client's age key as a recipient (`pazz
 - **Scripts**: run them from inside a bound directory and they just work. `pazz run -- ./deploy.sh` injects the right vault's secrets as env vars. `pazz which` prints the vault name (exit 1 if unbound) for scripts that need to check.
 - **Unlocking from a script** (CI, cron): `printf '%s\n' "$PASS" | PAZZ_PASSPHRASE_STDIN=1 pazz unlock --ttl 10m`.
 - **Agents** need no setup beyond the snippet below, because the directory they work in already selects the vault. If the vault is locked, the error tells them to ask you to run `pazz unlock`; you can type `! pazz unlock` at the Claude Code prompt.
+
+## Keeping secrets out of the chat
+The only way a secret reaches a transcript is if it is printed by a command the agent runs, or typed by the agent. pazz closes the first path in layers:
+
+| Layer | What it does | Strength |
+|---|---|---|
+| **Reveal gate** (in pazz) | `show`, `grep`, `edit`, `show -c`, `generate` (printing) and `run --no-mask` refuse inside an agent session (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX*`, `PAZZ_AGENT` set) and, outside one, without a terminal unless `PAZZ_REVEAL=1`. `generate` in an agent session stores the value and does not print it. `PAZZ_REVEAL` and `PAZZ_PASSPHRASE_STDIN` are ignored inside agent sessions. | Stops accidents and prompt-injected commands. An agent that unsets the marker variables can bypass it. |
+| **Masked `run`** | `pazz run -- cmd` injects secrets as env vars and rewrites output byte-for-byte: each value, each line of a multi-line value, and base64 / base64url / URL-encoded / hex / JSON-escaped forms become `***`, on stdout and stderr, binary-safe. | Stops the normal case. Does not stop a command that transforms the value another way, or writes it to a file the agent then reads. |
+| **Agent hook** (`pazz guard claude`) | A Claude Code `PreToolUse` hook (`pazz hook`) that blocks any `pazz` subcommand outside an allow-list (so `pazz show`, `pazz db-url`, `grep`, `edit`, `unlock`, `bind`, `init`, `trust` are blocked), `--vault`, `PAZZ_*` overrides, `--no-mask`, `run -- env/printenv/base64/xxd/python...`, and any read of the store, identity or agent socket. Also adds `permissions.deny` read rules. | Strong against normal agent behaviour and prompt injection; text matching, so a determined obfuscator can get past it. |
+| **Codex rules** (`pazz guard codex`) | Writes `~/.codex/rules/pazz.rules` marking the same subcommands `forbidden`. | Verified with `codex execpolicy check` for direct `pazz ...` commands. Commands wrapped in `zsh -lc "..."` were not matched in that checker, so treat Codex coverage as partial; the reveal gate still applies if Codex sets one of the marker variables (not verified; set `PAZZ_AGENT=1` in Codex's environment to be sure). |
+| **Plaintext metadata check** | Keywords and descriptions are refused if they look like credentials (URL with password, `sk-`/`ghp_`/`AKIA`/JWT/PEM prefixes, long mixed-class tokens) or contain the secret's own value. | Heuristic. |
+| **Access rules are human-only** | `bind`, `unbind`, `init`, `trust`, `vault add/rm` refuse in agent sessions, so an agent cannot point its directory at another vault. | Same caveat as the reveal gate. |
+
+Set it up once:
+```
+pazz guard claude --user        # all projects; or run inside a project for project-only
+pazz guard codex
+```
+What no tool-side guard can fix: an agent that is *given* the secret in its prompt or files, an agent that types a secret into its own command (`echo "$PW" | pazz insert` puts `$PW` in the transcript if the agent knew it; type secrets yourself, or use `generate -q`), and an agent with unrestricted shell access determined to exfiltrate. For that, use the harness sandbox and approval settings, and run `pazz` vaults that hold production credentials under a separate OS user.
 
 ## Using with Claude Code, Codex and other agents
 Tell the agent (CLAUDE.md / AGENTS.md):
@@ -113,7 +150,7 @@ Because the agent runs as you, it can use the unlocked key. `unlock --ttl` bound
 |---|---|
 | `init [--vault NAME] [--github [REPO]] [--remote URL] [-p PATH -r KEY...]` | create store / clone store / set recipients for a subfolder (re-encrypts, always keeps your own key) |
 | `unlock [--ttl 8h] [--all]`, `lock [--all]`, `status` | manage the in-memory key agents (one per vault) |
-| `vault add NAME [--path P] [--run-only]`, `vault ls`, `vault rm NAME` | manage vaults |
+| `vault add NAME [--path P]`, `vault ls`, `vault rm NAME` | manage vaults |
 | `bind VAULT [PATH]`, `unbind [PATH]`, `which` | directory to vault bindings |
 | `ls [PATH]`, `show NAME [-c]`, `NAME` | list / print / copy to clipboard (clears after 45s) |
 | `insert NAME [-m] [-e] [-f] [-k KW] [-d DESC]` | add; piped stdin or hidden prompt |
@@ -122,7 +159,8 @@ Because the agent runs as you, it can use the unlocked key. `unlock --ttl` bound
 | `find`, `grep`, `info`, `tag` | discovery |
 | `rm [-r] [-f]`, `mv`, `cp` | manage; metadata follows |
 | `run [--no-mask] -- CMD` | run with scope secrets as env vars (name uppercased, non-alphanumerics become `_`) |
-| `git ...`, `sync` | git in the store; every change is auto-committed |
+| `git ...`, `sync [--all]`, `trust` | git in the store (every change is auto-committed); pull+push; accept a reviewed recipient change |
+| `guard claude [--user]`, `guard codex`, `hook` | install leak guards for agents / the hook they call |
 | `completions SHELL` | shell completions |
 
 `PAZZ_DIR` overrides the `default` vault's store location (default `~/.pazz-store`). Other vaults live in `~/.pazz-stores/<name>` unless `path` is set in the config.
@@ -136,13 +174,13 @@ Because the agent runs as you, it can use the unlocked key. `unlock --ttl` bound
 ## Threat model
 Protects against: secrets in chat history/logs/shell history, plaintext on disk or in git, a stolen or leaked store repo (needs your passphrase), accidental printing by agent-run commands (masking).
 
-Does not protect against: a malicious process running as you with a terminal, or one that knows a vault's passphrase; a malicious process running as you while a vault is unlocked (it can talk to the agent, or `pazz run -- env`); metadata (names, keywords, descriptions, file sizes) being visible to anyone with the repo; a weak passphrase (the wrapped identity is in the repo, so choose a strong one).
+Does not protect against: an agent that deliberately evades the heuristics above; a malicious process running as you with a terminal, or one that knows a vault's passphrase; a malicious process running as you while a vault is unlocked (it can talk to the agent, or `pazz run -- env`); metadata (names, keywords, descriptions, file sizes) being visible to anyone with the repo; a weak passphrase (the wrapped identity is in the repo, so choose a strong one).
 
 ## Development
 ```
-cargo test        # 8 unit + 80 integration tests (isolated HOME, sockets and git per test)
+cargo test        # 8 unit + 112 integration tests (isolated HOME, sockets and git per test)
 ```
-Integration tests cover init, insert/show round trips, locked vs unlocked behaviour, agent lifecycle and TTL, socket permissions, scope inheritance and isolation, `.pazz` pinning, path traversal, keywords and ambiguity, generate options, rm/mv/cp, `run` env/masking/exit codes, `edit`, git commits, multi-recipient re-encryption and a two-machine clone and sync. `tests/vaults.rs` covers isolation between vaults, bindings, the no-terminal override guard, planted project files, per-vault unlock/lock/sockets, run-only vaults, cross-vault copy refusal and per-vault clone. Agent tests are unix-only for now.
+Integration tests cover init, insert/show round trips, locked vs unlocked behaviour, agent lifecycle and TTL, socket permissions, scope inheritance and isolation, `.pazz` pinning, path traversal, keywords and ambiguity, generate options, rm/mv/cp, `run` env/masking/exit codes, `edit`, git commits, multi-recipient re-encryption and a two-machine clone and sync. `tests/vaults.rs` covers isolation between vaults, bindings, the no-terminal override guard, planted project files, per-vault unlock/lock/sockets, run-only vaults, cross-vault copy refusal and per-vault clone. `tests/guards.rs` covers the reveal gate per agent marker, human-only commands, masking (encodings, multi-line, binary, stderr), plaintext-metadata refusal, name hardening, recipient pinning against a tampered remote, sync conflicts and `--all`, the hook allow/block lists, the Claude/Codex installers, and agent socket hardening. Agent tests are unix-only for now.
 
 ## Roadmap
 OTP codes, `pazz sync` conflict help, OS-keychain unlock, Windows test coverage, release binaries, licence (undecided; repo is private for now).

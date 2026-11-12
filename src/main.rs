@@ -1,5 +1,6 @@
 mod agent;
 mod crypto;
+mod guard;
 mod store;
 mod vault;
 
@@ -147,8 +148,22 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Pull (rebase) then push the store
-    Sync,
+    /// Pull (rebase) then push the store; --all syncs every vault
+    Sync {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Accept the current recipient lists after reviewing a change
+    Trust,
+    /// Install leak guards for a coding agent (claude or codex)
+    Guard {
+        target: GuardTarget,
+        /// claude: write to ~/.claude/settings.json instead of this project
+        #[arg(long)]
+        user: bool,
+    },
+    /// PreToolUse hook: reads a tool call as JSON on stdin and blocks risky pazz usage
+    Hook,
     /// Run a command with this scope's secrets as env vars; output is masked
     Run {
         #[arg(long)]
@@ -165,6 +180,12 @@ enum Cmd {
     External(Vec<String>),
 }
 
+#[derive(clap::ValueEnum, Clone)]
+enum GuardTarget {
+    Claude,
+    Codex,
+}
+
 #[derive(Subcommand)]
 enum VaultCmd {
     /// Register a vault before `pazz init --vault NAME`
@@ -173,9 +194,6 @@ enum VaultCmd {
         /// Store location (default ~/.pazz-stores/NAME)
         #[arg(long)]
         path: Option<String>,
-        /// Non-interactive callers may `run` but not `show`/`grep`
-        #[arg(long)]
-        run_only: bool,
     },
     Ls,
     /// Forget a vault (its repo and identity files are left in place)
@@ -193,7 +211,7 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     let v = cli.vault.as_deref();
     match &cli.cmd {
-        Some(Cmd::Completions { .. } | Cmd::Vault { .. } | Cmd::Bind { .. } | Cmd::Unbind { .. } | Cmd::Status | Cmd::AgentServe { .. } | Cmd::ClipHold { .. }) => {}
+        Some(Cmd::Completions { .. } | Cmd::Vault { .. } | Cmd::Bind { .. } | Cmd::Unbind { .. } | Cmd::Status | Cmd::AgentServe { .. } | Cmd::ClipHold { .. } | Cmd::Guard { .. } | Cmd::Hook | Cmd::Sync { all: true }) => {}
         Some(Cmd::Unlock { all: true, .. } | Cmd::Lock { all: true }) => {}
         Some(Cmd::Init { .. }) => select_for_init(v)?,
         // unlocking needs the passphrase and locking only reduces access, so neither needs the terminal guard
@@ -226,6 +244,7 @@ fn run() -> Result<()> {
         Some(Cmd::Status) => status(),
         Some(Cmd::Vault { cmd }) => vault_cmd(cmd),
         Some(Cmd::Bind { vault: name, path }) => {
+            guard::require_human("bind")?;
             vault::by_name(&name)?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             let mut cfg = vault::load()?;
@@ -236,6 +255,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Unbind { path }) => {
+            guard::require_human("unbind")?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             let mut cfg = vault::load()?;
             cfg.bind.retain(|b| std::path::Path::new(&b.path) != p);
@@ -255,7 +275,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Grep { pattern }) => {
-            require_terminal_for_reads()?;
+            guard::require_reveal("grep")?;
             let p = pattern.to_lowercase();
             for s in store::all_secrets("") {
                 let pt = store::read(&s)?;
@@ -288,12 +308,24 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Sync) => {
-            if !store::git(&["pull", "--rebase"])? || !store::git(&["push"])? {
-                bail!("sync failed");
+        Some(Cmd::Sync { all }) => sync(all),
+        Some(Cmd::Trust) => {
+            guard::require_human("trust")?;
+            for f in walkdir::WalkDir::new(store::store_dir()).into_iter().filter_entry(|e| e.file_name() != ".git").flatten() {
+                if f.file_name() == store::RECIPIENTS {
+                    println!("{}:", f.path().strip_prefix(store::store_dir())?.display());
+                    print!("{}", std::fs::read_to_string(f.path())?);
+                }
             }
+            store::set_pin()?;
+            eprintln!("recipients trusted");
             Ok(())
         }
+        Some(Cmd::Guard { target, user }) => match target {
+            GuardTarget::Claude => guard::install_claude(user),
+            GuardTarget::Codex => guard::install_codex(),
+        },
+        Some(Cmd::Hook) => guard::hook(),
         Some(Cmd::Run { no_mask, cmd }) => run_with_secrets(&cmd, !no_mask),
         Some(Cmd::Completions { shell }) => {
             clap_complete::generate(shell, &mut Cli::command(), "pazz", &mut std::io::stdout());
@@ -340,20 +372,22 @@ fn status() -> Result<()> {
 }
 
 fn vault_cmd(cmd: VaultCmd) -> Result<()> {
+    if !matches!(cmd, VaultCmd::Ls) {
+        guard::require_human("vault")?;
+    }
     match cmd {
-        VaultCmd::Add { name, path, run_only } => {
+        VaultCmd::Add { name, path } => {
             vault::validate_name(&name)?;
             if vault::load()?.vaults.contains_key(&name) {
                 bail!("vault {name} already exists");
             }
-            vault::register(&name, vault::VaultCfg { path, run_only })?;
+            vault::register(&name, vault::VaultCfg { path })?;
             eprintln!("registered {name}; create it with `pazz init --vault {name}`");
         }
         VaultCmd::Ls => {
             let cfg = vault::load()?;
             for v in vault::all()? {
-                let flag = if v.run_only { "  run-only" } else { "" };
-                println!("{}  {}{flag}", v.name, v.store.display());
+                println!("{}  {}", v.name, v.store.display());
                 for b in cfg.bind.iter().filter(|b| b.vault == v.name) {
                     println!("  bound: {}", b.path);
                 }
@@ -372,14 +406,6 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
     Ok(())
 }
 
-fn require_terminal_for_reads() -> Result<()> {
-    let v = vault::current();
-    if v.run_only && !std::io::stdin().is_terminal() {
-        bail!("vault {} is run-only without a terminal; use `pazz run -- <cmd>`", v.name);
-    }
-    Ok(())
-}
-
 fn parse_ttl(s: &str) -> Result<Duration> {
     let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
     let n: u64 = n.parse().context("bad ttl")?;
@@ -394,6 +420,7 @@ fn parse_ttl(s: &str) -> Result<Duration> {
 }
 
 fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, github: Option<String>) -> Result<()> {
+    guard::require_human("init")?;
     let dir = store::store_dir();
     if let Some(url) = remote {
         let ok = Command::new("git").arg("clone").arg(&url).arg(&dir).status()?.success();
@@ -405,6 +432,7 @@ fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, g
         std::fs::create_dir_all(idp.parent().unwrap())?;
         store::write_private(&idp, &wrapped)?;
         std::fs::copy(dir.join(store::STORE_PUBKEY), store::pubkey_path()).context("remote store has no public key")?;
+        store::set_pin()?;
         eprintln!("store cloned; run `pazz unlock`");
         return Ok(());
     }
@@ -428,6 +456,7 @@ fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, g
         let plain: Vec<_> = secrets.iter().map(|s| store::read(s)).collect::<Result<_>>()?;
         std::fs::create_dir_all(dir.join(&sub))?;
         std::fs::write(dir.join(&sub).join(store::RECIPIENTS), all.join("\n") + "\n")?;
+        store::set_pin()?;
         for (s, p) in secrets.iter().zip(plain) {
             store::write(s, &p)?;
         }
@@ -441,6 +470,9 @@ fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, g
     }
     let id = age::x25519::Identity::generate();
     let pass = store::prompt_passphrase("New passphrase: ")?;
+    if pass.expose_secret().chars().count() < 12 {
+        eprintln!("warning: the wrapped key is stored in your repo, so a short passphrase can be brute-forced offline; use 12+ characters");
+    }
     if store::prompt_passphrase("Repeat passphrase: ")?.expose_secret() != pass.expose_secret() {
         bail!("passphrases differ");
     }
@@ -458,6 +490,7 @@ fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, g
     if !dir.join(".git").exists() {
         store::git(&["init", "-q", "-b", "main"])?;
     }
+    store::set_pin()?;
     store::commit("init pazz store");
     if let Some(repo) = github {
         let ok = Command::new("gh")
@@ -485,7 +518,7 @@ fn ls(path: Option<String>) -> Result<()> {
 }
 
 fn show(name: &str, clip: bool) -> Result<()> {
-    require_terminal_for_reads()?;
+    guard::require_reveal("show")?;
     let path = match store::resolve_any(name) {
         Ok(p) => p,
         Err(e) => {
@@ -535,7 +568,7 @@ fn read_value(multiline: bool, echo: bool) -> Result<Zeroizing<String>> {
 }
 
 fn confirm(q: &str) -> Result<bool> {
-    if !std::io::stdin().is_terminal() {
+    if !std::io::stdin().is_terminal() || guard::agent_session() {
         return Ok(false);
     }
     eprint!("{q} [y/N] ");
@@ -556,10 +589,22 @@ fn describe(path: &str) -> String {
     out
 }
 
-fn apply_meta(path: &str, keywords: &[String], description: Option<String>) -> Result<()> {
+/// Metadata is plaintext in git: never let a secret slip into it.
+fn check_meta(keywords: &[String], description: Option<&str>, value: Option<&str>) -> Result<()> {
+    for t in keywords.iter().map(String::as_str).chain(description) {
+        let leaks_value = value.is_some_and(|v| v.len() >= 4 && t.contains(v));
+        if leaks_value || guard::looks_secret(t) {
+            bail!("keywords and descriptions are stored in plaintext; that text looks like a secret");
+        }
+    }
+    Ok(())
+}
+
+fn apply_meta(path: &str, keywords: &[String], description: Option<String>, value: Option<&str>) -> Result<()> {
     if keywords.is_empty() && description.is_none() {
         return Ok(());
     }
+    check_meta(keywords, description.as_deref(), value)?;
     let mut m = store::read_meta(path);
     for k in store::split_keywords(keywords) {
         if !m.keywords.contains(&k) {
@@ -580,7 +625,7 @@ fn tag(name: &str, keywords: &[String], description: Option<String>, remove: boo
         m.keywords.retain(|k| !drop.contains(k));
         store::write_meta(&p, &m)?;
     } else {
-        apply_meta(&p, keywords, description)?;
+        apply_meta(&p, keywords, description, None)?;
     }
     store::commit(&format!("tag {p}"));
     Ok(())
@@ -592,33 +637,30 @@ fn insert(name: &str, multiline: bool, echo: bool, force: bool, keywords: &[Stri
         bail!("not overwritten (use -f)");
     }
     let v = read_value(multiline, echo)?;
+    check_meta(keywords, description.as_deref(), Some(&v))?;
     store::write(&t, v.as_bytes())?;
-    apply_meta(&t, keywords, description)?;
+    apply_meta(&t, keywords, description, Some(&v))?;
     store::commit(&format!("add {t}"));
     Ok(())
 }
 
 fn edit(name: &str) -> Result<()> {
+    guard::require_reveal("edit")?;
     let t = store::resolve(name).or_else(|_| store::target(name))?;
     let old = if store::exists(&t) { store::read(&t)? } else { Zeroizing::new(Vec::new()) };
+    // tmpfs where available so plaintext never reaches disk; the dir is random and 0700
     #[cfg(unix)]
-    let base = if std::path::Path::new("/dev/shm").is_dir() { "/dev/shm".into() } else { std::env::temp_dir() };
+    let base = if std::path::Path::new("/dev/shm").is_dir() { std::path::PathBuf::from("/dev/shm") } else { std::env::temp_dir() };
     #[cfg(not(unix))]
     let base = std::env::temp_dir();
-    let dir = base.join(format!("pazz-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let tmp = dir.join("secret.txt");
+    let tmpdir = tempfile::Builder::new().prefix("pazz-").tempdir_in(base)?;
+    let tmp = tmpdir.path().join("secret.txt");
     store::write_private(&tmp, &old)?;
     let editor = std::env::var("EDITOR").unwrap_or_else(|_| if cfg!(windows) { "notepad".into() } else { "vi".into() });
     let mut parts = editor.split_whitespace();
     let status = Command::new(parts.next().unwrap()).args(parts).arg(&tmp).status();
     let new = std::fs::read(&tmp).map(Zeroizing::new);
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(tmpdir);
     if !status?.success() {
         bail!("editor failed");
     }
@@ -655,13 +697,19 @@ fn generate(name: &str, len: usize, no_symbols: bool, clip: bool, in_place: bool
     } else {
         Zeroizing::new(pw.to_string())
     };
+    check_meta(keywords, description.as_deref(), Some(&pw))?;
     store::write(&t, content.as_bytes())?;
-    apply_meta(&t, keywords, description)?;
+    apply_meta(&t, keywords, description, Some(&pw))?;
     store::commit(&format!("generate {t}"));
     if clip {
+        guard::require_reveal("generate -c")?;
         clip_spawn(&pw)?;
     } else if !quiet {
-        println!("{}", *pw);
+        if guard::can_reveal() {
+            println!("{}", *pw);
+        } else {
+            eprintln!("stored {t}; value not printed (no terminal or agent session)");
+        }
     }
     Ok(())
 }
@@ -687,11 +735,10 @@ fn rm(name: &str, recursive: bool, force: bool) -> Result<()> {
 }
 
 fn split_spec(s: &str) -> (Option<vault::Vault>, String) {
-    if let Some((v, rest)) = s.split_once(':') {
-        if let Ok(found) = vault::by_name(v) {
+    if let Some((v, rest)) = s.split_once(':')
+        && let Ok(found) = vault::by_name(v) {
             return (Some(found), rest.to_string());
         }
-    }
     (None, s.to_string())
 }
 
@@ -810,25 +857,23 @@ fn run_with_secrets(cmd: &[String], mask: bool) -> Result<()> {
         c.env(k, v.as_str());
     }
     if !mask {
+        guard::require_reveal("run --no-mask")?;
         std::process::exit(c.status()?.code().unwrap_or(1));
     }
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().with_context(|| format!("running {}", cmd[0]))?;
-    let needles: Vec<String> = secrets.iter().map(|(_, v)| v.to_string()).filter(|v| v.len() >= 4).collect();
+    let needles = mask_needles(secrets.iter().map(|(_, v)| v.as_str()));
     let pump = |mut r: Box<dyn Read + Send>, err: bool| {
         let needles = needles.clone();
         std::thread::spawn(move || {
             let mut br = std::io::BufReader::new(&mut r);
             let mut buf = Vec::new();
             while br.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
-                let mut s = String::from_utf8_lossy(&buf).into_owned();
-                for n in &needles {
-                    s = s.replace(n, "***");
-                }
+                let out = mask_bytes(&buf, &needles);
                 if err {
-                    let _ = std::io::stderr().write_all(s.as_bytes());
+                    let _ = std::io::stderr().write_all(&out);
                 } else {
-                    let _ = std::io::stdout().write_all(s.as_bytes());
+                    let _ = std::io::stdout().write_all(&out);
                     let _ = std::io::stdout().flush();
                 }
                 buf.clear();
@@ -840,6 +885,108 @@ fn run_with_secrets(cmd: &[String], mask: bool) -> Result<()> {
     let status = child.wait()?;
     let _ = (t1.join(), t2.join());
     std::process::exit(status.code().unwrap_or(1));
+}
+
+/// Everything we will hide: each secret, each line of a multi-line secret, and its common encodings.
+fn mask_needles<'a>(values: impl Iterator<Item = &'a str>) -> Vec<Vec<u8>> {
+    use base64::Engine;
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    let mut set = std::collections::BTreeSet::new();
+    for v in values {
+        for piece in std::iter::once(v).chain(v.lines()) {
+            let piece = piece.trim();
+            if piece.len() < 4 {
+                continue;
+            }
+            let b = piece.as_bytes();
+            set.insert(b.to_vec());
+            for e in [STANDARD.encode(b), STANDARD_NO_PAD.encode(b), URL_SAFE.encode(b), URL_SAFE_NO_PAD.encode(b)] {
+                set.insert(e.into_bytes());
+            }
+            let pct = |upper: bool| {
+                b.iter()
+                    .map(|c| match c {
+                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (*c as char).to_string(),
+                        _ if upper => format!("%{c:02X}"),
+                        _ => format!("%{c:02x}"),
+                    })
+                    .collect::<String>()
+            };
+            set.insert(pct(true).into_bytes());
+            set.insert(pct(false).into_bytes());
+            set.insert(b.iter().map(|c| format!("{c:02x}")).collect::<String>().into_bytes());
+            if let Ok(j) = serde_json::to_string(piece) {
+                set.insert(j.as_bytes()[1..j.len() - 1].to_vec());
+            }
+        }
+    }
+    let mut v: Vec<Vec<u8>> = set.into_iter().filter(|n| n.len() >= 4).collect();
+    v.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    v
+}
+
+fn mask_bytes(input: &[u8], needles: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = input.to_vec();
+    for n in needles {
+        let mut i = 0;
+        let mut next = Vec::with_capacity(out.len());
+        while i < out.len() {
+            if out[i..].starts_with(n) {
+                next.extend_from_slice(b"***");
+                i += n.len();
+            } else {
+                next.push(out[i]);
+                i += 1;
+            }
+        }
+        out = next;
+    }
+    out
+}
+
+fn sync(all: bool) -> Result<()> {
+    let targets = if all { vault::all()? } else { vec![vault::current()] };
+    let mut failed = Vec::new();
+    for t in targets {
+        let name = t.name.clone();
+        vault::use_vault(t);
+        if !store::store_dir().join(".git").exists() {
+            continue;
+        }
+        if let Err(e) = sync_one() {
+            eprintln!("{name}: {e:#}");
+            failed.push(name);
+        } else if all {
+            eprintln!("{name}: synced");
+        }
+    }
+    if !failed.is_empty() {
+        bail!("sync failed for: {}", failed.join(", "));
+    }
+    Ok(())
+}
+
+fn sync_one() -> Result<()> {
+    let git = |a: &[&str]| -> Result<String> {
+        let o = Command::new("git").arg("-C").arg(store::store_dir()).args(a).output()?;
+        if !o.status.success() {
+            bail!("git {}: {}", a.join(" "), String::from_utf8_lossy(&o.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    if git(&["remote"])?.trim().is_empty() {
+        bail!("no remote; add one with `pazz git remote add origin <url>`");
+    }
+    if git(&["pull", "--rebase"]).is_err() {
+        let files = git(&["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+        let _ = git(&["rebase", "--abort"]);
+        bail!("pull conflicted (the same secret changed on two machines); nothing was lost. Conflicting files:\n{}\nResolve with `pazz git ...`, or re-enter one version with `pazz insert -f`", files.trim());
+    }
+    if !store::pin_matches() {
+        bail!("pulled changes alter who can read new secrets (.age-recipients). Not pushing. Review with `pazz git log -p`, then `pazz trust` if expected");
+    }
+    git(&["push"])?;
+    Ok(())
 }
 
 fn clip_spawn(text: &str) -> Result<()> {

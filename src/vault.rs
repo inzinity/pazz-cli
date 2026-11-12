@@ -13,7 +13,6 @@ pub struct Vault {
     pub store: PathBuf,
     pub identity: PathBuf,
     pub pubkey: PathBuf,
-    pub run_only: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -27,9 +26,6 @@ pub struct Config {
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct VaultCfg {
     pub path: Option<String>,
-    /// Non-interactive callers (agents, scripts without a terminal) may `run` but not `show`/`grep`.
-    #[serde(default)]
-    pub run_only: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -95,7 +91,7 @@ pub fn build(name: &str, cfg: &VaultCfg) -> Vault {
         (None, DEFAULT) => std::env::var_os("PAZZ_DIR").map(PathBuf::from).unwrap_or_else(|| dirs::home_dir().unwrap().join(".pazz-store")),
         (None, n) => dirs::home_dir().unwrap().join(".pazz-stores").join(n),
     };
-    Vault { name: name.into(), store, identity, pubkey, run_only: cfg.run_only }
+    Vault { name: name.into(), store, identity, pubkey }
 }
 
 pub fn all() -> Result<Vec<Vault>> {
@@ -141,7 +137,7 @@ pub fn resolve(explicit: Option<&str>, strict: bool) -> Result<Vault> {
     let here = bound(&cfg, &std::env::current_dir()?);
     let name = match explicit {
         Some(v) => {
-            if strict && !std::io::stdin().is_terminal() && here.as_deref() != Some(v) {
+            if strict && (!std::io::stdin().is_terminal() || crate::guard::agent_session()) && here.as_deref() != Some(v) {
                 bail!(
                     "choosing vault {v:?} needs a terminal; this directory is bound to {}",
                     here.as_deref().unwrap_or("no vault")

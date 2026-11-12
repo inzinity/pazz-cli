@@ -24,7 +24,7 @@ impl Multi {
             fs::create_dir_all(d).unwrap();
         }
         let home = e.home.clone();
-        let ok = |args: &[&str], stdin: &str, cwd: &PathBuf| {
+        let ok = |args: &[&str], stdin: &str, cwd: &std::path::Path| {
             let r = e.run(cwd, args, Some(stdin));
             assert!(r.ok, "pazz {args:?}: {}", r.err);
         };
@@ -40,13 +40,13 @@ impl Multi {
         assert!(r.ok, "{}", r.err);
     }
 
-    fn ok(&self, cwd: &PathBuf, args: &[&str], stdin: Option<&str>) -> String {
+    fn ok(&self, cwd: &std::path::Path, args: &[&str], stdin: Option<&str>) -> String {
         let r = self.e.run(cwd, args, stdin);
         assert!(r.ok, "pazz {args:?} in {cwd:?}: {}", r.err);
         r.out
     }
 
-    fn fail(&self, cwd: &PathBuf, args: &[&str], stdin: Option<&str>) -> String {
+    fn fail(&self, cwd: &std::path::Path, args: &[&str], stdin: Option<&str>) -> String {
         let r = self.e.run(cwd, args, stdin);
         assert!(!r.ok, "pazz {args:?} should fail, got {}", r.out);
         r.err
@@ -224,21 +224,6 @@ fn unlock_with_the_wrong_vaults_passphrase_fails() {
     let m = Multi::new();
     let err = m.fail(&m.work, &["unlock"], Some(&format!("{P_PASS}\n")));
     assert!(err.contains("wrong passphrase"));
-}
-
-#[test]
-fn run_only_vault_refuses_show_and_grep_without_a_terminal_but_allows_run() {
-    let e = Env::new();
-    e.ok(&["vault", "add", "prod", "--run-only"], None);
-    e.ok(&["init", "--vault", "prod"], Some("p\np\n"));
-    e.ok(&["unlock"], Some("p\n"));
-    e.ok(&["insert", "token"], Some("tok-123456"));
-    assert!(e.fail(&["show", "token"], None).contains("run-only"));
-    assert!(e.fail(&["grep", "tok"], None).contains("run-only"));
-    let out = e.ok(&["run", "--no-mask", "--", "sh", "-c", "echo $TOKEN"], None);
-    assert_eq!(out.trim(), "tok-123456");
-    e.ok(&["find", "token"], None);
-    e.ok(&["lock"], None);
 }
 
 #[test]

@@ -49,7 +49,29 @@ fn name() -> Result<interprocess::local_socket::Name<'static>> {
     Ok(format!("pazz-agent-{user}-{}", crate::vault::current().name).to_ns_name::<GenericNamespaced>()?)
 }
 
+/// The socket's directories must belong to us and not be writable by others, or another user
+/// could pre-create them and impersonate the agent.
+#[cfg(unix)]
+fn secure_dirs(create: bool) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let uid = unsafe { libc::getuid() };
+    let leaf = sock_path().parent().unwrap().to_path_buf();
+    let base = leaf.parent().unwrap().to_path_buf();
+    for (d, max_mode) in [(&base, 0o022), (&leaf, 0o077)] {
+        if !d.exists() && create {
+            std::fs::DirBuilder::new().mode(0o700).create(d)?;
+        }
+        let m = std::fs::symlink_metadata(d).with_context(|| format!("{} missing", d.display()))?;
+        if !m.is_dir() || m.uid() != uid || m.mode() & max_mode != 0 {
+            bail!("refusing agent directory {}: must be a directory owned by you without group/world access", d.display());
+        }
+    }
+    Ok(())
+}
+
 fn call(req: &Req) -> Result<Resp> {
+    #[cfg(unix)]
+    secure_dirs(false).context("agent not running")?;
     let conn = Stream::connect(name()?).context("agent not running")?;
     let mut conn = BufReader::new(conn);
     let mut line = serde_json::to_string(req)?;
@@ -85,7 +107,14 @@ pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
     use age::secrecy::ExposeSecret;
     if is_unlocked() {
         lock().ok();
-        std::thread::sleep(Duration::from_millis(200));
+        // the old agent removes its socket on exit; wait so it can't delete the new one
+        for _ in 0..40 {
+            if !is_unlocked() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("__agent").arg(ttl.as_secs().to_string()).arg(&crate::vault::current().name);
@@ -126,12 +155,8 @@ pub fn serve(ttl: Duration) -> Result<()> {
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let p = sock_path();
-        let dir = p.parent().unwrap();
-        std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        let _ = std::fs::remove_file(&p);
+        secure_dirs(true)?;
+        let _ = std::fs::remove_file(sock_path());
     }
     let listener = ListenerOptions::new().name(name()?).create_sync()?;
     #[cfg(unix)]
@@ -148,37 +173,46 @@ pub fn serve(ttl: Duration) -> Result<()> {
         cleanup_and_exit();
     });
 
+    let identity = std::sync::Arc::new(identity);
     for conn in listener.incoming().flatten() {
-        let mut conn = BufReader::new(conn);
-        let mut line = String::new();
-        if conn.read_line(&mut line).is_err() {
-            continue;
-        }
-        let Ok(req) = serde_json::from_str::<Req>(&line) else { continue };
-        let resp = match req.op.as_str() {
-            "ping" => Resp {
-                ok: true,
-                data: deadline.saturating_duration_since(Instant::now()).as_secs().to_string(),
-                err: String::new(),
-            },
-            "decrypt" => match B64
-                .decode(&req.data)
-                .map_err(anyhow::Error::from)
-                .and_then(|ct| crypto::decrypt(&identity, &ct))
-            {
-                Ok(pt) => Resp { ok: true, data: B64.encode(&*pt), err: String::new() },
-                Err(e) => Resp { ok: false, data: String::new(), err: e.to_string() },
-            },
-            "lock" => {
-                let _ = conn.get_mut().write_all(b"{\"ok\":true}\n");
-                cleanup_and_exit();
-            }
-            _ => Resp { ok: false, data: String::new(), err: "unknown op".into() },
-        };
-        let mut out = serde_json::to_string(&resp)?;
-        out.push('\n');
-        let _ = conn.get_mut().write_all(out.as_bytes());
+        let identity = identity.clone();
+        // one thread per connection so a stalled client cannot block `lock` or other callers
+        std::thread::spawn(move || {
+            let _ = handle(conn, &identity, deadline);
+        });
     }
+    Ok(())
+}
+
+const MAX_REQUEST: u64 = 16 << 20;
+
+fn handle(mut conn: Stream, identity: &x25519::Identity, deadline: Instant) -> Result<()> {
+    let mut line = String::new();
+    BufReader::new((&mut conn).take(MAX_REQUEST)).read_line(&mut line)?;
+    let req: Req = serde_json::from_str(&line)?;
+    let resp = match req.op.as_str() {
+        "ping" => Resp {
+            ok: true,
+            data: deadline.saturating_duration_since(Instant::now()).as_secs().to_string(),
+            err: String::new(),
+        },
+        "decrypt" => match B64
+            .decode(&req.data)
+            .map_err(anyhow::Error::from)
+            .and_then(|ct| crypto::decrypt(identity, &ct))
+        {
+            Ok(pt) => Resp { ok: true, data: B64.encode(&*pt), err: String::new() },
+            Err(e) => Resp { ok: false, data: String::new(), err: e.to_string() },
+        },
+        "lock" => {
+            let _ = conn.write_all(b"{\"ok\":true}\n");
+            cleanup_and_exit();
+        }
+        _ => Resp { ok: false, data: String::new(), err: "unknown op".into() },
+    };
+    let mut out = serde_json::to_string(&resp)?;
+    out.push('\n');
+    conn.write_all(out.as_bytes())?;
     Ok(())
 }
 

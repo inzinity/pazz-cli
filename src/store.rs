@@ -3,7 +3,6 @@ use age::secrecy::SecretString;
 use age::x25519;
 use anyhow::{Context, Result, anyhow, bail};
 use std::fs;
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use serde::{Deserialize, Serialize};
@@ -35,10 +34,7 @@ pub fn scope_prefix() -> String {
             return join(name.trim(), &slash(rel));
         }
     }
-    match dirs::home_dir().and_then(|h| cwd.strip_prefix(h).ok().map(slash)) {
-        Some(rel) => rel,
-        None => String::new(),
-    }
+    dirs::home_dir().and_then(|h| cwd.strip_prefix(h).ok().map(slash)).unwrap_or_default()
 }
 
 fn slash(p: &Path) -> String {
@@ -57,9 +53,7 @@ fn join(a: &str, b: &str) -> String {
 pub fn target(name: &str) -> Result<String> {
     let n = if let Some(abs) = name.strip_prefix('/') { abs.to_string() } else { join(&scope_prefix(), name) };
     let n = n.trim_end_matches('/').to_string();
-    if n.split('/').any(|c| c == ".." || c == ".git") {
-        bail!("invalid path");
-    }
+    check_name(&n)?;
     Ok(n)
 }
 
@@ -83,10 +77,17 @@ pub fn resolve(name: &str) -> Result<String> {
 }
 
 fn target_in(prefix: &str, name: &str) -> Result<String> {
-    if name.split('/').any(|c| c == ".." || c == ".git") {
+    let name = name.trim_end_matches('/');
+    check_name(name)?;
+    Ok(join(prefix, name))
+}
+
+/// Dot-components are rejected so a secret can never be named `.identity`, `.git`, or `..`.
+fn check_name(n: &str) -> Result<()> {
+    if n.split('/').any(|c| c.is_empty() || c.starts_with('.') || c.contains(['\\', '\0', ':'])) && !n.is_empty() {
         bail!("invalid path");
     }
-    Ok(join(prefix, name.trim_end_matches('/')))
+    Ok(())
 }
 
 pub fn file(path: &str) -> PathBuf {
@@ -101,7 +102,53 @@ pub fn is_dir(path: &str) -> bool {
     store_dir().join(path).is_dir()
 }
 
+fn recipients_digest() -> String {
+    use sha2::{Digest, Sha256};
+    let root = store_dir();
+    let mut files: Vec<(String, Vec<u8>)> = walkdir::WalkDir::new(&root)
+        .into_iter()
+        .filter_entry(|e| e.file_name() != ".git")
+        .flatten()
+        .filter(|e| e.file_name() == RECIPIENTS)
+        .map(|e| (slash(e.path().strip_prefix(&root).unwrap()), fs::read(e.path()).unwrap_or_default()))
+        .collect();
+    files.sort();
+    let mut h = Sha256::new();
+    for (p, c) in files {
+        h.update(p.as_bytes());
+        h.update([0]);
+        h.update(&c);
+        h.update([0]);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn pin_path() -> PathBuf {
+    crate::vault::current().identity.with_file_name("recipients.pin")
+}
+
+pub fn set_pin() -> Result<()> {
+    write_private(&pin_path(), recipients_digest().as_bytes())
+}
+
+pub fn pin_matches() -> bool {
+    fs::read_to_string(pin_path()).map(|p| p.trim() == recipients_digest()).unwrap_or(true)
+}
+
+/// Secrets are encrypted to whoever `.age-recipients` lists. If that file changes outside pazz
+/// (e.g. a pull from a compromised remote adds a stranger's key), refuse to encrypt new secrets.
+fn check_pin() -> Result<()> {
+    if !pin_path().exists() {
+        return set_pin();
+    }
+    if !pin_matches() {
+        bail!("recipients changed since you last trusted them (a pull or manual edit?). Review with `pazz git log -p -- '*{RECIPIENTS}'`, then run `pazz trust`");
+    }
+    Ok(())
+}
+
 pub fn recipients_for(path: &str) -> Result<Vec<x25519::Recipient>> {
+    check_pin()?;
     let root = store_dir();
     let mut dir = file(path).parent().unwrap().to_path_buf();
     loop {
@@ -145,15 +192,14 @@ pub fn read(path: &str) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 pub fn prompt_passphrase(prompt: &str) -> Result<SecretString> {
-    if std::env::var_os("PAZZ_PASSPHRASE_STDIN").is_some() {
+    // an agent session must never be able to feed a passphrase through its own stdin
+    if std::env::var_os("PAZZ_PASSPHRASE_STDIN").is_some() && !crate::guard::agent_session() {
         let mut l = String::new();
         std::io::stdin().read_line(&mut l)?;
         return Ok(SecretString::from(l.trim_end_matches(['\r', '\n']).to_string()));
     }
-    if !std::io::stderr().is_terminal() {
-        bail!("locked: run `pazz unlock` in a terminal");
-    }
-    Ok(SecretString::from(rpassword::prompt_password(prompt)?))
+    let p = rpassword::prompt_password(prompt).map_err(|_| anyhow!("locked: no terminal to ask for the passphrase; run `pazz unlock` in a terminal"))?;
+    Ok(SecretString::from(p))
 }
 
 pub fn load_identity() -> Result<x25519::Identity> {
@@ -288,7 +334,7 @@ pub fn resolve_any(query: &str) -> Result<String> {
     let q = query.to_lowercase();
     let mut hits: Vec<(usize, String)> = all_secrets("")
         .into_iter()
-        .filter(|p| read_meta(p).keywords.iter().any(|k| *k == q))
+        .filter(|p| read_meta(p).keywords.contains(&q))
         .filter_map(|p| visible_depth(&p).map(|d| (d, p)))
         .collect();
     hits.sort_by(|a, b| b.0.cmp(&a.0));

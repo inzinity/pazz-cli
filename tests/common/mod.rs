@@ -6,6 +6,8 @@ use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
 pub const PASS: &str = "correct horse";
+pub const UNSET: &str = "\0unset";
+pub const AGENT_ENV: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "AI_AGENT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "PAZZ_AGENT"];
 
 pub struct Env {
     pub _home: TempDir,
@@ -57,7 +59,19 @@ impl Env {
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
-            .envs(envs.iter().copied())
+            .env("PAZZ_REVEAL", "1");
+        // tests may themselves run inside an agent session; start from a clean human environment
+        for k in AGENT_ENV {
+            c.env_remove(k);
+        }
+        for (k, v) in envs {
+            if *v == UNSET {
+                c.env_remove(k);
+            } else {
+                c.env(k, v);
+            }
+        }
+        c
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

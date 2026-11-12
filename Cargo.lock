@@ -1385,6 +1385,7 @@ dependencies = [
  "rpassword",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "toml 1.2.1+spec-1.1.0",
  "walkdir",

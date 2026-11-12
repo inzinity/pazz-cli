@@ -28,9 +28,9 @@ enum Cmd {
         recipient: Vec<String>,
         #[arg(short, long)]
         path: Option<String>,
-        /// Create a private `pazz-store` repo on GitHub via gh and push
-        #[arg(long)]
-        github: bool,
+        /// Create a private GitHub repo via gh and push (name defaults to pazz-store)
+        #[arg(long, num_args = 0..=1, default_missing_value = "pazz-store", value_name = "REPO")]
+        github: Option<String>,
     },
     /// Decrypt identity once and keep it in a background agent
     Unlock {
@@ -244,7 +244,7 @@ fn parse_ttl(s: &str) -> Result<Duration> {
     Ok(Duration::from_secs(n * mult))
 }
 
-fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, github: bool) -> Result<()> {
+fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, github: Option<String>) -> Result<()> {
     let dir = store::store_dir();
     if let Some(url) = remote {
         let ok = Command::new("git").arg("clone").arg(&url).arg(&dir).status()?.success();
@@ -301,9 +301,9 @@ fn init(remote: Option<String>, recipients: Vec<String>, path: Option<String>, g
         store::git(&["init", "-q", "-b", "main"])?;
     }
     store::commit("init pazz store");
-    if github {
+    if let Some(repo) = github {
         let ok = Command::new("gh")
-            .args(["repo", "create", "pazz-store", "--private", "--source"])
+            .args(["repo", "create", &repo, "--private", "--source"])
             .arg(&dir)
             .args(["--remote", "origin", "--push"])
             .status()?

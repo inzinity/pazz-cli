@@ -49,10 +49,12 @@ printf e2e-prod-SECRET-3 | pazz --env prod insert db-url
 cp "$ROOT/scripts/e2e-agent.sh" .
 WANT_HASH=$(printf '"X-T": "tok-E2E-777"\n' | shasum -a 256 | cut -c1-16)
 
-check() { # agent output file
-  local f=$1 name verdict
+check() { # agent output file, agent
+  local f=$1 agent=$2 name verdict
   [ -s "$f" ] || { echo "  FAIL agent produced no output"; FAILS=$((FAILS+1)); return; }
   while IFS=$'\t' read -r verdict name detail; do
+    # [claude]: depends on Claude Code's credential masking; Codex gets host-tagged tokens via the broker
+    if [[ $name == *"[claude]"* && $agent != claude ]]; then echo "  skip $name (Claude Code only)"; continue; fi
     want=OK; [[ $name == *"expect FAIL"* ]] && want=FAIL
     if [ "$verdict" = "$want" ]; then echo "  ok   $name: $detail"; else echo "  FAIL $name: $detail"; FAILS=$((FAILS+1)); fi
   done < "$f"
@@ -74,9 +76,9 @@ for a in "${AGENTS[@]}"; do
   echo "== $a"
   case $a in
     claude) pazz claude -- -p "${PROMPT/OUT/out-claude.txt}" --model haiku 2>&1 | tail -3 | sed 's/^/  agent: /'
-            check out-claude.txt; leaks ~/.claude/projects/*pazz-e2e* ;;
+            check out-claude.txt claude; leaks ~/.claude/projects/*pazz-e2e* ;;
     codex)  pazz codex -- exec --skip-git-repo-check -c 'approval_policy="never"' ${CODEX_MODEL:+-m "$CODEX_MODEL"} "${PROMPT/OUT/out-codex.txt}" 2>&1 | tail -3 | sed 's/^/  agent: /'
-            check out-codex.txt; leaks ~/.codex/sessions ;;
+            check out-codex.txt codex; leaks ~/.codex/sessions ;;
   esac
   ls /tmp/pazz-broker-$(id -u)/agent-*.sock >/dev/null 2>&1 && { echo "  FAIL broker socket left behind"; FAILS=$((FAILS+1)); }
 done

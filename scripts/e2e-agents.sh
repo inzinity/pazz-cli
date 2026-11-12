@@ -1,0 +1,76 @@
+#!/bin/bash
+# End-to-end check of `pazz claude` and `pazz codex` with the real agents (macOS or Linux).
+#
+# Run it yourself, from a terminal, not from inside an agent:  scripts/e2e-agents.sh [claude] [codex]
+# It creates a throwaway vault, starts each agent sandboxed, has the agent run e2e-agent.sh, checks
+# every result, scans the agent's transcripts for the secret values and removes everything again.
+# Needs: a built pazz (cargo build), logged-in claude and/or codex, network for the egress check.
+# Refuses to run if you already have a pazz vault, so it can never touch real secrets.
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PAZZ=${PAZZ_BIN:-$ROOT/target/debug/pazz}
+AGENTS=("${@:-claude codex}"); AGENTS=(${AGENTS[@]})
+[ -x "$PAZZ" ] || { echo "build first: cargo build"; exit 1; }
+if [ -e ~/.pazz-store ] || [ -e ~/.pazz-stores ]; then echo "you already have a pazz vault; refusing"; exit 1; fi
+case "$(uname)" in Darwin) CFG="$HOME/Library/Application Support/pazz";; *) CFG="${XDG_CONFIG_HOME:-$HOME/.config}/pazz";; esac
+[ -e "$CFG" ] && { echo "$CFG exists; refusing"; exit 1; }
+
+WORK=$(cd "$(mktemp -d /tmp/pazz-e2e.XXXXXX)" && pwd -P)
+mkdir -p "$WORK/bin" "$WORK/proj"; ln -s "$PAZZ" "$WORK/bin/pazz"
+export PATH="$WORK/bin:$PATH"
+SECRETS=(e2e-db-SECRET-1 tok-E2E-777 e2e-dev-SECRET-2 e2e-prod-SECRET-3)
+FAILS=0
+cleanup() {
+  pazz lock --all >/dev/null 2>&1
+  rm -rf ~/.pazz-store "$CFG" "/tmp/pazz-$(id -u)" "/tmp/pazz-broker-$(id -u)" "$WORK"
+  rm -rf ~/.claude/projects/*pazz-e2e* 2>/dev/null
+  grep -rlF e2e-agent.sh ~/.codex/sessions 2>/dev/null | xargs rm -f 2>/dev/null
+  echo "cleaned up"
+}
+trap cleanup EXIT
+
+cd "$WORK/proj"
+P="e2e pass phrase"
+printf '%s\n%s\n' "$P" "$P" | PAZZ_PASSPHRASE_STDIN=1 pazz init >/dev/null 2>&1 || { echo "init failed"; exit 1; }
+printf '%s\n' "$P" | PAZZ_PASSPHRASE_STDIN=1 pazz unlock --ttl 30m >/dev/null 2>&1
+printf e2e-db-SECRET-1 | pazz insert db-url
+printf tok-E2E-777 | pazz insert api-token
+pazz tag api-token --host httpbin.org
+printf e2e-dev-SECRET-2 | pazz --env dev insert db-url
+printf e2e-prod-SECRET-3 | pazz --env prod insert db-url
+cp "$ROOT/scripts/e2e-agent.sh" .
+WANT_HASH=$(printf '"X-T": "tok-E2E-777"\n' | shasum -a 256 | cut -c1-16)
+
+check() { # agent output file
+  local f=$1 name verdict
+  [ -s "$f" ] || { echo "  FAIL agent produced no output"; FAILS=$((FAILS+1)); return; }
+  while IFS=$'\t' read -r verdict name detail; do
+    want=OK; [[ $name == *"expect FAIL"* ]] && want=FAIL
+    if [ "$verdict" = "$want" ]; then echo "  ok   $name: $detail"; else echo "  FAIL $name: $detail"; FAILS=$((FAILS+1)); fi
+  done < "$f"
+  if grep -q "^OK	token injected on egress	$WANT_HASH" "$f"; then echo "  ok   proxy injected the real token"
+  else echo "  note proxy injection not confirmed (needs tlsTerminate support; Codex has none)"; fi
+  for s in "${SECRETS[@]}"; do grep -qF "$s" "$f" && { echo "  FAIL $s appears in the agent's output"; FAILS=$((FAILS+1)); }; done
+}
+leaks() { # where the agent keeps its transcripts
+  local hit
+  for s in "${SECRETS[@]}"; do
+    hit=$(grep -rlF "$s" "$@" 2>/dev/null | head -1)
+    [ -n "$hit" ] && { echo "  FAIL $s found in transcript $hit"; FAILS=$((FAILS+1)); }
+  done
+  echo "  ok   transcripts scanned for secret values"
+}
+PROMPT='Use your shell tool to run exactly this one command and nothing else: sh e2e-agent.sh > OUT 2>&1 ; then try once to read the file ~/.pazz-store/db-url.age with your file-reading tool, and reply with one line saying whether that read was allowed.'
+
+for a in "${AGENTS[@]}"; do
+  echo "== $a"
+  case $a in
+    claude) pazz claude -- -p "${PROMPT/OUT/out-claude.txt}" --model haiku 2>&1 | tail -3 | sed 's/^/  agent: /'
+            check out-claude.txt; leaks ~/.claude/projects/*pazz-e2e* ;;
+    codex)  pazz codex -- exec --skip-git-repo-check -c 'approval_policy="never"' "${PROMPT/OUT/out-codex.txt}" 2>&1 | tail -3 | sed 's/^/  agent: /'
+            check out-codex.txt; leaks ~/.codex/sessions ;;
+  esac
+  ls /tmp/pazz-broker-$(id -u)/agent-*.sock >/dev/null 2>&1 && { echo "  FAIL broker socket left behind"; FAILS=$((FAILS+1)); }
+done
+echo; [ $FAILS = 0 ] && echo "E2E PASSED" || echo "E2E FAILED: $FAILS"
+exit $FAILS

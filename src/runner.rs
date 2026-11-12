@@ -23,6 +23,22 @@ pub fn scope_secrets() -> Result<Vec<(String, Zeroizing<String>)>> {
 
 /// Secrets directly in `scope` and each parent down to (and including) `floor`; deeper wins.
 pub fn scope_secrets_for(scope: &str, floor: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
+    scope_entries(scope, floor)?
+        .into_iter()
+        .map(|(k, p)| Ok((k, value(&p)?)))
+        .collect()
+}
+
+pub fn value(path: &str) -> Result<Zeroizing<String>> {
+    Ok(Zeroizing::new(
+        String::from_utf8_lossy(&store::read(path)?)
+            .trim_end_matches('\n')
+            .to_string(),
+    ))
+}
+
+/// (env var name, store path) for each secret `scope_secrets_for` would export, without decrypting.
+pub fn scope_entries(scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
     // a directory named `@prod` would otherwise make its environment level the scope, selecting a
     // (possibly protected) environment without --env and past the broker's --allow-env
     if crate::envs::of_path(scope).is_some() {
@@ -56,7 +72,7 @@ pub fn scope_secrets_for(scope: &str, floor: &str) -> Result<Vec<(String, Zeroiz
             })
             .collect();
     }
-    let mut out: Vec<(String, Zeroizing<String>)> = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     for p in prefixes {
         for s in store::all_secrets(&p) {
             let rest = if p.is_empty() { &s[..] } else { &s[p.len() + 1..] };
@@ -70,14 +86,9 @@ pub fn scope_secrets_for(scope: &str, floor: &str) -> Result<Vec<(String, Zeroiz
                 );
                 continue;
             }
-            let v = Zeroizing::new(
-                String::from_utf8_lossy(&store::read(&s)?)
-                    .trim_end_matches('\n')
-                    .to_string(),
-            );
             let k = env_name(rest);
             out.retain(|(e, _)| *e != k);
-            out.push((k, v));
+            out.push((k, s.clone()));
         }
     }
     Ok(out)

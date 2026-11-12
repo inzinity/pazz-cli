@@ -447,6 +447,8 @@ Secrets for this project are managed by `pazz`. Never print, echo, log or ask fo
 - Store a value the user gave you: ask the user to run `pazz insert <name>` themselves instead
 - Check: `pazz verify`, `pazz status`
 
+Sandboxed sessions (`PAZZ_BROKER` is set): `run`, `ls`, `find`, `info`, `generate`, `insert`, `tag` and `rm` work for this directory and the environments you may use; names are relative to this directory. When the user gives you a value to keep, store it at once with `printf '%s' '<value>' | pazz insert <name>` and from then on use it only through `pazz run`. Variables that hold a placeholder instead of a value are swapped for the real value by the sandbox proxy on requests to their hosts: use them in requests as normal, don't try to print or decode them.
+
 Rules: stay in this directory (pazz picks the vault and scope from it); never pass `--vault`, `--no-mask`, or `PAZZ_*` variables; don't use `pazz show`, `grep` or `edit` (they are refused for agents). If pazz says "locked", ask the user to run `pazz unlock`. If a secret is missing, ask the user to add it; don't invent placeholders.
 "#;
 

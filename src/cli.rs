@@ -141,9 +141,13 @@ pub enum Cmd {
         keywords: Vec<String>,
         #[arg(short, long)]
         description: Option<String>,
-        /// Remove the given keywords instead of adding
+        /// Remove the given keywords (and hosts) instead of adding
         #[arg(short, long)]
         remove: bool,
+        /// Host this secret may be sent to; with `pazz claude` the agent only ever sees a placeholder
+        /// that the sandbox proxy swaps for the value on requests to these hosts (repeatable)
+        #[arg(long = "host")]
+        hosts: Vec<String>,
     },
     /// Show a secret's path, keywords and description without revealing it
     Info {
@@ -229,6 +233,26 @@ pub enum Cmd {
         allow_env: Vec<String>,
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
+        /// Never release secrets tagged with --host (the agent's sandbox proxy injects those)
+        #[arg(long)]
+        no_hosted: bool,
+    },
+    /// Start Claude Code sandboxed, with this directory's secrets available only through pazz
+    Claude {
+        /// Environments the agent may use besides the shared values (default: every unprotected one)
+        #[arg(long = "allow-env")]
+        allow_env: Vec<String>,
+        /// Arguments passed to claude
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Start Codex sandboxed, with this directory's secrets available only through pazz
+    Codex {
+        #[arg(long = "allow-env")]
+        allow_env: Vec<String>,
+        /// Arguments passed to codex
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Run a command with this scope's secrets as env vars; output is masked
     Run {

@@ -6,6 +6,8 @@ mod cli;
 mod crypto;
 mod envs;
 mod guard;
+#[cfg(unix)]
+mod launch;
 mod manifest;
 mod ops;
 mod runner;
@@ -50,10 +52,83 @@ fn run() -> Result<()> {
     #[cfg(unix)]
     if let Some(sock) = std::env::var_os("PAZZ_BROKER") {
         let sock = std::path::PathBuf::from(sock);
+        let req = |op: &str| broker::Req {
+            op: op.into(),
+            env: cli.environment.clone(),
+            ..Default::default()
+        };
         return match cli.cmd {
             Some(Cmd::Run { no_mask, cmd }) => broker::client_run(&sock, &cmd, !no_mask, cli.environment.as_deref()),
-            Some(Cmd::Ls { .. }) => broker::client_ls(&sock),
-            _ => anyhow::bail!("with PAZZ_BROKER set only `pazz run` and `pazz ls` are available"),
+            Some(Cmd::Ls { .. }) | None => broker::client(&sock, req("ls")),
+            Some(Cmd::Find { pattern }) => broker::client(
+                &sock,
+                broker::Req {
+                    name: pattern,
+                    ..req("find")
+                },
+            ),
+            Some(Cmd::Info { name }) => broker::client(&sock, broker::Req { name, ..req("info") }),
+            Some(Cmd::Generate {
+                name,
+                length,
+                no_symbols,
+                clip: false,
+                in_place: false,
+                force,
+                keyword,
+                description,
+                ..
+            }) => broker::client(
+                &sock,
+                broker::Req {
+                    name,
+                    length,
+                    no_symbols,
+                    force,
+                    keywords: keyword,
+                    description,
+                    ..req("generate")
+                },
+            ),
+            Some(Cmd::Insert {
+                name,
+                multiline,
+                echo,
+                force,
+                keyword,
+                description,
+            }) => broker::client(
+                &sock,
+                broker::Req {
+                    name,
+                    value: Some(ops::read_value(multiline, echo)?),
+                    force,
+                    keywords: keyword,
+                    description,
+                    ..req("insert")
+                },
+            ),
+            Some(Cmd::Tag {
+                name,
+                keywords,
+                description,
+                remove: false,
+                hosts,
+            }) if hosts.is_empty() => broker::client(
+                &sock,
+                broker::Req {
+                    name,
+                    keywords,
+                    description,
+                    ..req("tag")
+                },
+            ),
+            Some(Cmd::Rm {
+                name, recursive: false, ..
+            }) => broker::client(&sock, broker::Req { name, ..req("rm") }),
+            _ => anyhow::bail!(
+                "with PAZZ_BROKER set, pazz can run, ls, find, info, generate, insert, tag (keywords and description) and rm (single entries); values are never shown"
+            ),
         };
     }
     let v = cli.vault.as_deref();
@@ -184,7 +259,8 @@ fn run() -> Result<()> {
             keywords,
             description,
             remove,
-        }) => tag(&name, &keywords, description, remove),
+            hosts,
+        }) => tag(&name, &keywords, description, remove, &hosts),
         Some(Cmd::Info { name }) => {
             let p = scoped(store::resolve_any(&name)?)?;
             println!("{}{}", guard::clean(&p), describe(&p));
@@ -313,7 +389,14 @@ fn run() -> Result<()> {
             include_parents,
             allow_env,
             socket,
-        }) => broker::serve(&users, &allow, confirm, include_parents, &allow_env, socket),
+            no_hosted,
+        }) => broker::serve(&users, &allow, confirm, include_parents, &allow_env, socket, no_hosted),
+        #[cfg(unix)]
+        Some(Cmd::Claude { allow_env, args }) => launch::run(launch::Kind::Claude, &allow_env, &args),
+        #[cfg(unix)]
+        Some(Cmd::Codex { allow_env, args }) => launch::run(launch::Kind::Codex, &allow_env, &args),
+        #[cfg(not(unix))]
+        Some(Cmd::Claude { .. } | Cmd::Codex { .. }) => anyhow::bail!("sandboxed agents need macOS or Linux"),
         #[cfg(not(unix))]
         Some(Cmd::Broker { .. }) => anyhow::bail!("the broker is only available on macOS and Linux"),
         Some(Cmd::Run { no_mask, cmd }) => run_with_secrets(&cmd, !no_mask),

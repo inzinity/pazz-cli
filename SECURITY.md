@@ -65,6 +65,20 @@ What the manifest guarantees:
 - Core dumps are disabled (`RLIMIT_CORE=0`). Debugger attach is blocked with `PR_SET_DUMPABLE=0` on Linux and `PT_DENY_ATTACH` on macOS.
 - The TTL uses wall-clock time, so sleep doesn't extend it.
 - Each connection gets its own thread, with a 16 MiB request cap.
+- **Sandboxed callers are refused.** Agent sandboxes can allow connections to sockets whose paths they cannot read. So the agent checks the caller's pid: `sandbox_check` on macOS; on Linux, `NoNewPrivs` and the mount, network and user namespaces. If the caller is sandboxed, or its pid is unknown, the request is refused.
+- The wrapped key uses scrypt work factor 18 (256 MiB). Unwrapping refuses anything above 20, so a remote-supplied key file cannot demand unbounded memory.
+
+### Sandboxed sessions (`pazz claude`, `pazz codex`)
+- The agent's own OS sandbox is the boundary.
+- **Claude Code:** pazz passes the sandbox config with `--settings`. It sets `failIfUnavailable`, disables unsandboxed retries, denies reads of every store, the config and the unlock sockets, and allows only this session's broker socket. Claude's file tools run outside the sandbox, so `permissions.deny` also covers them.
+- **Codex:** pazz passes a permission profile that denies the same paths.
+- **The broker** is started per session, for the user's own uid, with `--allow` set to the starting directory. It releases unprotected environments only, or only those given with `--allow-env`.
+- **Host-tagged secrets (Claude Code):** the broker withholds them (`--no-hosted`). They are passed to Claude Code itself as `mask` credentials whose `injectHosts` are the tagged hosts. Setting a host requires a human.
+- **What the agent can do through the broker:** `find`, `info`, `ls`, `generate`, `insert`, `tag` (keywords and description only) and `rm` (single entries).
+  - Names are relative to the session's directory and may not carry an `@env` part.
+  - The environment comes only from an allowed `--env`.
+  - No operation returns a value. Writes are logged by name.
+- The broker socket and the generated settings are removed when the agent exits.
 
 ### Broker (`pazz broker`)
 - **Who can ask:**
@@ -97,7 +111,7 @@ What the manifest guarantees:
   - refuses any path into the store, identity, config or socket.
 - **Untrusted text.** Names and metadata from the vault are printed with control characters replaced.
 
-**Every item in this section can be defeated by an agent that sets out to do so.** Use the broker for a real boundary.
+**Every item in this section can be defeated by an agent that sets out to do so.** Use a sandboxed session or the broker for a real boundary.
 
 ### Store hygiene
 - **Names:** path components may not be empty, start with `.`, or contain `\`, `:` or NUL.
@@ -114,5 +128,7 @@ What the manifest guarantees:
 - **Signers are all-powerful.** Anyone listed in `.pazz-signers` can rewrite or delete any entry in the vault, including entries they cannot decrypt. Only add signers you would give full write access.
 - **Masking is not complete.** It skips values shorter than 4 characters and cannot catch arbitrary transformations, such as `${VAR%?}` or a value embedded inside other encoded data. The environment variables of a running child process are readable by processes of the same user.
 - **Dependencies.** age 0.12 always compiles P-256 support, which pulls in `crypto-bigint` 0.5 (RUSTSEC-2026-0387, timing side channels). pazz never uses P-256 recipients, so that arithmetic is unreachable from pazz; the advisory is ignored in `.cargo/audit.toml` with this justification until age updates.
+- **Agents in sandboxed sessions can overwrite (`-f`) and remove this project's unprotected secrets.** This is by design, so they can work unattended. Git history keeps earlier versions.
+- **Sandboxed sessions inherit the agent's sandbox.** A bug in Claude Code's or Codex's sandbox is a bug in this boundary. Codex must enable sandbox networking to reach the broker socket. A server that reflects request headers returns a masked token into the sandbox.
 - **Windows** builds in CI but has not been tested or reviewed. Treat it as unsupported for security purposes.
 - **No independent third-party audit has been performed.**

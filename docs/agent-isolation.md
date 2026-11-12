@@ -1,5 +1,7 @@
 # Running a coding agent as a separate OS user
 
+> Prefer [`pazz claude` / `pazz codex`](sandboxed-agents.md): the agent's own OS sandbox gives the same boundary without a second account. Use a separate OS user when you want the kernel's user separation as well, or for agents that have no sandbox.
+
 The leak guards in pazz stop accidents and prompt injection, but an agent that runs as *you* can always reach whatever you can, including an unlocked vault. The only real boundary is the kernel: run the agent under its own account and let it ask a broker, running as you, for the secrets of the projects you allow.
 
 ```

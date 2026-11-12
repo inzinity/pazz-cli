@@ -27,6 +27,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `store.rs` | paths, name validation, symlink refusal, trust pin, metadata, writes | path traversal, TOCTOU, pin |
 | `agent.rs` | `pazz unlock` daemon holding the identity; decrypt/sign over a unix socket | socket perms, process hardening |
 | `broker.rs` | serves an agent running as another OS user | peer uid check, allow-list, cwd canonicalisation |
+| `launch.rs` | `pazz claude` / `pazz codex`: sandbox settings, per-session broker, masked credentials | what the sandbox denies, socket allowance, cleanup |
 | `runner.rs` | `pazz run`: env injection, env-name denylist, output masking | injection, masking |
 | `guard.rs` | agent-session detection, reveal gate, PreToolUse hook, installers | best-effort controls |
 | `vault.rs` | config, directory to vault bindings, scope aliases | vault selection |
@@ -65,6 +66,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 5. Are there panics, unbounded allocations or blocking behaviours reachable from remote content or another local user?
 6. Does any message, log line or error include secret values? The broker log must contain names only.
 7. Is anything claimed in the documentation not actually enforced?
+8. In a sandboxed session, can the agent reach the vault, the key, the unlock agent, another directory's scope or a protected environment? Can it get a host-tagged secret's value inside the sandbox? See `docs/sandboxed-agents.md` and `scripts/e2e-agents.sh`.
 
 ## Prior reviews
 

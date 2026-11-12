@@ -15,7 +15,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 - **Scoped by directory.** Secrets belong to the project that uses them. Child directories inherit them; sibling projects never see each other's.
 - **Environments.** `dev`, `test` and `prod` values live side by side, `--env prod` picks the right one, and `prod` can be kept away from agents entirely.
 - **Separate vaults.** Personal, employer and client secrets live in separate repos with separate keys and passphrases.
-- **Built for agents.** Claude Code, Codex and other local agents can find and *use* secrets without seeing them. For a hard boundary, run the agent as a separate OS user behind `pazz broker`.
+- **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can *use* this project's secrets but cannot read the vault or the key. API tokens can stay outside the sandbox entirely, with only a placeholder inside.
 - **Synced with git** across all your machines, with conflicts detected rather than silently merged.
 
 > **Status:** pre-1.0. macOS and Linux. It has been through two adversarial security reviews but no independent third-party audit yet. Read [SECURITY.md](SECURITY.md) for exactly what is and isn't protected.
@@ -116,7 +116,34 @@ Guards against crossover:
 
 ## Working with AI agents
 
-Set up a project once:
+### Sandboxed sessions (recommended)
+
+Start the agent through pazz:
+
+```sh
+cd ~/Projects/myapp
+pazz claude                 # or: pazz codex; anything after -- goes to the agent
+```
+
+The agent runs inside its OS sandbox. Without prompting you, it can:
+- find, use, create, store, tag and remove this project's secrets (`pazz find`, `info`, `run`, `generate -q`, `insert`, `tag`, `rm`);
+- do all of that only for this directory's scope and unprotected environments.
+
+It never gets a stored value back. A private broker is its only way to secrets. The sandbox denies the vault, the key and the config, and the unlock agent refuses sandboxed callers.
+
+To keep an API token out of the sandbox entirely, tag the hosts it is meant for:
+
+```sh
+pazz tag stripe-key --host api.stripe.com
+```
+
+Claude Code then gives the agent a placeholder in `$STRIPE_KEY`, and its sandbox proxy swaps in the real value only on requests to `api.stripe.com`.
+
+Details, examples and the end-to-end check are in [docs/sandboxed-agents.md](docs/sandboxed-agents.md).
+
+### Unsandboxed sessions
+
+If you start the agent directly, set up the project once:
 
 ```sh
 pazz guard claude --user        # Claude Code hook on every tool, plus deny rules
@@ -135,11 +162,11 @@ Inside an agent session pazz:
 - refuses protected environments and any change to access rules;
 - masks values in `run` output, including common encodings.
 
-These guards stop accidents and prompt injection. They **cannot** stop an agent that runs as you and sets out to evade them.
+These guards stop accidents and prompt injection. They **cannot** stop an agent that runs as you and sets out to evade them; use a sandboxed session for that.
 
-### Strong isolation
+### Separate OS user
 
-For a real boundary, run the agent as its own OS user. `pazz broker`, running as you, releases only the scopes and environments you allow:
+You can also run the agent as its own OS user. `pazz broker`, running as you, releases only the scopes and environments you allow:
 
 ```sh
 pazz broker --for pazzagent --allow ~/Projects/myapp --allow-env dev [--confirm]
@@ -178,14 +205,15 @@ The cases you can hit:
 | `insert NAME [-m] [-e] [-f] [-k KW] [-d DESC]` | add a secret from a hidden prompt or stdin |
 | `generate NAME [LEN] [-n] [-c] [-i] [-f] [-q] [-k] [-d]` | random secret |
 | `edit NAME` | `$EDITOR` on a private temp file |
-| `find`, `grep`, `info`, `tag` | discovery |
+| `find`, `grep`, `info`, `tag [-r] [--host H]` | discovery; `--host` limits where a masked secret may be sent |
 | `rm [-r] [-f]`, `mv`, `cp` | manage (metadata follows) |
 | `run [--no-mask] -- CMD` | run with the scope's secrets as env vars |
 | `--env ENV` (any command), `env set/unset/ls/protect/unprotect` | environments |
 | `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; verified sync |
 | `trust [-y]`, `resign [-y]`, `verify` | review trust changes; re-sign after review; check integrity |
 | `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
-| `broker --for USER --allow DIR… [--allow-env E] [--include-parents] [--confirm]` | serve an agent running as another OS user |
+| `claude [--allow-env E] [-- ARGS]`, `codex [--allow-env E] [-- ARGS]` | start the agent sandboxed, with a private broker |
+| `broker --for USER --allow DIR… [--allow-env E] [--include-parents] [--confirm] [--no-hosted]` | serve an agent running as another OS user |
 | `guard claude [--user]`, `guard codex`, `hook`, `agent-docs [--write]` | agent setup |
 | `completions SHELL` | shell completions |
 
@@ -202,6 +230,7 @@ Environment variables:
 
 - [SECURITY.md](SECURITY.md): threat model, trust boundaries, controls, known limitations, and how to report a vulnerability.
 - [docs/AUDIT.md](docs/AUDIT.md): material for external reviewers.
+- [docs/sandboxed-agents.md](docs/sandboxed-agents.md): `pazz claude` / `pazz codex`, how they work, examples, limitations.
 - [docs/agent-isolation.md](docs/agent-isolation.md): running agents as a separate OS user.
 
 ## Development

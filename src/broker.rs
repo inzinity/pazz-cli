@@ -9,7 +9,7 @@
 //!
 //! What the agent account still gets: the values of the allowed scopes, as env vars in a process it
 //! controls. That is inherent to letting code use a secret.
-use crate::{guard, runner, store, vault};
+use crate::{guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -18,14 +18,30 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-#[derive(Serialize, Deserialize)]
-struct Req {
-    op: String,
-    cwd: PathBuf,
+#[derive(Serialize, Deserialize, Default)]
+pub struct Req {
+    pub op: String,
+    pub cwd: PathBuf,
     #[serde(default)]
-    argv: Vec<String>,
+    pub argv: Vec<String>,
     #[serde(default)]
-    env: Option<String>,
+    pub env: Option<String>,
+    /// secret name (relative to the scope) or search pattern
+    #[serde(default)]
+    pub name: String,
+    /// value for `insert`; never sent back
+    #[serde(default)]
+    pub value: Option<Zeroizing<String>>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub length: Option<usize>,
+    #[serde(default)]
+    pub no_symbols: bool,
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -93,6 +109,8 @@ pub struct Policy {
     pub include_parents: bool,
     /// Environments the agent may ask for; none means shared values only.
     pub envs: Vec<String>,
+    /// Withhold secrets tagged with hosts: the agent's sandbox proxy injects them instead.
+    pub no_hosted: bool,
 }
 
 pub fn serve(
@@ -102,6 +120,7 @@ pub fn serve(
     include_parents: bool,
     allow_env: &[String],
     socket: Option<PathBuf>,
+    no_hosted: bool,
 ) -> Result<()> {
     for e in allow_env {
         crate::envs::validate(e)?;
@@ -119,6 +138,7 @@ pub fn serve(
         confirm,
         include_parents,
         envs: allow_env.to_vec(),
+        no_hosted,
     };
     // the broker must never block on a passphrase prompt: vaults it serves must already be unlocked
     store::forbid_prompts();
@@ -232,7 +252,11 @@ fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
     };
     match req.op.as_str() {
         "env" => {
-            let secrets = runner::scope_secrets_for(&scope, &floor)?;
+            let secrets: Vec<(String, Zeroizing<String>)> = runner::scope_entries(&scope, &floor)?
+                .into_iter()
+                .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
+                .map(|(k, p)| Ok((k, runner::value(&p)?)))
+                .collect::<Result<_>>()?;
             let names: Vec<&str> = secrets.iter().map(|(k, _)| k.as_str()).collect();
             if policy.confirm && !ask(uid, &scope, &req.argv, &names)? {
                 bail!("the user declined");
@@ -255,8 +279,117 @@ fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
             names: store::all_secrets(&scope),
             ..Default::default()
         }),
+        "find" => Ok(Resp {
+            ok: true,
+            names: store::all_secrets(&scope)
+                .into_iter()
+                .filter(|s| store::matches(s, &req.name))
+                .map(|s| format!("{}{}", guard::clean(&s), ops::describe(&s)))
+                .collect(),
+            ..Default::default()
+        }),
+        "info" => {
+            let p = existing(&scope, &req.name)?;
+            let leaf = p.rsplit('/').next().unwrap_or(&p).to_string();
+            let mut names = vec![format!("{}{}", guard::clean(&p), ops::describe(&p))];
+            for o in store::all_secrets(&scope) {
+                if o != p && o.ends_with(&format!("/{leaf}")) && strip_env(&o) == strip_env(&p) {
+                    names.push(format!("  also: {}", guard::clean(&o)));
+                }
+            }
+            Ok(Resp {
+                ok: true,
+                names,
+                ..Default::default()
+            })
+        }
+        "generate" | "insert" => {
+            let t = target(&scope, &req.name)?;
+            if store::exists(&t) && !req.force {
+                bail!("{} exists (use -f to overwrite)", guard::clean(&t));
+            }
+            let value = if req.op == "generate" {
+                let len = req.length.unwrap_or(25);
+                if !(1..=1024).contains(&len) {
+                    bail!("length must be between 1 and 1024");
+                }
+                ops::random_value(len, req.no_symbols)
+            } else {
+                req.value.clone().context("no value given")?
+            };
+            ops::store_value(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
+            eprintln!("[pazz broker] uid {uid} {} {}", req.op, guard::clean(&t));
+            Ok(Resp {
+                ok: true,
+                names: vec![format!("stored {}", guard::clean(&t))],
+                ..Default::default()
+            })
+        }
+        "tag" => {
+            let p = existing(&scope, &req.name)?;
+            ops::apply_meta(&p, &req.keywords, req.description.clone(), None)?;
+            store::commit(&format!("tag {p}"));
+            eprintln!("[pazz broker] uid {uid} tag {}", guard::clean(&p));
+            Ok(Resp {
+                ok: true,
+                ..Default::default()
+            })
+        }
+        "rm" => {
+            let p = existing(&scope, &req.name)?;
+            store::remove(&p)?;
+            store::commit(&format!("remove {p}"));
+            eprintln!("[pazz broker] uid {uid} rm {}", guard::clean(&p));
+            Ok(Resp {
+                ok: true,
+                ..Default::default()
+            })
+        }
         _ => bail!("unsupported request"),
     }
+}
+
+fn strip_env(p: &str) -> String {
+    p.split('/')
+        .filter(|c| !c.starts_with('@'))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Where a name lives in this scope (and the requested environment). Names are always relative:
+/// no `/` prefix, no `@env` part (the environment comes only from the allowed `--env`).
+fn target(scope: &str, name: &str) -> Result<String> {
+    let name = name.trim_end_matches('/');
+    if name.is_empty() || name.starts_with('/') || name.split('/').any(|c| c.starts_with('@')) {
+        bail!("give a name relative to this directory; choose the environment with --env");
+    }
+    let mut parts: Vec<String> = scope.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
+    if let Some(e) = crate::envs::current() {
+        parts.push(format!("@{e}"));
+    }
+    parts.push(name.to_string());
+    let t = parts.join("/");
+    store::check_name(&t)?;
+    Ok(t)
+}
+
+/// An existing entry: the selected environment's first, then the shared one.
+fn existing(scope: &str, name: &str) -> Result<String> {
+    let t = target(scope, name)?;
+    if store::exists(&t) {
+        return Ok(t);
+    }
+    if crate::envs::current().is_some() {
+        let saved = crate::envs::current();
+        crate::envs::set(None);
+        let shared = target(scope, name);
+        crate::envs::set(saved);
+        let shared = shared?;
+        if store::exists(&shared) {
+            return Ok(shared);
+        }
+    }
+    bail!("{} not found in this directory's scope", guard::clean(name))
 }
 
 fn ask(uid: u32, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
@@ -297,22 +430,17 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>) ->
             cwd: std::env::current_dir()?,
             argv: cmd.to_vec(),
             env: env.filter(|e| *e != "none").map(String::from),
+            ..Default::default()
         },
     )?;
     runner::exec(cmd, &r.env, mask)
 }
 
-pub fn client_ls(sock: &Path) -> Result<()> {
-    let r = call(
-        sock,
-        &Req {
-            op: "ls".into(),
-            cwd: std::env::current_dir()?,
-            argv: Vec::new(),
-            env: None,
-        },
-    )?;
-    for n in r.names {
+/// Any request other than `run`: prints what comes back (names and metadata, never values).
+pub fn client(sock: &Path, mut req: Req) -> Result<()> {
+    req.cwd = std::env::current_dir()?;
+    req.env = req.env.filter(|e| e != "none");
+    for n in call(sock, &req)?.names {
         println!("{}", guard::clean(&n));
     }
     Ok(())

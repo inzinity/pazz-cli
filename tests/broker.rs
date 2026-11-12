@@ -170,23 +170,24 @@ fn unlisted_uids_are_refused_by_the_kernel_reported_identity() {
 }
 
 #[test]
-fn only_run_and_ls_are_available_through_the_broker() {
+fn nothing_that_reveals_values_or_changes_access_is_available_through_the_broker() {
     let e = seeded();
     let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
     for args in [
         &["show", "db-url"][..],
         &["db-url"],
         &["grep", "x"],
-        &["find", "db"],
+        &["edit", "db-url"],
+        &["generate", "-c", "x"],
         &["unlock"],
         &["git", "log"],
+        &["sync"],
+        &["trust"],
+        &["tag", "db-url", "--host", "evil.example.com"],
+        &["rm", "-r", "-f", "sub"],
     ] {
         let r = agent(&e, &b, &e.dir("proj/app"), args);
-        assert!(
-            !r.ok && r.err.contains("only `pazz run` and `pazz ls`"),
-            "{args:?}: {}",
-            r.err
-        );
+        assert!(!r.ok && r.err.contains("values are never shown"), "{args:?}: {}", r.err);
     }
     let r = agent(&e, &b, &e.dir("proj/app"), &["ls"]);
     assert!(

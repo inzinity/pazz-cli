@@ -131,15 +131,51 @@ pub fn apply_meta(path: &str, keywords: &[String], description: Option<String>, 
     store::write_meta(path, &m)
 }
 
-pub fn tag(name: &str, keywords: &[String], description: Option<String>, remove: bool) -> Result<()> {
+/// A hostname, optionally with a leading `*.` wildcard.
+pub fn check_host(h: &str) -> Result<()> {
+    let name = h.strip_prefix("*.").unwrap_or(h);
+    if name.is_empty()
+        || name.len() > 253
+        || !name.contains('.')
+        || name.starts_with(['.', '-'])
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+    {
+        bail!(
+            "{} is not a hostname (lowercase, like api.example.com or *.example.com)",
+            guard::clean(h)
+        );
+    }
+    Ok(())
+}
+
+pub fn tag(name: &str, keywords: &[String], description: Option<String>, remove: bool, hosts: &[String]) -> Result<()> {
     let p = scoped(store::resolve_any(name)?)?;
+    if !hosts.is_empty() {
+        // where a masked secret may be sent is an access decision
+        guard::require_human("tag --host")?;
+        for h in hosts {
+            check_host(h)?;
+        }
+    }
     if remove {
         let mut m = store::read_meta(&p);
         let drop = store::split_keywords(keywords);
         m.keywords.retain(|k| !drop.contains(k));
+        m.hosts.retain(|h| !hosts.contains(h));
         store::write_meta(&p, &m)?;
     } else {
         apply_meta(&p, keywords, description, None)?;
+        if !hosts.is_empty() {
+            let mut m = store::read_meta(&p);
+            for h in hosts {
+                if !m.hosts.contains(h) {
+                    m.hosts.push(h.clone());
+                }
+            }
+            store::write_meta(&p, &m)?;
+        }
     }
     store::commit(&format!("tag {p}"));
     Ok(())
@@ -158,11 +194,7 @@ pub fn insert(
         bail!("not overwritten (use -f)");
     }
     let v = read_value(multiline, echo)?;
-    check_meta(keywords, description.as_deref(), Some(&v))?;
-    store::write(&t, v.as_bytes())?;
-    apply_meta(&t, keywords, description, Some(&v))?;
-    store::commit(&format!("add {t}"));
-    Ok(())
+    store_value(&t, &v, keywords, description, "add")
 }
 
 pub fn edit(name: &str) -> Result<()> {
@@ -206,6 +238,30 @@ pub fn edit(name: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn random_value(len: usize, no_symbols: bool) -> Zeroizing<String> {
+    use rand::RngExt;
+    let alpha: &[u8] = if no_symbols {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    } else {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{};:,.<>?"
+    };
+    let mut rng = rand::rng();
+    Zeroizing::new(
+        (0..len)
+            .map(|_| alpha[rng.random_range(0..alpha.len())] as char)
+            .collect::<String>(),
+    )
+}
+
+/// Writes a new value with its metadata and commits; the caller has checked the path and overwrite.
+pub fn store_value(t: &str, value: &str, keywords: &[String], description: Option<String>, verb: &str) -> Result<()> {
+    check_meta(keywords, description.as_deref(), Some(value))?;
+    store::write(t, value.as_bytes())?;
+    apply_meta(t, keywords, description, Some(value))?;
+    store::commit(&format!("{verb} {t}"));
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn generate(
     name: &str,
@@ -218,7 +274,6 @@ pub fn generate(
     keywords: &[String],
     description: Option<String>,
 ) -> Result<()> {
-    use rand::RngExt;
     if !(1..=1024).contains(&len) {
         bail!("length must be between 1 and 1024");
     }
@@ -230,17 +285,7 @@ pub fn generate(
     if exists && !force && !in_place && !confirm(&format!("{t} exists, overwrite?"))? {
         bail!("not overwritten (use -f)");
     }
-    let alpha: &[u8] = if no_symbols {
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-    } else {
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{};:,.<>?"
-    };
-    let mut rng = rand::rng();
-    let pw = Zeroizing::new(
-        (0..len)
-            .map(|_| alpha[rng.random_range(0..alpha.len())] as char)
-            .collect::<String>(),
-    );
+    let pw = random_value(len, no_symbols);
     let content = if in_place && exists {
         let old = store::read(&t)?;
         let old = Zeroizing::new(String::from_utf8_lossy(&old).to_string());

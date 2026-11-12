@@ -642,6 +642,9 @@ pub struct Meta {
     pub keywords: Vec<String>,
     #[serde(default)]
     pub description: String,
+    /// Hosts a sandbox proxy may send this secret to (`pazz claude` masks it everywhere else)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
 }
 
 pub fn meta_file(path: &str) -> PathBuf {
@@ -661,7 +664,7 @@ pub fn read_meta(path: &str) -> Meta {
 
 pub fn write_meta(path: &str, meta: &Meta) -> Result<()> {
     reject_symlinks(&meta_file(path))?;
-    let bytes = if meta.keywords.is_empty() && meta.description.is_empty() {
+    let bytes = if meta.keywords.is_empty() && meta.description.is_empty() && meta.hosts.is_empty() {
         Vec::new()
     } else {
         serde_json::to_vec_pretty(meta)?

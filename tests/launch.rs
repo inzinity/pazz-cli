@@ -1,0 +1,278 @@
+//! `pazz claude` / `pazz codex`: sandbox settings, private broker, masked hosted secrets.
+#![cfg(unix)]
+mod common;
+use common::*;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+fn seeded() -> Env {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("app-db"));
+    e.ok(&["insert", "api-token"], Some("tok-real-123"));
+    e.ok(&["tag", "api-token", "--host", "api.example.com"], None);
+    e.ok(&["--env", "dev", "insert", "db-url"], Some("dev-db"));
+    e.ok(&["--env", "prod", "insert", "db-url"], Some("prod-db"));
+    e
+}
+
+/// A stand-in for the agent CLI: records what pazz gave it, then runs `script` like the agent would.
+fn fake(e: &Env, name: &str, script: &str) -> (PathBuf, PathBuf) {
+    let bin = e.dir("fakebin");
+    let out = e.dir("out");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    let pazz = env!("CARGO_BIN_EXE_pazz");
+    let _ = fs::remove_file(bin.join("pazz"));
+    std::os::unix::fs::symlink(pazz, bin.join("pazz")).unwrap();
+    let p = bin.join(name);
+    fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\nOUT={}\nprintf '%s\\n' \"$@\" > $OUT/args\nenv > $OUT/env\n{script}\n",
+            out.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, out)
+}
+
+fn launch(e: &Env, bin: &Path, args: &[&str]) -> Out {
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let o = e.raw_env(&e.dir("proj/app"), args, None, &[("PATH", &path)]);
+    Out {
+        ok: o.status.success(),
+        out: String::from_utf8_lossy(&o.stdout).into(),
+        err: String::from_utf8_lossy(&o.stderr).into(),
+    }
+}
+
+fn read(p: PathBuf) -> String {
+    fs::read_to_string(&p).unwrap_or_else(|_| panic!("{} missing", p.display()))
+}
+
+#[test]
+fn claude_runs_sandboxed_with_a_private_broker_and_masked_hosted_secrets() {
+    let e = seeded();
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"cp "$2" $OUT/settings.json
+pazz run -- sh -c '[ "$DB_URL" = app-db ] && echo db-ok' > $OUT/run
+env -u API_TOKEN pazz run -- sh -c '[ -z "$API_TOKEN" ] && echo token-withheld' >> $OUT/run
+pazz --env dev run -- sh -c '[ "$DB_URL" = dev-db ] && echo dev-ok' >> $OUT/run
+pazz --env prod run -- true 2>> $OUT/run
+echo "$PAZZ_BROKER" > $OUT/sock
+exit 7"#,
+    );
+    let r = launch(&e, &bin, &["claude", "-p", "hello"]);
+    assert!(!r.ok, "exit status must be the agent's");
+    let args = read(out.join("args"));
+    assert!(
+        args.starts_with("--settings\n") && args.ends_with("-p\nhello\n"),
+        "{args}"
+    );
+    let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
+    let sb = &s["sandbox"];
+    assert_eq!(sb["enabled"], true);
+    assert_eq!(sb["allowUnsandboxedCommands"], false);
+    let deny = sb["filesystem"]["denyRead"].to_string();
+    assert!(deny.contains(&e.store().display().to_string()), "{deny}");
+    let sock = read(out.join("sock")).trim().to_string();
+    assert_eq!(sb["network"]["allowUnixSockets"][0], sock.as_str());
+    assert_eq!(sb["credentials"]["envVars"][0]["name"], "API_TOKEN");
+    assert_eq!(sb["credentials"]["envVars"][0]["mode"], "mask");
+    assert_eq!(sb["credentials"]["envVars"][0]["injectHosts"][0], "api.example.com");
+    assert!(s["permissions"]["deny"].to_string().contains("Read(//"));
+    assert!(s["hooks"]["PreToolUse"].to_string().contains(" hook"));
+    // Claude Code itself holds the real value so its proxy can swap it in; commands get a placeholder
+    assert!(read(out.join("env")).contains("API_TOKEN=tok-real-123"));
+    let run = read(out.join("run"));
+    for want in ["db-ok", "token-withheld", "dev-ok", "not allowed"] {
+        assert!(run.contains(want), "{want}: {run}");
+    }
+    assert!(!Path::new(&sock).exists(), "broker socket left behind");
+    assert!(
+        !fs::read_dir(e.dir(".config/pazz"))
+            .map(|d| d
+                .flatten()
+                .any(|f| f.file_name().to_string_lossy().starts_with("claude-")))
+            .unwrap_or(false),
+        "settings file left behind"
+    );
+}
+
+#[test]
+fn codex_gets_deny_read_profile_and_broker_releases_everything_allowed() {
+    let e = seeded();
+    let (bin, out) = fake(&e, "codex", "");
+    let r = launch(&e, &bin, &["codex", "exec", "hi"]);
+    assert!(r.ok, "{}", r.err);
+    let args = read(out.join("args"));
+    assert!(args.contains("default_permissions=\"pazz\""), "{args}");
+    assert!(
+        args.contains(&format!("\"{}\"=\"deny\"", e.store().display())),
+        "{args}"
+    );
+    assert!(args.contains("shell_environment_policy.set={PAZZ_BROKER="), "{args}");
+    // Codex rejects hook entries without a type, and would refuse to start
+    assert!(
+        args.contains("hooks.PreToolUse=[{matcher=\"*\", hooks=[{type=\"command\", command="),
+        "{args}"
+    );
+    assert!(args.ends_with("exec\nhi\n"), "{args}");
+}
+
+#[test]
+fn codex_commands_reach_hosted_secrets_through_the_broker() {
+    let e = seeded();
+    let (bin, out) = fake(
+        &e,
+        "codex",
+        r#"S=$(printf '%s\n' "$@" | sed -n 's/.*PAZZ_BROKER="\([^"]*\)".*/\1/p')
+PAZZ_BROKER=$S pazz run -- sh -c '[ "$API_TOKEN" = tok-real-123 ] && echo token-ok' > $OUT/run"#,
+    );
+    assert!(launch(&e, &bin, &["codex"]).ok);
+    assert!(read(out.join("run")).contains("token-ok"));
+}
+
+#[test]
+fn launchers_are_for_humans_only() {
+    let e = seeded();
+    let (bin, _) = fake(&e, "claude", "");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude"],
+        None,
+        &[("PATH", &path), ("CLAUDECODE", "1")],
+    );
+    assert!(!o.status.success());
+}
+
+#[test]
+fn hosts_are_validated_and_set_only_by_humans() {
+    let e = seeded();
+    e.fail(&["tag", "db-url", "--host", "Not A Host"], None);
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["tag", "db-url", "--host", "evil.example.com"],
+        None,
+        &[("CLAUDECODE", "1")],
+    );
+    assert!(!o.status.success());
+    e.ok(&["tag", "api-token", "--host", "*.example.org"], None);
+    e.ok(&["tag", "-r", "api-token", "--host", "api.example.com"], None);
+    e.ok(&["verify"], None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_unlocked_key_is_refused_to_sandboxed_processes() {
+    let e = seeded();
+    let mut c = std::process::Command::new("/usr/bin/sandbox-exec");
+    c.args([
+        "-p",
+        "(version 1)(allow default)",
+        env!("CARGO_BIN_EXE_pazz"),
+        "show",
+        "db-url",
+    ]);
+    let base = e.command(&e.dir("proj/app"), &[], &[]);
+    for (k, v) in base.get_envs() {
+        match v {
+            Some(v) => c.env(k, v),
+            None => c.env_remove(k),
+        };
+    }
+    let o = c.current_dir(e.dir("proj/app")).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        !o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("app-db"),
+        "{err}"
+    );
+    assert_eq!(e.ok(&["show", "db-url"], None).trim(), "app-db");
+}
+
+#[test]
+fn sandboxed_agents_find_create_store_tag_and_remove_without_seeing_values() {
+    let e = seeded();
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"pazz generate -q new-key -k agentmade -d "made by the agent" > $OUT/ok 2>&1
+printf agent-known-value | pazz insert pasted -k pasted >> $OUT/ok 2>&1
+pazz find agentmade >> $OUT/ok 2>&1
+pazz info db-url >> $OUT/ok 2>&1
+pazz tag pasted extra >> $OUT/ok 2>&1
+pazz --env dev generate -q dev-only >> $OUT/ok 2>&1
+pazz rm -f pasted >> $OUT/ok 2>&1
+pazz --env prod generate -q x 2>> $OUT/err
+pazz generate -q /proj/other/x 2>> $OUT/err
+pazz generate -q @prod/x 2>> $OUT/err
+pazz generate -q db-url 2>> $OUT/err
+pazz show db-url 2>> $OUT/err
+pazz tag db-url --host evil.example.com 2>> $OUT/err
+pazz rm -r -f . 2>> $OUT/err
+exit 0"#,
+    );
+    assert!(launch(&e, &bin, &["claude"]).ok);
+    let ok = read(out.join("ok"));
+    assert!(ok.contains("stored proj/app/new-key"), "{ok}");
+    assert!(ok.contains("proj/app/new-key  [agentmade]  made by the agent"), "{ok}");
+    assert!(ok.contains("also: proj/app/@prod/db-url"), "{ok}");
+    assert!(ok.contains("stored proj/app/@dev/dev-only"), "{ok}");
+    for v in ["app-db", "agent-known-value", "dev-db", "prod-db"] {
+        assert!(!ok.contains(v), "value {v} came back: {ok}");
+    }
+    let err = read(out.join("err"));
+    assert_eq!(err.lines().filter(|l| l.contains("pazz")).count(), 7, "{err}");
+    assert!(
+        err.contains("not allowed") && err.contains("relative") && err.contains("exists"),
+        "{err}"
+    );
+    assert_eq!(e.ok(&["show", "new-key"], None).trim().len(), 25);
+    assert!(
+        e.run(&e.dir("proj/app"), &["show", "pasted"], None)
+            .err
+            .contains("not found")
+    );
+    assert!(!e.store().join("proj/other/x.age").exists());
+    assert!(!e.store().join("proj/app/@prod/x.age").exists());
+    e.ok(&["verify"], None);
+}
+
+/// With Codex installed, run the generated config through its real sandbox (no model involved).
+#[test]
+fn codex_sandbox_reaches_the_broker_but_not_the_vault() {
+    let Some(real) =
+        std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("codex")).find(|c| c.is_file()))
+    else {
+        eprintln!("codex not installed; skipped");
+        return;
+    };
+    let e = seeded();
+    let entry = e.store().join("proj/app/db-url.age");
+    // the sandbox filters the environment, so the output directory is spelled out
+    let o = e.dir("out").display().to_string();
+    let (bin, out) = fake(
+        &e,
+        "codex",
+        &format!(
+            r#"exec "{}" sandbox "$@" -- sh -c 'pazz run -- sh -c "[ \"\$DB_URL\" = app-db ] && echo db-ok" > {o}/run 2>&1
+cat "{}" > /dev/null 2> {o}/cat || echo denied >> {o}/cat
+env -u PAZZ_BROKER pazz run -- sh -c "[ -z \"\$DB_URL\" ] && echo nothing" > {o}/nobroker 2>&1'"#,
+            real.display(),
+            entry.display()
+        ),
+    );
+    let r = launch(&e, &bin, &["codex"]);
+    assert!(r.ok, "{}", r.err);
+    assert!(read(out.join("run")).contains("db-ok"), "{}", read(out.join("run")));
+    assert!(read(out.join("cat")).contains("denied"), "{}", read(out.join("cat")));
+    // without the broker, pazz inside the sandbox can't read the vault, so nothing is exported
+    let nb = read(out.join("nobroker"));
+    assert!(nb.contains("nothing") || nb.contains("pazz:"), "{nb}");
+    assert!(!nb.contains("app-db"), "{nb}");
+}

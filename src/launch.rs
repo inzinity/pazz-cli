@@ -296,7 +296,8 @@ fn start_broker(project: &Path, envs: &[String], kind: Kind, sock: &Path, log: &
         });
     }
     let mut child = c.spawn()?;
-    for _ in 0..100 {
+    // generous: on a loaded machine the broker can take a while to bind
+    for _ in 0..300 {
         if sock.exists() {
             return Ok(child);
         }
@@ -306,7 +307,11 @@ fn start_broker(project: &Path, envs: &[String], kind: Kind, sock: &Path, log: &
         std::thread::sleep(Duration::from_millis(50));
     }
     let _ = child.kill();
-    bail!("the pazz broker did not start; see {}", log.display())
+    let last = std::fs::read_to_string(log)
+        .ok()
+        .and_then(|l| l.lines().last().map(guard::clean))
+        .unwrap_or_default();
+    bail!("the pazz broker did not start: {last} (log: {})", log.display())
 }
 
 /// `pazz hook` as a shell command, with this binary's path quoted.

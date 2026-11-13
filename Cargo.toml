@@ -6,7 +6,6 @@ rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/stefanzvonar/pazz-cli"
 readme = "README.md"
-homepage = "https://github.com/stefanzvonar/pazz-cli"
 documentation = "https://github.com/stefanzvonar/pazz-cli/blob/main/docs/README.md"
 exclude = [".github/", ".githooks/", "devcontainer-features/", "docs/assets/", "scripts/"]
 keywords = ["password-manager", "secrets", "age", "ai-agents", "cli"]

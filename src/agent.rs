@@ -332,6 +332,9 @@ fn handle(mut conn: Conn, identity: &x25519::Identity, deadline: SystemTime) -> 
             err: String::new(),
         },
         "lock" => {
+            // gone before we answer: once `pazz lock` returns, no new caller can reach the key
+            #[cfg(unix)]
+            let _ = std::fs::remove_file(sock_path());
             let _ = conn.write_all(b"{\"ok\":true}\n");
             cleanup_and_exit();
         }

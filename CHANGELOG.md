@@ -63,6 +63,7 @@
   - The broker stops, cleans up and re-locks when its session ends, even if the launcher is killed.
   - More variables that make tools load code (`YARN_YARN_PATH`, `PHPRC`, `AWS_CONFIG_FILE`, …) are never exported.
   - On macOS, the unlock agent identifies callers by audit token instead of pid.
+- `pazz lock` removes the unlock socket before it answers, so a command started right after `lock` can no longer reach the key (found by the faster test suite).
 - No standing access from sessions: if `pazz claude` or `pazz codex` had to unlock the vault, it locks it again when the session ends.
 - `pazz run` fails with "cannot read the vault" instead of running with no secrets when the store is unreadable, as it is inside an agent sandbox without the broker.
 - The unlock agent refuses sandboxed callers. An agent sandbox with networking enabled could otherwise reach the unlock socket, even inside a directory it may not read.

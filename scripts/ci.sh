@@ -43,9 +43,11 @@ linux() {
     mkdir -p /cache && chown 1000:1000 /cache
     mkdir /home/ci/src && tar -C /src --exclude=./target -cf - . | tar -C /home/ci/src -xf -
     chown -R ci: /home/ci/src
-    # tests must run as an ordinary user: root bypasses the permission checks under test
+    # tests must run as an ordinary user: root bypasses the permission checks under test.
+    # no debug info: linking the test binaries with it needs more memory than a small VM has
     runuser -u ci -- env HOME=/home/ci CARGO_HOME=/cache/cargo CARGO_TARGET_DIR=/cache/target \
-      CARGO_BUILD_JOBS=2 PATH=/usr/local/cargo/bin:/usr/bin:/bin bash -euo pipefail -c "
+      CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+      PATH=/usr/local/cargo/bin:/usr/bin:/bin bash -euo pipefail -c "
         cd ~/src
         cargo fmt --check
         cargo clippy --all-targets --locked -- -D warnings

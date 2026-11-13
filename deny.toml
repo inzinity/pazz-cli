@@ -1,0 +1,39 @@
+# cargo deny check: advisories, licences, banned crates and allowed sources
+
+[advisories]
+ignore = [
+    # crypto-bigint timing variability: only reachable through age's P-256 "tag" recipients, which
+    # age 0.12 compiles in unconditionally. pazz only uses X25519 recipients and identities, so no
+    # secret-dependent crypto-bigint arithmetic runs. Remove once age depends on crypto-bigint >= 0.7.6.
+    { id = "RUSTSEC-2026-0387", reason = "unreachable: pazz never uses P-256 recipients" },
+    # basic-toml is unmaintained; age's i18n-embed uses it in a proc macro at build time only.
+    # Remove when age drops or replaces i18n-embed.
+    { id = "RUSTSEC-2026-0374", reason = "build-time only, via age's i18n proc macro" },
+]
+
+[licenses]
+# permissive only; crates that also offer GPL/LGPL (self_cell, r-efi) are taken under their
+# permissive option
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

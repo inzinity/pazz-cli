@@ -10,6 +10,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # the reference age tool, for the interop tests (expect drives its passphrase prompt)
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y age expect
+      - if: runner.os == 'macOS'
+        run: brew install age
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
@@ -18,9 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --locked
-  audit:
+  deny:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo install cargo-audit --locked
-      - run: cargo audit
+      - uses: EmbarkStudios/cargo-deny-action@v2

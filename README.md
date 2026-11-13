@@ -194,6 +194,18 @@ The cases you can hit:
 - **Who can read or sign the vault changed.** Sync stops, and `pazz trust` shows exactly what changed.
 - **You want to check the vault.** `pazz verify` checks every entry on disk against the signed manifest.
 
+## Recovery without pazz
+
+A vault is a git repo of plain [age](https://age-encryption.org) files, so you never depend on pazz to get your secrets back. With the reference `age` tool:
+
+```sh
+age -d -o key.txt ~/.pazz-store/.identity.age    # asks for your vault passphrase
+age -d -i key.txt ~/.pazz-store/Projects/myapp/db-url.age
+rm key.txt
+```
+
+`tests/interop.rs` checks this exact path on every CI run.
+
 ## Commands
 
 | Command | Does |
@@ -237,6 +249,7 @@ Environment variables:
 
 ```sh
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo deny check             # advisories, licences, sources (deny.toml)
 ```
 
 Tests never touch your real vaults. Each test gets its own HOME, sockets and git remotes.
@@ -250,8 +263,10 @@ Tests never touch your real vaults. Each test gets its own HOME, sockets and git
 | Manifest, rollback, deletion, merges | `rollback` |
 | Separate-user isolation | `broker` |
 | One regression test per security-review finding | `audit` |
+| `pazz claude` / `pazz codex` | `launch` |
+| The reference `age` tool reads the vault | `interop` (needs `age` and `expect`) |
 
-CI runs everything on Linux and macOS, builds on Windows, and runs `cargo audit`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+CI runs everything on Linux and macOS, builds on Windows, and runs `cargo deny`. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```
 src/

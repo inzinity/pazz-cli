@@ -8,6 +8,8 @@
 - Through the broker, agents can now `find`, `info`, `generate`, `insert`, `tag` and `rm` within their directory and allowed environments, in addition to `run` and `ls`. No operation returns a value.
 - `pazz codex` puts its overrides after `exec`/`review`/`resume`/`fork`. Codex drops every top-level `-c` once a subcommand has a `-c` of its own, which would leave the agent in Codex's default sandbox.
 - Verified end to end against Claude Code 2.1.322 and Codex 0.159.1 (see `docs/sandboxed-agents.md`, "Last verified").
+- `tests/interop.rs`: the reference `age` tool decrypts the wrapped key and the entries, so a vault can always be recovered without pazz. The README documents the steps.
+- `cargo deny` in CI, configured in `deny.toml`, replaces `cargo audit`: it checks advisories, licences (permissive only) and sources (crates.io only).
 - `scripts/e2e-agents.sh`: an end-to-end check against the real agents, including a scan of their transcripts for secret values.
 
 ### Security

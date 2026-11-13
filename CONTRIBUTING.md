@@ -13,7 +13,10 @@ Thanks for helping. pazz handles secrets, so the bar for changes is correctness 
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo deny check
 ```
+
+Install `age` (and `expect`, which macOS already has) so the interop tests run instead of skipping: `brew install age` or `apt-get install age expect`.
 
 Tests create their own HOME, sockets, git remotes and vaults, and never touch your real ones. If `codex` is installed, `tests/launch.rs` also runs the generated config through Codex's real sandbox.
 
@@ -33,6 +36,7 @@ cargo build && scripts/e2e-agents.sh       # throwaway vault; refuses if you alr
 | Broker | `tests/broker.rs` |
 | `pazz claude` / `pazz codex` | `tests/launch.rs` |
 | Security regressions | `tests/audit.rs` |
+| Compatibility with the reference `age` tool | `tests/interop.rs` |
 
 ## Guidelines
 

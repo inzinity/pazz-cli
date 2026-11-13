@@ -1,6 +1,0 @@
-[advisories]
-# RUSTSEC-2026-0387 (crypto-bigint timing variability): only reachable through age's P-256 "tag"
-# recipient types, which age 0.12 compiles in unconditionally. pazz only ever uses X25519 recipients
-# and identities, so no secret-dependent crypto-bigint arithmetic runs. Remove once age depends on
-# crypto-bigint >= 0.7.6.
-ignore = ["RUSTSEC-2026-0387"]

@@ -14,6 +14,7 @@ Out of scope: the `age`, `ed25519-dalek`, `sha2` and `interprocess` crates thems
 cargo build --locked
 cargo test --locked          # isolated HOME, sockets and git per test; never touches the real user's files
 cargo clippy --all-targets -- -D warnings
+cargo deny check             # advisories (accepted ones are justified in deny.toml), licences, sources
 scripts/e2e-agents.sh        # real Claude Code and Codex sessions; run from a normal terminal
 ```
 

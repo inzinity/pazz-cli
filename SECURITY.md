@@ -127,7 +127,11 @@ What the manifest guarantees:
 - **Revoking a recipient doesn't hide old secrets** from them. Rotate the values.
 - **Signers are all-powerful.** Anyone listed in `.pazz-signers` can rewrite or delete any entry in the vault, including entries they cannot decrypt. Only add signers you would give full write access.
 - **Masking is not complete.** It skips values shorter than 4 characters and cannot catch arbitrary transformations, such as `${VAR%?}` or a value embedded inside other encoded data. The environment variables of a running child process are readable by processes of the same user.
-- **Dependencies.** age 0.12 always compiles P-256 support, which pulls in `crypto-bigint` 0.5 (RUSTSEC-2026-0387, timing side channels). pazz never uses P-256 recipients, so that arithmetic is unreachable from pazz; the advisory is ignored in `.cargo/audit.toml` with this justification until age updates.
+- **Dependencies.** `age` brings in about 70% of pazz's dependency tree, much of it for features pazz never uses.
+  - age 0.12 always compiles P-256 support, which pulls in `crypto-bigint` 0.5 (RUSTSEC-2026-0387, timing side channels). pazz never uses P-256 recipients, so that arithmetic is unreachable from pazz.
+  - Its build-time translation macro uses the unmaintained `basic-toml` (RUSTSEC-2026-0374).
+  - Both advisories are ignored in `deny.toml`, each with its reason, until age updates. CI runs `cargo deny check` for advisories, licences and sources.
+  - The vault format is plain age. `tests/interop.rs` proves that the reference `age` tool can decrypt both the wrapped key and the entries, so pazz is never required for recovery.
 - **Agents in sandboxed sessions can overwrite (`-f`) and remove this project's unprotected secrets.** This is by design, so they can work unattended. Git history keeps earlier versions.
 - **Sandboxed sessions inherit the agent's sandbox.** A bug in Claude Code's or Codex's sandbox is a bug in this boundary. Codex must enable sandbox networking to reach the broker socket. A server that reflects request headers returns a masked token into the sandbox.
 - **Windows** builds in CI but has not been tested or reviewed. Treat it as unsupported for security purposes.

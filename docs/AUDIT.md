@@ -1,6 +1,6 @@
 # Audit package
 
-Material for an external security review. Read [SECURITY.md](../SECURITY.md) first: it defines assets, trust boundaries and known limitations. Findings that contradict SECURITY.md are the most valuable.
+Material for an external security review. [architecture.md](architecture.md) gives the overview, with diagrams and the best-practice sources. Read [SECURITY.md](../SECURITY.md) first: it defines assets, trust boundaries and known limitations. Findings that contradict SECURITY.md are the most valuable.
 
 ## Scope
 

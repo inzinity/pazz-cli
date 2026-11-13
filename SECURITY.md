@@ -135,4 +135,5 @@ What the manifest guarantees:
 - **Agents in sandboxed sessions can overwrite (`-f`) and remove this project's unprotected secrets.** This is by design, so they can work unattended. Git history keeps earlier versions.
 - **Sandboxed sessions inherit the agent's sandbox.** A bug in Claude Code's or Codex's sandbox is a bug in this boundary. Codex must enable sandbox networking to reach the broker socket. A server that reflects request headers returns a masked token into the sandbox.
 - **Windows** builds in CI but has not been tested or reviewed. Treat it as unsupported for security purposes.
+- **AI-assisted development.** pazz was designed and written with substantial help from AI coding agents. Its security reviews so far were AI-assisted adversarial reviews, directed and checked by a human. This is one more reason for the independent audit that [docs/AUDIT.md](docs/AUDIT.md) prepares.
 - **No independent third-party audit has been performed.**

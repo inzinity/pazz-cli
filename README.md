@@ -18,11 +18,38 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 - **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can *use* this project's secrets but cannot read the vault or the key. API tokens can stay outside the sandbox entirely, with only a placeholder inside.
 - **Synced with git** across all your machines, with conflicts detected rather than silently merged.
 
-> **Status:** pre-1.0. macOS and Linux. It has been through three adversarial security reviews and end-to-end runs against real Claude Code and Codex sessions, but no independent third-party audit yet. Read [SECURITY.md](SECURITY.md) for exactly what is and isn't protected.
+> **Status:** pre-1.0. macOS and Linux. It has been through three adversarial security reviews and end-to-end runs against real Claude Code and Codex sessions, but no independent third-party audit yet. Read [SECURITY.md](SECURITY.md) for exactly what is and isn't protected, and [Use with care](#use-with-care) before trusting it with production credentials.
 
 ## Contents
 
-[Install](#install) · [Quick start](#quick-start) · [Organising secrets](#organising-secrets) · [Working with AI agents](#working-with-ai-agents) · [Syncing](#syncing) · [Commands](#commands) · [Security](#security) · [Development](#development)
+[How it works](#how-it-works) · [Install](#install) · [Quick start](#quick-start) · [Organising secrets](#organising-secrets) · [Working with AI agents](#working-with-ai-agents) · [Syncing](#syncing) · [Recovery](#recovery-without-pazz) · [Commands](#commands) · [Use with care](#use-with-care) · [Security](#security) · [Development](#development)
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph you["Your machine"]
+        unlock["Unlock agent<br/>key in memory"]
+        broker["Broker<br/>one per agent session"]
+        store[("Vault: age files<br/>+ signed manifest")]
+        subgraph sandbox["Agent's OS sandbox"]
+            agent["Claude Code / Codex"] --> cmd["pazz run -- npm test"]
+        end
+    end
+    remote[("Your git remote")]
+    cmd -- "only route to secrets" --> broker
+    broker --> unlock
+    broker --> store
+    store <-- "verified sync" --> remote
+    cmd -. "denied" .-x store
+    cmd -. "refused" .-x unlock
+```
+
+- **At rest:** every secret is an age file in a git repo you own. A signed manifest makes tampering, rollback and deletion by the remote detectable.
+- **In use:** `pazz run` decrypts through an in-memory unlock agent and hands values to the command as environment variables, masking them in its output.
+- **With agents:** `pazz claude` / `pazz codex` start the agent in its vendor's OS sandbox, configured so that a per-session broker is the only way to secrets. The broker serves one project and its allowed environments, and never returns a value.
+
+This follows Anthropic's and OpenAI's own guidance for agents and credentials: OS sandboxing, deny-read on credential files, least privilege, and credentials kept outside the agent's boundary with proxy injection. [docs/architecture.md](docs/architecture.md) has the diagrams, data flows, trust boundaries, and a table of each practice, its source, and what pazz does about it.
 
 ## Install
 
@@ -238,8 +265,28 @@ Environment variables:
 
 `PAZZ_PASSPHRASE_STDIN` and `PAZZ_REVEAL` are ignored inside agent sessions.
 
+## Use with care
+
+pazz lowers the risk of using AI agents around credentials. It does not remove it, and no tool can.
+
+- **Agents are not deterministic, and they can be manipulated.** Content they read (code, issues, web pages, tool output) can carry instructions (prompt injection). pazz's boundaries are enforced by the OS and the broker rather than by the model's judgment, but an agent can still misuse whatever it is allowed to reach.
+- **Whatever an agent sees leaves your machine.** Prompts, tool output and file contents go to the model provider and may be kept in transcripts and logs, under that provider's policies.
+  - Don't paste secrets into a chat. Use `pazz insert` in your own terminal.
+  - If a secret did reach a conversation, treat it as exposed and rotate it.
+- **Values used by a command are visible to that command.** Code an agent runs with `pazz run` can read the values it was given, and could send them anywhere its network access allows. Host-tagged tokens under Claude Code are the exception.
+- **Keep access small.**
+  - Prefer `pazz claude` / `pazz codex` over unsandboxed sessions, and keep production environments protected.
+  - Give agents credentials with the least power the task needs: test-mode keys, read-only tokens, short lifetimes, per-project accounts.
+- **Review what agents did.** Check their commits, `pazz git log` for vault changes, and the broker log (`broker.log` in pazz's config directory).
+- **Re-check after upgrades.** Sandbox settings are vendor configuration and change between releases. Re-run `scripts/e2e-agents.sh` after updating Claude Code or Codex.
+- **About pazz itself:**
+  - It was designed and written with substantial help from AI coding agents, and its security reviews so far were AI-assisted, all directed and checked by a human. It has not been independently audited.
+  - It is provided as is, without warranty (see [License](#license)).
+  - Use your own judgment, and common sense, before relying on it for credentials that matter.
+
 ## Security
 
+- [docs/architecture.md](docs/architecture.md): components, data flows, trust boundaries, and the best practices pazz follows, with sources.
 - [SECURITY.md](SECURITY.md): threat model, trust boundaries, controls, known limitations, and how to report a vulnerability.
 - [docs/AUDIT.md](docs/AUDIT.md): material for external reviewers.
 - [docs/sandboxed-agents.md](docs/sandboxed-agents.md): `pazz claude` / `pazz codex`, how they work, examples, limitations.
@@ -266,7 +313,7 @@ Tests never touch your real vaults. Each test gets its own HOME, sockets and git
 | `pazz claude` / `pazz codex` | `launch` |
 | The reference `age` tool reads the vault | `interop` (needs `age` and `expect`) |
 
-CI runs everything on Linux and macOS, builds on Windows, and runs `cargo deny`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+CI runs everything on Linux and macOS, builds on Windows, and runs `cargo deny`. See [CONTRIBUTING.md](CONTRIBUTING.md) and, for how the pieces fit, [docs/architecture.md](docs/architecture.md).
 
 ```
 src/
@@ -274,9 +321,9 @@ src/
   ops.rs       secret commands        runner.rs    `pazz run`, masking
   admin.rs     init, sync, vaults     store.rs     paths, trust pin, metadata
   manifest.rs  signed manifest        crypto.rs    age + Ed25519
-  agent.rs     unlock agent           broker.rs    separate-user broker
+  agent.rs     unlock agent           broker.rs    broker (agent sessions, separate users)
   vault.rs     config, bindings       envs.rs      environments
-  guard.rs     agent detection, hook, agent docs
+  launch.rs    pazz claude / codex    guard.rs     agent detection, hook, agent docs
 ```
 
 ## License

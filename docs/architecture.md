@@ -1,0 +1,221 @@
+# Architecture
+
+How pazz is put together, how secrets move, and where each security decision comes from. For the threat model and the exact list of controls, see [SECURITY.md](../SECURITY.md). For the agent launchers in detail, see [sandboxed-agents.md](sandboxed-agents.md).
+
+- [Goals](#goals)
+- [Components](#components)
+- [Secrets at rest](#secrets-at-rest)
+- [Keys](#keys)
+- [Using a secret](#using-a-secret)
+- [Agent sessions](#agent-sessions)
+- [Sync](#sync)
+- [Trust boundaries](#trust-boundaries)
+- [Best practice, and where it comes from](#best-practice-and-where-it-comes-from)
+- [References](#references)
+
+## Goals
+
+1. **An agent can use a secret without seeing it.** Values reach the programs that need them, never the conversation. Anything in the conversation goes to the model provider and into transcripts.
+2. **An agent's reach follows the work.** It gets the secrets of the project it's working in, in the environments you allow, and nothing else.
+3. **Working with secrets doesn't interrupt you.** Finding, using, creating and storing secrets needs no approval prompts. Only access-rule changes and protected environments do.
+4. **No lock-in.** The vault is a git repo of standard [age](https://age-encryption.org) files. You can recover it without pazz.
+5. **Tampering is detected, not trusted.** Whoever controls the git remote cannot change, roll back or delete secrets unnoticed.
+
+## Components
+
+```mermaid
+flowchart LR
+    subgraph you["Your machine, your user"]
+        cli["pazz CLI"]
+        unlock["Unlock agent<br/>(holds the key in memory)"]
+        broker["Broker<br/>(per agent session)"]
+        store[("Vault<br/>~/.pazz-store<br/>age files + signed manifest")]
+        subgraph sandbox["Agent sandbox (Claude Code / Codex)"]
+            agent["Coding agent"]
+            cmd["Commands it runs<br/>pazz run -- npm test"]
+        end
+    end
+    remote[("Git remote<br/>(e.g. private GitHub repo)")]
+
+    cli -- "decrypt / sign" --> unlock
+    cli -- "read / write" --> store
+    broker -- "decrypt" --> unlock
+    broker -- "read / write" --> store
+    agent --> cmd
+    cmd -- "only route to secrets<br/>(unix socket)" --> broker
+    store <-- "pazz sync<br/>(verified)" --> remote
+
+    cmd -. "denied by the sandbox" .-x store
+    cmd -. "refused: sandboxed caller" .-x unlock
+```
+
+| Component | Source | Role |
+|---|---|---|
+| CLI | `main.rs`, `cli.rs`, `ops.rs`, `admin.rs` | every command |
+| Store | `store.rs`, `manifest.rs` | paths, names, metadata, the signed manifest, the trust pin |
+| Crypto | `crypto.rs` | age encryption, the passphrase-wrapped key, the Ed25519 signing key |
+| Unlock agent | `agent.rs` | holds the decrypted key for a TTL; decrypts and signs over a unix socket; refuses sandboxed callers |
+| Runner | `runner.rs` | `pazz run`: secrets as environment variables, output masking |
+| Broker | `broker.rs` | serves an agent that must not touch the vault: releases and stores secrets by policy |
+| Launchers | `launch.rs` | `pazz claude` / `pazz codex`: sandbox configuration and a per-session broker |
+| Guards | `guard.rs`, `envs.rs` | agent detection, protected environments, the PreToolUse hook (best effort) |
+| Vaults | `vault.rs` | config, directory bindings, scope names |
+
+## Secrets at rest
+
+```
+~/.pazz-store/                       a git repo
+├── .age-recipients                  who can decrypt (public keys); nearest one up the tree applies
+├── .pazz-signers                    who can sign the manifest (Ed25519 public keys)
+├── .pazz-manifest                   every entry's hash and per-device version clocks
+├── .pazz-manifest.sig               Ed25519 signature over the manifest
+├── .identity.age                    your key, encrypted with your passphrase (scrypt)
+└── Projects/myapp/
+    ├── db-url.age                   the secret: an age file
+    ├── db-url.meta                  keywords, description, hosts (plaintext, signed)
+    └── @prod/
+        ├── .age-recipients          optional: prod readable by other keys only
+        └── db-url.age
+```
+
+- **Confidentiality** comes from age: X25519 recipients, ChaCha20-Poly1305.
+- **Integrity** comes from the manifest. It lists the SHA-256 of every entry and its metadata, plus a version clock per device, and is signed with a key derived from your age key.
+- **Trust changes are pinned.** Each machine pins a digest of the recipients and signers files and the root `.gitattributes`. A change from outside stops pazz until you review it with `pazz trust`.
+- **What's visible:** names, directory layout, keywords, descriptions and sizes are plaintext to anyone with the repo. Values are not.
+
+## Keys
+
+```mermaid
+flowchart TD
+    pass["Your passphrase"] -- "scrypt (work factor 18)" --> wrapped[".identity.age"]
+    wrapped -- "pazz unlock" --> key["age X25519 identity<br/>(in the unlock agent's memory only)"]
+    key -- "decrypts" --> entries["*.age entries"]
+    key -- "SHA-256('pazz-sign-v1' ‖ key)" --> sign["Ed25519 signing key"]
+    sign -- "signs" --> manifest[".pazz-manifest.sig"]
+```
+
+- The unlock agent receives the key over stdin, never through arguments, environment or disk.
+- It blocks core dumps and debugger attach, and expires on wall-clock time.
+- It only signs messages with the manifest's domain prefix.
+- It refuses callers inside an OS sandbox (`sandbox_check` on macOS; `no_new_privs` or foreign namespaces on Linux).
+
+## Using a secret
+
+```mermaid
+sequenceDiagram
+    participant U as You or the agent
+    participant P as pazz run
+    participant A as Unlock agent
+    participant C as Your command
+    U->>P: pazz run -- npm test (in ~/Projects/myapp)
+    P->>P: scope = Projects/myapp, plus parents, with the environment overlaid
+    P->>P: verify each entry against the signed manifest
+    P->>A: decrypt
+    A-->>P: plaintext (in memory)
+    P->>C: start with DB_URL=… in its environment
+    C-->>P: output
+    P-->>U: output with every value (and its base64, hex, URL and JSON forms) replaced by ***
+```
+
+The secret is exported as an environment variable named after it (`db-url` becomes `DB_URL`). Names that would change how programs run, such as `PATH`, `LD_*`, `NODE_OPTIONS` or proxy and CA variables, are never exported.
+
+## Agent sessions
+
+`pazz claude` and `pazz codex` start the agent inside the vendor's own OS sandbox. pazz configures that sandbox so that a per-session broker is the only way to secrets.
+
+```mermaid
+sequenceDiagram
+    participant H as You
+    participant L as pazz claude
+    participant B as Broker (outside sandbox)
+    participant S as Claude Code (sandboxed commands)
+    participant X as Sandbox proxy
+    participant API as api.stripe.com
+    H->>L: pazz claude (in ~/Projects/myapp)
+    L->>L: unlock if needed (asks once, before the agent starts)
+    L->>B: start: --allow ~/Projects/myapp, unprotected environments, --no-hosted
+    L->>S: start with --settings: deny vault/config/key, allow broker socket only,<br/>mask STRIPE_KEY for api.stripe.com, PAZZ_BROKER=socket
+    S->>B: pazz run -- npm test
+    B-->>S: this scope's values (never prod, never other projects)
+    S->>B: pazz generate -q session-secret
+    B-->>S: "stored Projects/myapp/session-secret" (no value)
+    S->>X: curl -H "Authorization: Bearer $STRIPE_KEY" (a placeholder)
+    X->>API: same request, real key swapped in
+    S--xB: pazz show db-url: not available through the broker
+    H->>L: quit the agent
+    L->>B: stop, then remove socket and settings
+```
+
+What the agent can do through the broker: `run`, `ls`, `find`, `info`, `generate`, `insert`, `tag` (keywords and description) and `rm` (single entries). These work only for its directory's scope and allowed environments. No operation returns a value.
+
+For agents without a sandbox, or for kernel-level separation, the same broker can serve an agent running as a separate OS user ([agent-isolation.md](agent-isolation.md)). If you start an agent directly, pazz still detects the session and applies best-effort guards: a reveal gate, scope confinement, protected environments and a PreToolUse hook. Those are guards against accidents and prompt injection, not a boundary.
+
+## Sync
+
+```mermaid
+sequenceDiagram
+    participant L as This machine
+    participant R as Git remote
+    L->>R: git fetch
+    L->>L: verify the remote manifest's signature (current signers)
+    L->>L: refuse if its clocks are older than what this machine already acknowledged (rollback)
+    L->>L: expected = three-way merge of base, local, remote manifests
+    L->>R: git rebase
+    L->>L: refuse if recipients, signers or .gitattributes changed (trust pin)
+    L->>L: hash every file on disk, which must equal expected exactly
+    alt anything differs
+        L->>L: reset to the state before the sync, nothing changed
+    else all match
+        L->>L: sign the merged manifest
+        L->>R: git push
+    end
+```
+
+The same secret changed differently on two machines is reported, never merged silently. `pazz sync --prefer local|remote` settles it.
+
+## Trust boundaries
+
+| Boundary | Enforced by | Holds against |
+|---|---|---|
+| Vault contents vs. anyone with the repo | age encryption | reading values |
+| Vault state vs. whoever controls the git remote | signed manifest, version clocks, trust pin, verified sync | changing, rolling back or deleting secrets; adding recipients or signers |
+| Key vs. other local users | 0700 directories, 0600 socket, peer checks | using your unlocked key |
+| Key and vault vs. a sandboxed agent | the agent's OS sandbox (deny-read, socket allow-list) and the unlock agent's sandbox check | reading the vault, the key or other projects; protected environments |
+| Host-tagged token vs. a sandboxed agent (Claude Code) | Claude Code's credential masking and TLS-terminating proxy | the token entering the sandbox at all |
+| Agent vs. other users' files | a separate OS user, with the broker (optional) | everything the kernel separates |
+| Values vs. an agent running unsandboxed as you | best-effort guards only | accidents and prompt injection, **not** a determined agent |
+
+## Best practice, and where it comes from
+
+| Practice | Recommended by | How pazz applies it | What remains |
+|---|---|---|---|
+| Keep credentials outside the agent's security boundary; inject them through a proxy | Anthropic, [Securely deploying AI agents](https://code.claude.com/docs/en/agent-sdk/secure-deployment) (credential management, "the proxy pattern") | The broker runs outside the sandbox. Host-tagged tokens reach Claude Code only as `mask` credentials, which its proxy injects per host. | Values used through `pazz run` are inside the commands the agent starts. That is inherent to letting code use them. |
+| Run agent commands in an OS sandbox with filesystem and network restrictions | Anthropic, [Sandboxing](https://code.claude.com/docs/en/sandboxing); OpenAI, [Codex agent approvals & security](https://developers.openai.com/codex/agent-approvals-security) | `pazz claude` and `pazz codex` always start the agent sandboxed (`failIfUnavailable`, no unsandboxed retries; a Codex permission profile). | Codex needs sandbox networking enabled to reach the broker socket. |
+| Deny reads of credential files, not only through tools but at the OS level | Anthropic, Sandboxing (`filesystem.denyRead`, `credentials.files`); OpenAI, [Codex config reference](https://developers.openai.com/codex/config-reference) (permission profiles, `"deny"`) | The vault, the config and the unlock sockets are denied in the sandbox. For Claude, `permissions.deny` also covers its file tools, which run outside the sandbox. | |
+| Keep secrets out of the agent's subprocess environment | Anthropic, Sandboxing (`credentials.envVars`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`); OpenAI, config reference (`shell_environment_policy`) | Secrets are injected per command by `pazz run`, never into the agent's session. Codex sessions set `ignore_default_excludes = false`. | |
+| Least privilege: only what the task needs | Anthropic, Securely deploying AI agents ("least privilege"); [OWASP Top 10 for LLM applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/) (excessive agency) | Scope by directory; environments with `prod` protected; the broker serves one directory. | Within its scope, an agent can overwrite and remove unprotected secrets (git history keeps them). |
+| Assume prompt injection; don't rely on the model to refuse | Anthropic, Securely deploying AI agents (threat model); Simon Willison, [The lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/) | The boundaries are enforced by the OS and by pazz's broker, not by instructions. The guards and `AGENTS.md` text are a convenience on top. | An agent with network access can still send the values its commands use to allowed hosts. |
+| Log access without logging secrets | Anthropic, Securely deploying AI agents (proxy logging) | The broker logs every release and change, by name only. | |
+| Never print secrets into the conversation | Both vendors' guidance on transcripts and telemetry ("treat tool arguments and outputs as sensitive") | No broker operation returns a value. `run` output is masked, including common encodings. | Masking can't catch arbitrary transformations; the sandbox, not masking, is the boundary. |
+| Use a standard, reviewed encryption format; don't invent crypto | [age specification](https://age-encryption.org/v1) | Every entry is an age file. `tests/interop.rs` proves the reference tool decrypts the vault. | The Rust `age` crate is 0.x and brings in a large dependency tree (see SECURITY.md). |
+| Treat the sync remote as untrusted | Standard supply-chain practice | Signed manifest, rollback detection, trust pin, verify-before-accept sync. | Trust on first use for `init --remote`. |
+
+## References
+
+**Anthropic**
+- [Claude Code: Sandboxing](https://code.claude.com/docs/en/sandboxing): `sandbox.filesystem`, `sandbox.network.allowUnixSockets`, `sandbox.credentials` (deny and mask), `tlsTerminate`, what runs outside the sandbox.
+- [Securely deploying AI agents](https://code.claude.com/docs/en/agent-sdk/secure-deployment): threat model, security boundaries, least privilege, the proxy pattern for credentials.
+- [Claude Code security](https://code.claude.com/docs/en/security) and [permissions](https://code.claude.com/docs/en/permissions).
+- [sandbox-runtime](https://github.com/anthropics/sandbox-runtime): the sandbox Claude Code uses.
+
+**OpenAI**
+- [Codex: agent approvals & security](https://developers.openai.com/codex/agent-approvals-security): sandbox modes, network access, approval policies.
+- [Codex configuration reference](https://developers.openai.com/codex/config-reference): permission profiles (`permissions.<name>.filesystem`, `"deny"`), `shell_environment_policy`, unix sockets, `-c` overrides.
+- [Codex hooks](https://developers.openai.com/codex/hooks): `PreToolUse`.
+
+**General**
+- [age v1 specification](https://age-encryption.org/v1).
+- [OWASP Top 10 for LLM applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/).
+- Simon Willison, [The lethal trifecta for AI agents](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/).
+
+These documents change as the agents change. pazz was last checked against them, and end to end against Claude Code 2.1.322 and Codex 0.159.1, in November 2026 ([sandboxed-agents.md](sandboxed-agents.md#last-verified)).

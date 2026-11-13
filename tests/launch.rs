@@ -294,6 +294,7 @@ fn flags_and_settings_that_would_open_the_sandbox_are_refused() {
         &["claude", "--", "--dangerously-skip-permissions"],
         &["claude", "--", "--permission-mode", "bypassPermissions"],
         &["codex", "--", "--yolo"],
+        &["codex", "--", "exec", "--dangerously-bypass-hook-trust", "hi"],
         &["codex", "--", "--sandbox", "danger-full-access"],
         &["codex", "--", "exec", "-c", "sandbox_mode=\"danger-full-access\"", "hi"],
         &["codex", "--", "-c", "permissions.pazz.network.enabled=false"],
@@ -508,4 +509,82 @@ exit 0"#,
         "from-dotenv"
     );
     assert!(read(out.join("err")).contains("protected environment"));
+}
+
+/// A stand-in dialog that clicks `button` and records each question.
+fn approver(e: &Env, button: &str) -> PathBuf {
+    let dbin = e.dir("approvebin");
+    fs::create_dir_all(&dbin).unwrap();
+    let log = e.dir("asked");
+    for name in ["osascript", "zenity"] {
+        let body = if name == "zenity" && button == "Allow once" {
+            format!("echo x >> {}; exit 0", log.display())
+        } else if button == "Deny" {
+            format!("echo x >> {}; exit 1", log.display())
+        } else {
+            format!("echo x >> {}; echo '{button}'", log.display())
+        };
+        fs::write(dbin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(dbin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    dbin
+}
+
+#[test]
+fn with_confirm_each_release_waits_for_the_person() {
+    for (button, runs_ok, asked) in [("Deny", 0, 2), ("Allow once", 2, 2), ("Allow for session", 2, 1)] {
+        let e = seeded();
+        let dbin = approver(&e, button);
+        let (bin, out) = fake(
+            &e,
+            "claude",
+            r#"pazz run -- true >> $OUT/run 2>&1 && echo ran >> $OUT/run
+pazz run -- true >> $OUT/run 2>&1 && echo ran >> $OUT/run
+exit 0"#,
+        );
+        let path = format!(
+            "{}:{}:{}",
+            bin.display(),
+            dbin.display(),
+            std::env::var("PATH").unwrap()
+        );
+        let o = e.raw_env(
+            &e.dir("proj/app"),
+            &["claude", "--confirm"],
+            None,
+            &[("PATH", &path), ("DISPLAY", ":0")],
+        );
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let run = read(out.join("run"));
+        assert_eq!(run.matches("ran").count(), runs_ok, "{button}: {run}");
+        assert_eq!(read(e.dir("asked")).lines().count(), asked, "{button}");
+        if runs_ok == 0 {
+            assert!(run.contains("declined"), "{run}");
+        }
+    }
+}
+
+#[test]
+fn codex_gets_the_prompt_guard_and_refuses_bypassing_hook_trust() {
+    let e = seeded();
+    let (bin, out) = fake(&e, "codex", "");
+    assert!(launch(&e, &bin, &["codex"]).ok);
+    let args = read(out.join("args"));
+    assert!(
+        args.contains("hooks.UserPromptSubmit") && args.contains("hooks.PreToolUse"),
+        "{args}"
+    );
+    assert!(!args.contains("bypass-hook-trust"));
+}
+
+#[test]
+fn needs_works_through_the_broker() {
+    let e = seeded();
+    fs::write(e.dir("proj/app/.pazz-needs"), "db-url\napi-token\nmissing-one\n").unwrap();
+    let (bin, out) = fake(&e, "claude", "pazz needs > $OUT/needs 2>&1; echo $? >> $OUT/needs");
+    assert!(launch(&e, &bin, &["claude"]).ok);
+    let n = read(out.join("needs"));
+    // api-token is host-tagged: the broker withholds it, Claude Code provides it as a variable
+    assert!(n.contains("ok       DB_URL") && n.contains("ok       API_TOKEN"), "{n}");
+    assert!(n.contains("MISSING  MISSING_ONE") && n.trim_end().ends_with('1'), "{n}");
 }

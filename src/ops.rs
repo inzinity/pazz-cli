@@ -100,6 +100,12 @@ pub fn describe(path: &str) -> String {
     if !m.description.is_empty() {
         out += &format!("  {}", guard::clean(&m.description));
     }
+    if !m.expires.is_empty() {
+        out += &format!("  (expires {})", guard::clean(&m.expires));
+    }
+    if !m.exposed.is_empty() {
+        out += &format!("  (EXPOSED: {})", guard::clean(&m.exposed));
+    }
     out
 }
 
@@ -150,8 +156,30 @@ pub fn check_host(h: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn tag(name: &str, keywords: &[String], description: Option<String>, remove: bool, hosts: &[String]) -> Result<()> {
+pub fn tag(
+    name: &str,
+    keywords: &[String],
+    description: Option<String>,
+    remove: bool,
+    hosts: &[String],
+    expires: Option<String>,
+    exposed: Option<String>,
+) -> Result<()> {
     let p = scoped(store::resolve_any(name)?)?;
+    if expires.is_some() || exposed.is_some() {
+        let mut m = store::read_meta(&p);
+        if let Some(d) = expires {
+            if d != "none" && store::parse_date(&d).is_none() {
+                bail!("{} is not a date (YYYY-MM-DD)", guard::clean(&d));
+            }
+            m.expires = if d == "none" { String::new() } else { d };
+        }
+        if let Some(w) = exposed {
+            check_meta(&[], Some(&w), None)?;
+            m.exposed = format!("{}: {}", store::date_string(store::today()), w);
+        }
+        store::write_meta(&p, &m)?;
+    }
     if !hosts.is_empty() {
         // where a masked secret may be sent is an access decision
         guard::require_human("tag --host")?;
@@ -240,6 +268,7 @@ pub fn edit(name: &str) -> Result<()> {
         return Ok(());
     }
     store::write(&t, &new)?;
+    store::rotated(&t)?;
     store::commit(&format!("edit {t}"));
     Ok(())
 }
@@ -325,6 +354,56 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
     Ok(value)
 }
 
+pub enum Approval {
+    Deny,
+    Once,
+    Session,
+}
+
+/// Asks the person to approve a release, in a dialog outside the agent's reach. Anything but a clear
+/// yes (no desktop, closed, timed out) is a no.
+pub fn ask_approval(msg: &str) -> Approval {
+    let (once, session) = ("Allow once", "Allow for session");
+    let mut c = if cfg!(target_os = "macos") {
+        let mut c = Command::new("osascript");
+        c.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "set r to display dialog (item 1 of argv) with title \"pazz\" buttons {\"Deny\", \"Allow once\", \"Allow for session\"} default button \"Deny\" cancel button \"Deny\" giving up after 120",
+            "-e",
+            "if gave up of r then return \"Deny\"",
+            "-e",
+            "return button returned of r",
+            "-e",
+            "end run",
+            msg,
+        ]);
+        c
+    } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let mut c = Command::new("zenity");
+        c.args(["--question", "--title=pazz", "--timeout=120", "--cancel-label=Deny"])
+            .arg(format!("--ok-label={once}"))
+            .arg(format!("--extra-button={session}"))
+            .arg(format!("--text={msg}"));
+        c
+    } else {
+        return Approval::Deny;
+    };
+    let Ok(out) = c.stdin(Stdio::null()).stderr(Stdio::null()).output() else {
+        return Approval::Deny;
+    };
+    let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if answer == session {
+        Approval::Session
+    } else if answer == once || (out.status.success() && answer.is_empty()) {
+        // zenity says "Allow once" by exiting 0 with nothing on stdout
+        Approval::Once
+    } else {
+        Approval::Deny
+    }
+}
+
 /// `pazz request`: an agent asks for a value it needs; the person types it into a dialog.
 pub fn request(name: &str, force: bool, keywords: &[String], description: Option<String>) -> Result<()> {
     let t = scoped(store::target(name)?)?;
@@ -344,6 +423,7 @@ pub fn request(name: &str, force: bool, keywords: &[String], description: Option
 pub fn store_value(t: &str, value: &str, keywords: &[String], description: Option<String>, verb: &str) -> Result<()> {
     check_meta(keywords, description.as_deref(), Some(value))?;
     store::write(t, value.as_bytes())?;
+    store::rotated(t)?;
     apply_meta(t, keywords, description, Some(value))?;
     store::commit(&format!("{verb} {t}"));
     Ok(())
@@ -386,6 +466,7 @@ pub fn generate(
     };
     check_meta(keywords, description.as_deref(), Some(&pw))?;
     store::write(&t, content.as_bytes())?;
+    store::rotated(&t)?;
     apply_meta(&t, keywords, description, Some(&pw))?;
     store::commit(&format!("generate {t}"));
     if clip {

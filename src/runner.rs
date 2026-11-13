@@ -140,7 +140,17 @@ pub fn run_with_secrets(cmd: &[String], mask: bool, only: &[String]) -> Result<(
             "cannot read the vault ({e}); inside an agent sandbox pazz works through the session's broker (PAZZ_BROKER)"
         );
     }
-    let secrets: Vec<(String, Zeroizing<String>)> = select(scope_entries(&store::scope_prefix(), "")?, only)?
+    let all = scope_entries(&store::scope_prefix(), "")?;
+    if only.is_empty() {
+        crate::needs::warn(&all.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
+    }
+    let entries = select(all, only)?;
+    for (k, p) in &entries {
+        for w in store::warnings(p, k) {
+            eprintln!("[pazz] {w}");
+        }
+    }
+    let secrets: Vec<(String, Zeroizing<String>)> = entries
         .into_iter()
         .map(|(k, p)| Ok((k, value(&p)?)))
         .collect::<Result<_>>()?;

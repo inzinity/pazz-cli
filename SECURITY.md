@@ -97,6 +97,8 @@ What the manifest guarantees:
 - **Host-tagged secrets (Claude Code):** the broker withholds them (`--no-hosted`). They are passed to Claude Code itself as `mask` credentials whose `injectHosts` are the tagged hosts. Setting a host requires a human.
 - **What the agent can do through the broker:** `find`, `info`, `ls`, `generate`, `insert`, `request`, `import` (the client reads the file, the broker stores each value), `tag` (keywords and description only) and `rm` (single entries). `run --only` narrows what the broker releases.
 - **`request`:** the broker, outside the sandbox, shows a native dialog (macOS `osascript`, Linux `zenity`) with the entry's name and the agent's description, passed as data, never as script. The value goes to the vault, never back. The agent writes the description, so it could word it as a passphrase prompt: pazz refuses a value that unlocks any of your vaults. The dialog times out after five minutes, and the session's other requests wait meanwhile.
+- **`--confirm`** (`pazz claude`, `pazz codex`, `pazz container`): each release waits for you in a desktop dialog that shows the command and the names, before anything is decrypted. "Allow for session" approves those names until the session ends. No desktop, a closed dialog or two minutes without an answer means no. A process that can drive your desktop (accessibility permissions) could click it; the sandboxes deny that to agents.
+- **`.pazz-needs`** is read from the project, so it is untrusted: it holds names only, which pazz validates. It is used to report what's missing and never selects a vault, scope, environment or value.
 - **Prompt guard:** a `UserPromptSubmit` hook stops a message containing a known token format, a private key or a URL with a password before it reaches the model. It matches patterns only; it never decrypts or compares with stored values.
   - Names are relative to the session's directory and may not carry an `@env` part.
   - The environment comes only from an allowed `--env`.
@@ -105,6 +107,7 @@ What the manifest guarantees:
 
 ### Finding and undoing exposure
 - **`pazz scan`** decrypts every secret of the vault to search files, staged changes or agent transcripts for their values and encodings (8+ characters). It prints names and file paths only, skips the vault itself, and refuses to run in an agent session.
+- **Exposure and expiry** are recorded in the entry's metadata (signed, plaintext): a date and your note. pazz warns when such a secret is used, and clears the exposure when a new value is stored. `pazz scan --agents` records values found in transcripts. Keep notes free of secrets; pazz refuses ones that look like one.
 - **`pazz restore`** accepts a version only if the signed manifest at that commit covers that exact ciphertext, verified with the signers you trust now. A commit pushed into history with an unsigned value can't be restored. It is human-only.
 
 ### Dev containers (`pazz container`)

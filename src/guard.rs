@@ -139,6 +139,7 @@ const SAFE_SUBCOMMANDS: &[&str] = &[
     "add",
     "request",
     "import",
+    "needs",
     "generate",
     "rm",
     "remove",
@@ -561,10 +562,11 @@ Secrets for this project are managed by `pazz`. Never print, echo, log or ask fo
 - Environments: values can differ per environment (`dev`, `test`, …). `pazz run --env test -- <command>` picks one; without `--env` the directory's default is used (`pazz env ls`). `pazz info <name>` lists which environments a secret exists in. Protected environments such as `prod` are refused for agents: ask the user
 - Create: `pazz generate -q <name> -k <keywords> -d "<what it is for>"` (never prints the value; add `--env dev` to create it for one environment only)
 - Need a value only the user has (an API key, a password): `pazz request <name> -d "<what it is for>"` shows the user a dialog; what they type goes straight to the vault and you never see it. Then use it through `pazz run`
+- What this project needs: `pazz needs` lists the secrets named in its `.pazz-needs` file and which are missing; `pazz request` the missing ones
 - Project has a `.env` file: `pazz import` moves its values into the vault (`.env.<env>` files into that environment) without you reading them; then suggest deleting the file
 - Check: `pazz verify`, `pazz status`
 
-Sandboxed sessions (`PAZZ_BROKER` is set): `run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `tag` and `rm` work for this directory and the environments you may use; names are relative to this directory. When the user gives you a value to keep, store it at once with `printf '%s' '<value>' | pazz insert <name>` and from then on use it only through `pazz run`. Variables that hold a placeholder instead of a value are swapped for the real value by the sandbox proxy on requests to their hosts: use them in requests as normal, don't try to print or decode them.
+Sandboxed sessions (`PAZZ_BROKER` is set): `run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `needs`, `tag` and `rm` work for this directory and the environments you may use; names are relative to this directory. When the user gives you a value to keep, store it at once with `printf '%s' '<value>' | pazz insert <name>` and from then on use it only through `pazz run`. Variables that hold a placeholder instead of a value are swapped for the real value by the sandbox proxy on requests to their hosts: use them in requests as normal, don't try to print or decode them.
 
 Rules: stay in this directory (pazz picks the vault and scope from it); never pass `--vault`, `--no-mask`, or `PAZZ_*` variables; don't use `pazz show`, `grep` or `edit` (they are refused for agents). If pazz says "locked", ask the user to run `pazz unlock`. If a secret is missing, `pazz request` it; don't invent placeholders. Where the project has protected environments such as `prod`, write environment values (`--env dev`), not shared ones.
 "#;

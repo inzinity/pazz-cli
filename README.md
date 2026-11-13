@@ -230,12 +230,14 @@ Start the agent through pazz:
 ```sh
 cd ~/Projects/myapp
 pazz claude                 # or: pazz codex; anything after -- goes to the agent
+pazz claude --confirm       # approve each release in a dialog: once, or for the rest of the session
 ```
 
 The agent runs inside its OS sandbox. Without prompting you, it can:
 - find, use, create, store, tag and remove this project's secrets (`pazz find`, `info`, `run`, `generate -q`, `insert`, `tag`, `rm`);
 - move the project's `.env` files into the vault (`pazz import`), without reading them into its context;
 - ask you for a value only you have (`pazz request stripe-key -d "test mode key"`): you type it into a pazz dialog outside the sandbox, and it goes straight to the vault. pazz refuses to store your vault passphrase this way, whatever the dialog was made to say;
+- see what the project needs and what's missing (`pazz needs`, from a `.pazz-needs` file of names you commit with the code);
 - do all of that only for this directory's scope and unprotected environments. Where a protected environment such as `prod` would inherit a shared value, it changes environment values only.
 
 It never gets a stored value back.
@@ -332,6 +334,17 @@ printf '#!/bin/sh\nexec pazz scan --staged\n' > .git/hooks/pre-commit && chmod +
 
 `pazz scan` decrypts your secrets and looks for their actual values, and their base64, URL and reversed forms. A hit is real, not a guess. It prints file names and secret names, never values, and only you can run it, never an agent. Rotate whatever it finds in a commit, a shared file or a transcript.
 
+Track the life of a credential:
+
+```sh
+pazz tag stripe-key --expires 2027-03-31     # pazz run warns two weeks ahead, and after
+pazz tag stripe-key --exposed "pasted in a ticket"   # warns on every use until you store a new value
+```
+
+`pazz scan --agents` marks what it finds in a transcript as exposed, since a model has seen it. `pazz doctor` lists everything exposed or expiring.
+
+A project can name the secrets it needs in a `.pazz-needs` file (names only, one per line, `# comments` for what each is for). `pazz needs` shows which are missing, `pazz run` says so before a command fails for lack of one, and an agent can `pazz request` them. The file never chooses a vault, scope or value.
+
 When a value was overwritten, by you or an agent:
 
 ```sh
@@ -383,7 +396,8 @@ rm key.txt
 | `request NAME [-f] [-k] [-d]` | ask the person at this machine for a value in a dialog; for agents |
 | `generate NAME [LEN] [-n] [-c] [-i] [-f] [-q] [-k] [-d]` | random secret |
 | `edit NAME` | `$EDITOR` on a private temp file |
-| `find`, `grep`, `info`, `tag [-r] [--host H]` | discovery; `--host` limits where a masked secret may be sent |
+| `find`, `grep`, `info`, `tag [-r] [--host H] [--expires D] [--exposed W]` | discovery and metadata; `--host` limits where a masked secret may be sent |
+| `needs` | the secrets `.pazz-needs` names, and which are missing |
 | `rm [-r] [-f]`, `mv`, `cp` | manage (metadata follows) |
 | `run [--only NAME…] [--no-mask] -- CMD` | run with the scope's secrets (or only those named) as env vars |
 | `scan [PATH…] [--staged] [--agents]` | find stored values in files, commits about to happen, agent transcripts |
@@ -393,8 +407,8 @@ rm key.txt
 | `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; verified sync |
 | `trust [-y]`, `resign [-y]`, `verify` | review trust changes; re-sign after review; check integrity |
 | `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
-| `claude [--allow-env E] [-- ARGS]`, `codex [--allow-env E] [-- ARGS]` | start the agent sandboxed, with a private broker |
-| `container [NAME] [--allow-env E] [--background] [--wait]` | serve this project's secrets to its dev container |
+| `claude [--allow-env E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |
+| `container [NAME] [--allow-env E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |
 | `deploy add NAME --path P [--out F]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder (you, on your machine) |
 | `deploy serve [--socket S] [--for UID]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`) |
 | `broker --for USER --allow DIR… [--allow-env E] [--include-parents] [--confirm] [--no-hosted]` | serve an agent running as another OS user |
@@ -471,7 +485,7 @@ Tests never touch your real vaults. Each test gets its own HOME, sockets and git
 | Manifest, rollback, deletion, merges | `rollback` |
 | Separate-user isolation | `broker` |
 | One regression test per security finding | `audit` |
-| import, request, scan, prompt guard, doctor, history | `features` |
+| import, request, scan, prompt guard, needs, expiry and exposure, doctor, history | `features` |
 | `pazz claude` / `pazz codex` | `launch` |
 | `pazz container` and the relay | `container` |
 | Deployments: machine keys, sidecar, revocation | `deploy` |
@@ -491,7 +505,7 @@ src/
   container.rs pazz container, relay  deploy.rs    pazz deploy: machine keys, sidecar
   guard.rs     agent detection, hook, agent docs
   dotenv.rs    pazz import            scan.rs      pazz scan
-  doctor.rs    pazz doctor
+  doctor.rs    pazz doctor            needs.rs     .pazz-needs
 ```
 
 ## License

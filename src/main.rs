@@ -15,6 +15,7 @@ mod guard;
 #[cfg(unix)]
 mod launch;
 mod manifest;
+mod needs;
 mod ops;
 #[cfg(unix)]
 mod peer;
@@ -91,6 +92,16 @@ fn run() -> Result<()> {
                 broker::client_run(&sock, &cmd, !no_mask, cli.environment.as_deref(), only)
             }
             Some(Cmd::Ls { .. }) | None => broker::client(&sock, req("ls")),
+            Some(Cmd::Needs) => needs::report(
+                &broker::call(
+                    &sock,
+                    &broker::Req {
+                        cwd: std::env::current_dir()?,
+                        ..req("names")
+                    },
+                )?
+                .names,
+            ),
             Some(Cmd::Find { pattern }) => broker::client(
                 &sock,
                 broker::Req {
@@ -145,6 +156,8 @@ fn run() -> Result<()> {
                 description,
                 remove: false,
                 hosts,
+                expires: None,
+                exposed: None,
             }) if hosts.is_empty() => broker::client(
                 &sock,
                 broker::Req {
@@ -179,7 +192,7 @@ fn run() -> Result<()> {
             Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
             Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
             _ => anyhow::bail!(
-                "with PAZZ_BROKER set, pazz can run, ls, find, info, generate, insert, request, import, tag (keywords and description) and rm (single entries); values are never shown"
+                "with PAZZ_BROKER set, pazz can run, ls, find, info, generate, insert, request, import, needs, tag (keywords and description) and rm (single entries); values are never shown"
             ),
         };
     }
@@ -239,6 +252,12 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Status) => status(),
+        Some(Cmd::Needs) => needs::report(
+            &runner::scope_entries(&store::scope_prefix(), "")?
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect::<Vec<_>>(),
+        ),
         Some(Cmd::Doctor) => doctor::doctor(),
         Some(Cmd::Vault { cmd }) => vault_cmd(cmd),
         Some(Cmd::Bind { vault: name, path }) => {
@@ -313,7 +332,9 @@ fn run() -> Result<()> {
             description,
             remove,
             hosts,
-        }) => tag(&name, &keywords, description, remove, &hosts),
+            expires,
+            exposed,
+        }) => tag(&name, &keywords, description, remove, &hosts, expires, exposed),
         Some(Cmd::Info { name }) => {
             let p = scoped(store::resolve_any(&name)?)?;
             println!("{}{}", guard::clean(&p), describe(&p));
@@ -450,6 +471,7 @@ fn run() -> Result<()> {
             users,
             allow,
             confirm,
+            confirm_dialog,
             include_parents,
             allow_env,
             socket,
@@ -459,7 +481,11 @@ fn run() -> Result<()> {
         }) => broker::serve(broker::Options {
             users,
             allow,
-            confirm,
+            confirm: match (confirm, confirm_dialog) {
+                (_, true) => broker::Confirm::Dialog,
+                (true, _) => broker::Confirm::Terminal,
+                _ => broker::Confirm::Off,
+            },
             include_parents,
             allow_env,
             socket,
@@ -468,9 +494,17 @@ fn run() -> Result<()> {
             lock_on_exit,
         }),
         #[cfg(unix)]
-        Some(Cmd::Claude { allow_env, args }) => launch::run(launch::Kind::Claude, &allow_env, &args),
+        Some(Cmd::Claude {
+            allow_env,
+            confirm,
+            args,
+        }) => launch::run(launch::Kind::Claude, &allow_env, confirm, &args),
         #[cfg(unix)]
-        Some(Cmd::Codex { allow_env, args }) => launch::run(launch::Kind::Codex, &allow_env, &args),
+        Some(Cmd::Codex {
+            allow_env,
+            confirm,
+            args,
+        }) => launch::run(launch::Kind::Codex, &allow_env, confirm, &args),
         #[cfg(not(unix))]
         Some(Cmd::Claude { .. } | Cmd::Codex { .. }) => anyhow::bail!("sandboxed agents need macOS or Linux"),
         #[cfg(unix)]
@@ -479,12 +513,14 @@ fn run() -> Result<()> {
             allow_env,
             wait,
             background,
+            confirm,
             lock_on_exit,
         }) => container::connect(container::Options {
             name,
             allow_env,
             wait,
             background,
+            confirm,
             lock_on_exit,
         }),
         #[cfg(not(unix))]

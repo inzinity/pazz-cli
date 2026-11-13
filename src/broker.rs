@@ -56,6 +56,9 @@ pub struct Resp {
     pub env: Vec<(String, Zeroizing<String>)>,
     #[serde(default)]
     pub names: Vec<String>,
+    /// Exposed or expiring secrets among those released: names and dates only
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 pub fn default_socket() -> PathBuf {
@@ -104,10 +107,21 @@ fn peer_uid(s: &UnixStream) -> Result<u32> {
     Ok(cred.uid)
 }
 
+/// Whether releases wait for the person: on the broker's terminal (`pazz broker --confirm`), or in a
+/// dialog when a terminal is busy with the agent (`pazz claude --confirm`, `pazz container --confirm`).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Confirm {
+    Off,
+    Terminal,
+    Dialog,
+}
+
 pub struct Policy {
     pub uids: Vec<u32>,
     pub allow: Vec<PathBuf>,
-    pub confirm: bool,
+    pub confirm: Confirm,
+    /// Names approved "for this session" in the dialog; a release of only these needs no new answer.
+    pub approved: std::sync::Mutex<Vec<String>>,
     /// Also release secrets from scopes above the allowed directories (e.g. shared parent credentials).
     pub include_parents: bool,
     /// Environments the agent may ask for; none means shared values only.
@@ -127,7 +141,7 @@ pub struct Policy {
 pub struct Options {
     pub users: Vec<String>,
     pub allow: Vec<PathBuf>,
-    pub confirm: bool,
+    pub confirm: Confirm,
     pub include_parents: bool,
     pub allow_env: Vec<String>,
     pub socket: Option<PathBuf>,
@@ -173,6 +187,7 @@ pub fn serve(o: Options) -> Result<()> {
             .map(|d| d.canonicalize().with_context(|| format!("{}", d.display())))
             .collect::<Result<_>>()?,
         confirm: o.confirm,
+        approved: Default::default(),
         include_parents: o.include_parents,
         envs: o.allow_env.clone(),
         no_hosted: o.no_hosted,
@@ -353,16 +368,20 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     };
     match req.op.as_str() {
         "env" => {
-            let secrets: Vec<(String, Zeroizing<String>)> =
-                runner::select(runner::scope_entries(&scope, &floor)?, &req.only)?
-                    .into_iter()
-                    .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
-                    .map(|(k, p)| Ok((k, runner::value(&p)?)))
-                    .collect::<Result<_>>()?;
-            let names: Vec<&str> = secrets.iter().map(|(k, _)| k.as_str()).collect();
-            if policy.confirm && !ask(who, &scope, &req.argv, &names)? {
+            let entries: Vec<(String, String)> = runner::select(runner::scope_entries(&scope, &floor)?, &req.only)?
+                .into_iter()
+                .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
+                .collect();
+            let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+            // decided on names, before anything is decrypted
+            if !approved(policy, who, &scope, &req.argv, &names)? {
                 bail!("the user declined");
             }
+            let notes: Vec<String> = entries.iter().flat_map(|(k, p)| store::warnings(p, k)).collect();
+            let secrets: Vec<(String, Zeroizing<String>)> = entries
+                .iter()
+                .map(|(k, p)| Ok((k.clone(), runner::value(p)?)))
+                .collect::<Result<_>>()?;
             eprintln!(
                 "[pazz broker] {who} vault {} scope {scope:?} env {:?} run {:?}: released {}",
                 vault::current().name,
@@ -373,9 +392,20 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             Ok(Resp {
                 ok: true,
                 env: secrets,
+                notes,
                 ..Default::default()
             })
         }
+        // the variables `env` would release, without values: for `pazz needs`
+        "names" => Ok(Resp {
+            ok: true,
+            names: runner::scope_entries(&scope, &floor)?
+                .into_iter()
+                .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
+                .map(|(k, _)| k)
+                .collect(),
+            ..Default::default()
+        }),
         "ls" => Ok(Resp {
             ok: true,
             names: store::all_secrets(&scope),
@@ -492,6 +522,17 @@ fn answer_fixed(who: &str, req: &Req, folder: &str) -> Result<Resp> {
                 ..Default::default()
             })
         }
+        "names" => Ok(Resp {
+            ok: true,
+            names: store::all_secrets(folder)
+                .into_iter()
+                .filter_map(|s| {
+                    let rest = &s[folder.len() + 1..];
+                    (!rest.contains('/')).then(|| runner::env_name(rest))
+                })
+                .collect(),
+            ..Default::default()
+        }),
         "ls" => Ok(Resp {
             ok: true,
             names: store::all_secrets(folder)
@@ -575,6 +616,33 @@ fn existing(scope: &str, name: &str) -> Result<String> {
     bail!("{} not found in this directory's scope", guard::clean(name))
 }
 
+fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
+    match policy.confirm {
+        Confirm::Off => Ok(true),
+        Confirm::Terminal => ask(who, scope, argv, names),
+        Confirm::Dialog => {
+            let mut ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
+            if names.iter().all(|n| ok.iter().any(|a| a == n)) {
+                return Ok(true);
+            }
+            let msg = format!(
+                "{who} wants to run:\n  {}\n\nwith {}\n(scope {scope}, environment {})",
+                argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>().join(" "),
+                names.join(", "),
+                crate::envs::current().unwrap_or_else(|| "shared only".into())
+            );
+            Ok(match ops::ask_approval(&msg) {
+                ops::Approval::Session => {
+                    ok.extend(names.iter().map(|n| n.to_string()));
+                    true
+                }
+                ops::Approval::Once => true,
+                ops::Approval::Deny => false,
+            })
+        }
+    }
+}
+
 fn ask(who: &str, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
     let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     write!(
@@ -614,6 +682,7 @@ pub(crate) fn call(sock: &Path, req: &Req) -> Result<Resp> {
 
 /// Client side, used when `PAZZ_BROKER` is set (the agent's account has no vaults of its own).
 pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, only: Vec<String>) -> Result<()> {
+    let req_only_empty = only.is_empty();
     let r = call(
         sock,
         &Req {
@@ -625,6 +694,12 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
             ..Default::default()
         },
     )?;
+    for n in &r.notes {
+        eprintln!("[pazz] {}", guard::clean(n));
+    }
+    if req_only_empty {
+        crate::needs::warn(&r.env.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
+    }
     runner::exec(cmd, &r.env, mask)
 }
 

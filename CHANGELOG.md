@@ -11,6 +11,10 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 - Prompt guard: `pazz claude` and `pazz guard claude` add a `UserPromptSubmit` hook that stops a message containing a credential.
 - `pazz run --only NAME…`: release just the named secrets; enforced by the broker in sessions.
 - `pazz doctor`, `pazz history`, `pazz restore` (signed versions only), `pazz log`.
+- `--confirm` for `pazz claude`, `pazz codex` and `pazz container`: approve each release in a dialog, once or for the session, before anything is decrypted.
+- `pazz tag --expires DATE` and `--exposed WHERE`: `pazz run` and the broker warn about expired, expiring and exposed secrets; storing a new value clears the exposure, and `pazz scan --agents` records it.
+- `.pazz-needs` and `pazz needs`: a project names the secrets it needs; pazz says which are missing.
+- `pazz codex` adds the prompt guard too, and refuses `--dangerously-bypass-hook-trust`. Codex runs pazz's hooks once you trust them in Codex.
 - Deployed agents and CI: `pazz deploy add` creates a machine key that can read exactly one folder and writes its token once. `pazz deploy serve` serves that folder to an agent from a sidecar; `pazz deploy run` runs a CI step with it. Deployments are read-only, trust only the signers pinned in their token, and are revoked by `pazz deploy rm`, which re-encrypts.
 - Dev containers: `pazz container` serves a project's secrets to its dev container over the container engine's `exec` pipe; `pazz relay` runs inside. The vault and key never enter the container.
   - Works on macOS (Docker Desktop, podman), Linux, and Windows through WSL2.

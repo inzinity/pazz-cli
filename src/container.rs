@@ -170,6 +170,7 @@ pub struct Options {
     pub allow_env: Vec<String>,
     pub wait: bool,
     pub background: bool,
+    pub confirm: bool,
     pub lock_on_exit: bool,
 }
 
@@ -196,7 +197,12 @@ pub fn connect(o: Options) -> Result<()> {
     let policy = broker::Policy {
         uids: Vec::new(),
         allow: vec![project.clone()],
-        confirm: false,
+        confirm: if o.confirm {
+            broker::Confirm::Dialog
+        } else {
+            broker::Confirm::Off
+        },
+        approved: Default::default(),
         include_parents: false,
         envs: envs.clone(),
         no_hosted: false,
@@ -307,6 +313,9 @@ fn detach(o: &Options, lock: bool, log: &Path) -> Result<()> {
         c.args(["--allow-env", e]);
     }
     // a dev container's initializeCommand runs before the container exists
+    if o.confirm {
+        c.arg("--confirm");
+    }
     c.arg("--wait");
     if lock {
         c.arg("--lock-on-exit");

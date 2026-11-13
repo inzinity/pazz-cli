@@ -262,7 +262,8 @@ pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
     let policy = broker::Policy {
         uids: users.iter().map(|u| broker::uid_of(u)).collect::<Result<_>>()?,
         allow: Vec::new(),
-        confirm: false,
+        confirm: broker::Confirm::Off,
+        approved: Default::default(),
         include_parents: false,
         envs: Vec::new(),
         no_hosted: false,

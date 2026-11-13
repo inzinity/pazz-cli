@@ -100,7 +100,7 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.credentials.envVars` | one `mask` entry per host-tagged secret, with its hosts as `injectHosts` |
 | `sandbox.network.tlsTerminate`, `allowedDomains` | set when there are host-tagged secrets |
 | `permissions.deny` | `Read`/`Edit` of the same paths and of `/proc`: Claude's file tools run outside the sandbox |
-| `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `tag`, `rm`, `--env …` |
+| `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `needs`, `tag`, `rm`, `--env …` |
 | `hooks.PreToolUse` | `pazz hook` |
 | `hooks.UserPromptSubmit` | `pazz hook`: stops a message you type that contains a credential |
 
@@ -130,9 +130,9 @@ pazz passes `-c` overrides:
 | `permissions.pazz.network.enabled` | `true` (see the limitations below) |
 | `shell_environment_policy.set` | `PAZZ_BROKER` (and `PAZZ_ENV` if the directory has an allowed default) |
 | `shell_environment_policy.ignore_default_excludes` | `false`: variables named like `*KEY*`, `*SECRET*`, `*TOKEN*` don't reach commands |
-| `hooks.PreToolUse` | `pazz hook` |
+| `hooks.PreToolUse`, `hooks.UserPromptSubmit` | `pazz hook` (Codex runs hooks only after you trust them; see below) |
 
-pazz refuses `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`, `--profile`, and `-c` overrides of `sandbox*`, `default_permissions`, `permissions.*`, `shell_environment_policy` and `hooks` after `--`.
+pazz refuses `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, `--dangerously-bypass-hook-trust`, `--sandbox`, `--profile`, and `-c` overrides of `sandbox*`, `default_permissions`, `permissions.*`, `shell_environment_policy` and `hooks` after `--`.
 
 For `exec`, `review`, `resume` and `fork`, pazz puts the overrides after the subcommand. Codex 0.159 silently drops every top-level `-c` as soon as the subcommand has a `-c` of its own, which would leave the agent in Codex's default sandbox. Check the `sandbox:` line Codex prints at startup: it should say `(network access enabled)`, not `[workdir, /tmp, $TMPDIR]`.
 
@@ -168,6 +168,21 @@ pazz --env prod run -- true                      # environment "prod" is not all
 ```sh
 pazz claude --allow-env dev                      # shared values and dev only
 pazz codex --allow-env dev --allow-env test
+```
+
+**Approve each release**
+
+```sh
+pazz claude --confirm                            # a dialog before each release: Deny, Allow once, Allow for session
+```
+
+**Missing secrets**
+
+```sh
+printf 'db-url  # postgres\nstripe-key  # test mode\n' > .pazz-needs   # commit it: names only
+# in the session:
+pazz needs                                       # MISSING  STRIPE_KEY  test mode  (pazz request stripe-key)
+pazz request stripe-key -d "test mode"           # you type it into a pazz dialog; the agent never sees it
 ```
 
 **A directory default**
@@ -228,6 +243,7 @@ Re-run it after upgrading either agent. Sandbox settings are vendor configuratio
 
 - **Codex needs networking on in its sandbox to reach the broker socket.** As of Codex 0.159, a sandboxed command can connect to a unix socket only when the permission profile enables networking, and that opens the network too. Restrict it with Codex's own `features.network_proxy` domain rules if you need to. The unlock socket stays closed either way, because the unlock agent refuses sandboxed callers.
 - **Masking needs Claude Code ≥ 2.1.221 with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks. Codex has no masking, so host-tagged secrets are released to Codex like any other secret.
+- **Codex runs pazz's hooks only once you trust them.** Codex 0.159 skips hooks it hasn't recorded as trusted, including ones passed with `-c`, so in a new Codex setup the tool-call check and the prompt guard don't run until you approve them in Codex's hook review. They are conveniences: the sandbox and the broker are the boundary either way. pazz never passes `--dangerously-bypass-hook-trust`, and refuses it, because it would also run untrusted hooks from a cloned project outside the sandbox.
 - **Claude Code holds the real values of host-tagged secrets.** That is how its proxy can inject them. Anything Claude Code starts *outside* the sandbox inherits them: your hooks, MCP servers and status line. Keep those trustworthy.
 - **A server can reflect a masked token.** An endpoint that echoes request headers back, such as httpbin's `/headers`, returns the real value into the sandbox. Tag only hosts you trust not to do that.
 - **Agents can change and delete this project's secrets.** That's what lets them work without asking. They can't touch protected environments or other directories. Shared values reach every environment that doesn't override them, so where a protected environment would inherit an entry (any project with `@prod` values), agents create, change and remove only environment values (`--env dev`), never shared ones. Overwriting needs `-f`, and removing works on single entries only, not directories. Every change is a signed git commit, so `pazz git log` shows it and git history can restore it. Setting `--host` (where a masked secret may go) is reserved for you.

@@ -44,6 +44,8 @@ pub enum Cmd {
     },
     /// Show which vaults are unlocked
     Status,
+    /// The secrets this project lists in .pazz-needs, and which are missing
+    Needs,
     /// Check the vault, this directory and the agents' setup, and say what to fix
     Doctor,
     /// Manage vaults (separate repo, identity and passphrase each)
@@ -198,6 +200,12 @@ pub enum Cmd {
         /// that the sandbox proxy swaps for the value on requests to these hosts (repeatable)
         #[arg(long = "host")]
         hosts: Vec<String>,
+        /// Date the credential stops working (YYYY-MM-DD, or `none`); pazz warns two weeks ahead
+        #[arg(long, value_name = "DATE")]
+        expires: Option<String>,
+        /// Record that the value leaked (where, when); cleared when you store a new value
+        #[arg(long, value_name = "WHERE")]
+        exposed: Option<String>,
     },
     /// Show a secret's path, keywords and description without revealing it
     Info {
@@ -275,6 +283,9 @@ pub enum Cmd {
         /// Ask on this terminal before releasing anything
         #[arg(long)]
         confirm: bool,
+        /// Ask in a desktop dialog instead (for brokers started by `pazz claude --confirm`)
+        #[arg(long, hide = true)]
+        confirm_dialog: bool,
         /// Also release scopes above the allowed directories (default: only the allowed trees)
         #[arg(long)]
         include_parents: bool,
@@ -298,6 +309,9 @@ pub enum Cmd {
         /// Environments the agent may use besides the shared values (default: every unprotected one)
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
+        /// Approve each release of secrets in a dialog (once, or for the rest of the session)
+        #[arg(long)]
+        confirm: bool,
         /// Arguments passed to claude
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -306,6 +320,8 @@ pub enum Cmd {
     Codex {
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
+        #[arg(long)]
+        confirm: bool,
         /// Arguments passed to codex
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -323,6 +339,9 @@ pub enum Cmd {
         /// Keep serving in the background (for a dev container's initializeCommand)
         #[arg(long)]
         background: bool,
+        /// Approve each release of secrets in a dialog (once, or while serving)
+        #[arg(long)]
+        confirm: bool,
         #[arg(long, hide = true)]
         lock_on_exit: bool,
     },

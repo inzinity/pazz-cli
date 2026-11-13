@@ -64,6 +64,22 @@ pub fn doctor() -> Result<()> {
         },
         Err(e) => r.fail(&format!("{e:#}")),
     }
+    let today = store::today();
+    for s in store::all_secrets("") {
+        let m = store::read_meta(&s);
+        if !m.exposed.is_empty() {
+            r.warn(&format!(
+                "{} was exposed ({}): rotate it",
+                guard::clean(&s),
+                guard::clean(&m.exposed)
+            ));
+        }
+        match store::parse_date(&m.expires).map(|d| d - today) {
+            Some(left) if left < 0 => r.warn(&format!("{} expired on {}", guard::clean(&s), m.expires)),
+            Some(left) if left <= 30 => r.warn(&format!("{} expires on {} ({left} days)", guard::clean(&s), m.expires)),
+            _ => {}
+        }
+    }
     let remote = crate::admin::git_out(&["remote"]).unwrap_or_default();
     if remote.trim().is_empty() {
         r.warn("no remote: the vault lives only on this machine (`pazz git remote add origin <url>`)");

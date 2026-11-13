@@ -162,6 +162,8 @@ fn check_args(kind: Kind, args: &[String]) -> Result<()> {
         Kind::Codex => &[
             "--yolo",
             "--dangerously-bypass-approvals-and-sandbox",
+            // hooks run outside the sandbox; untrusted ones (e.g. a cloned project's) must stay off
+            "--dangerously-bypass-hook-trust",
             "-s",
             "--sandbox",
             "-p",
@@ -282,7 +284,15 @@ pub(crate) fn claude_version_ok() -> Result<bool> {
     ) >= CLAUDE_MASKING)
 }
 
-fn start_broker(project: &Path, envs: &[String], kind: Kind, sock: &Path, log: &Path, lock: bool) -> Result<Child> {
+fn start_broker(
+    project: &Path,
+    envs: &[String],
+    kind: Kind,
+    sock: &Path,
+    log: &Path,
+    lock: bool,
+    confirm: bool,
+) -> Result<Child> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(std::env::current_exe()?);
@@ -299,6 +309,10 @@ fn start_broker(project: &Path, envs: &[String], kind: Kind, sock: &Path, log: &
     }
     if lock {
         c.arg("--lock-on-exit");
+    }
+    // the terminal belongs to the agent, so approvals are asked in a dialog
+    if confirm {
+        c.arg("--confirm-dialog");
     }
     let out = std::fs::OpenOptions::new()
         .create(true)
@@ -387,6 +401,7 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
                 "Bash(pazz insert:*)",
                 "Bash(pazz request:*)",
                 "Bash(pazz import:*)",
+                "Bash(pazz needs:*)",
                 "Bash(pazz tag:*)",
                 "Bash(pazz rm:*)",
                 "Bash(pazz --env:*)",
@@ -432,6 +447,10 @@ fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str
             "hooks.PreToolUse=[{{matcher=\"*\", hooks=[{{type=\"command\", command={}}}]}}]",
             toml_str(&hook_command())
         ),
+        format!(
+            "hooks.UserPromptSubmit=[{{hooks=[{{type=\"command\", command={}}}]}}]",
+            toml_str(&hook_command())
+        ),
     ]
     .into_iter()
     .flat_map(|c| ["-c".to_string(), c])
@@ -458,7 +477,7 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
             let s = json!({
                 "permissions": { "allow": [
                     "Bash(pazz run:*)", "Bash(pazz ls:*)", "Bash(pazz find:*)", "Bash(pazz info:*)",
-                    "Bash(pazz generate:*)", "Bash(pazz insert:*)", "Bash(pazz request:*)", "Bash(pazz import:*)",
+                    "Bash(pazz generate:*)", "Bash(pazz insert:*)", "Bash(pazz request:*)", "Bash(pazz import:*)", "Bash(pazz needs:*)",
                     "Bash(pazz tag:*)", "Bash(pazz rm:*)",
                     "Bash(pazz --env:*)",
                 ]},
@@ -484,6 +503,11 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
                     "hooks.PreToolUse=[{{matcher=\"*\", hooks=[{{type=\"command\", command={}}}]}}]",
                     toml_str(&hook_command())
                 ),
+                "-c".to_string(),
+                format!(
+                    "hooks.UserPromptSubmit=[{{hooks=[{{type=\"command\", command={}}}]}}]",
+                    toml_str(&hook_command())
+                ),
             ]);
             c.args(&args[sub.map_or(0, |_| 1)..]);
             c
@@ -507,7 +531,7 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
     std::process::exit(code)
 }
 
-pub fn run(kind: Kind, allow_env: &[String], args: &[String]) -> Result<()> {
+pub fn run(kind: Kind, allow_env: &[String], confirm: bool, args: &[String]) -> Result<()> {
     guard::require_human(kind.name())?;
     check_args(kind, args)?;
     let project = std::env::current_dir()?.canonicalize()?;
@@ -549,7 +573,7 @@ pub fn run(kind: Kind, allow_env: &[String], args: &[String]) -> Result<()> {
     crate::broker::secure_dir(sock.parent().context("bad socket path")?)?;
     let state = vault::current().identity.with_file_name("");
     let log = state.join("broker.log");
-    let broker = start_broker(&project, &envs_ok, kind, &sock, &log, lock)?;
+    let broker = start_broker(&project, &envs_ok, kind, &sock, &log, lock, confirm)?;
     let mut session = Session {
         broker,
         sock: sock.clone(),
@@ -602,6 +626,9 @@ pub fn run(kind: Kind, allow_env: &[String], args: &[String]) -> Result<()> {
         vault::current().name
     );
     eprintln!("  agent can     find, use, create, store, tag and remove this project's secrets; never read a value");
+    if confirm {
+        eprintln!("  approval      you approve each release in a dialog (once, or for the session)");
+    }
     eprintln!(
         "  environments  shared{}{}",
         if envs_ok.is_empty() {

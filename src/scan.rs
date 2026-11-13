@@ -68,7 +68,8 @@ pub fn scan(o: Opts) -> Result<()> {
         }
     }
     let store = store::store_dir().canonicalize().unwrap_or_else(|_| store::store_dir());
-    let mut sources: Vec<(String, Source)> = Vec::new();
+    // (label, reader, an agent transcript?): what's in a transcript was sent to a model
+    let mut sources: Vec<(String, Source, bool)> = Vec::new();
     if o.staged {
         let here = std::env::current_dir()?;
         let names = git(&here, &["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"])
@@ -77,23 +78,23 @@ pub fn scan(o: Opts) -> Result<()> {
             let n = String::from_utf8_lossy(n).into_owned();
             let here = here.clone();
             let spec = format!(":{n}");
-            sources.push((n, Box::new(move || git(&here, &["show", &spec]))));
+            sources.push((n, Box::new(move || git(&here, &["show", &spec])), false));
         }
     }
     let mut paths = o.paths;
     if paths.is_empty() && !o.staged && !o.agents {
         paths.push(".".into());
     }
-    let mut list: Vec<PathBuf> = paths.iter().flat_map(|p| files(p)).collect();
+    let mut list: Vec<(PathBuf, bool)> = paths.iter().flat_map(|p| files(p)).map(|f| (f, false)).collect();
     if o.agents {
         let home = dirs::home_dir().unwrap_or_default();
         for d in [".claude/projects", ".codex/sessions"] {
             if home.join(d).is_dir() {
-                list.extend(walk(&home.join(d)));
+                list.extend(walk(&home.join(d)).into_iter().map(|f| (f, true)));
             }
         }
     }
-    for f in list {
+    for (f, transcript) in list {
         if f.canonicalize().is_ok_and(|c| c.starts_with(&store)) {
             continue;
         }
@@ -104,16 +105,21 @@ pub fn scan(o: Opts) -> Result<()> {
                 let m = std::fs::symlink_metadata(&f).ok()?;
                 (m.is_file() && m.len() <= MAX_FILE).then(|| std::fs::read(&f).ok())?
             }),
+            transcript,
         ));
     }
     let mut hits = 0;
-    for (label, read) in &sources {
+    let mut sent: Vec<String> = Vec::new();
+    for (label, read, transcript) in &sources {
         let Some(bytes) = read() else { continue };
         let found: Vec<&str> = secrets
             .iter()
             .filter(|(_, fs)| fs.iter().any(|f| f.find(&bytes).is_some()))
             .map(|(n, _)| n.as_str())
             .collect();
+        if *transcript {
+            sent.extend(found.iter().map(|n| n.to_string()));
+        }
         if !found.is_empty() {
             hits += 1;
             println!("{}: {}", guard::clean(label), found.join(", "));
@@ -129,6 +135,22 @@ pub fn scan(o: Opts) -> Result<()> {
             format!("{hits} contain stored values")
         }
     );
+    sent.sort();
+    sent.dedup();
+    for n in &sent {
+        let mut m = store::read_meta(n);
+        if m.exposed.is_empty() {
+            m.exposed = format!("{}: found in an agent transcript", store::date_string(store::today()));
+            store::write_meta(n, &m)?;
+        }
+    }
+    if !sent.is_empty() {
+        store::commit("mark secrets found in agent transcripts as exposed");
+        eprintln!(
+            "  marked {} as exposed: `pazz run` warns until you store a new value",
+            sent.join(", ")
+        );
+    }
     if hits > 0 {
         eprintln!("  remove the values from those files; rotate any that were committed, shared or sent to a model");
         std::process::exit(1);

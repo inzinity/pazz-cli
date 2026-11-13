@@ -70,7 +70,7 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 | 2. Per-command injection | `pazz run` puts values into one command's environment and masks them in its output. | **Met** |
 | 3. OS sandbox, OS-level deny | `pazz claude` / `pazz codex` always start sandboxed: the vault, key, config and sockets are denied; the unlock agent refuses sandboxed callers. pazz refuses flags and settings that would open the sandbox. In dev containers, the container is the boundary, and the key never enters it. | **Met** |
 | 4. Least privilege | Directory scopes; environments with `prod` protected; each session's broker serves one project, and only to that session's processes. | **Met** |
-| 5. No standing access | A session that had to unlock the vault locks it again when it ends; the broker stops with its session. No per-session biometric approval yet. | **Partly met** |
+| 5. No standing access | A session that had to unlock the vault locks it again when it ends; the broker stops with its session. `--confirm` asks you in a dialog before each release (once, or for the session). No Touch ID yet. | **Partly met** |
 | 6. Short-lived credentials | pazz stores what providers issue, so store scoped or short-lived keys where providers offer them. Deployment keys are scoped to one folder and read-only, but don't expire on their own. | **Partly met** |
 | 7. Assume prompt injection | Boundaries are enforced by the OS sandbox and the broker. The hook and `AGENTS.md` text are conveniences, not controls. | **Met** |
 | 8. No secrets in transcripts; audit trail | No broker operation returns a value; output is masked; the broker log records names. The real-agent end-to-end check scans transcripts for values. | **Met** |
@@ -83,7 +83,7 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 In the order they'd add most:
 1. **An independent security audit.** [AUDIT.md](AUDIT.md) is the package.
 2. **Placeholders for every agent.** A pazz credential proxy that works through `HTTPS_PROXY`, like Infisical Agent Vault. Codex sessions would then never hold HTTP tokens either. It's deferred until after the audit, because a TLS-intercepting proxy is the largest new attack surface pazz could add. Until then, if you use Codex and already run Infisical or 1Password, their proxies can carry the HTTP tokens while pazz handles the rest.
-3. **Approval per session.** An optional Touch ID or passphrase confirmation when a session starts, listing exactly what it will be able to reach.
+3. **Touch ID for approvals.** `--confirm` asks in a dialog today; a biometric check would make an approval impossible to fake from the desktop.
 
 ## Sources
 

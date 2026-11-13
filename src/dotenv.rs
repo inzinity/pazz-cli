@@ -168,6 +168,7 @@ pub fn import(files: &[std::path::PathBuf], force: bool, dry: bool) -> Result<()
         if !dry {
             for (t, v) in writes {
                 store::write(&t, v.as_bytes())?;
+                store::rotated(&t)?;
             }
             store::commit(&format!(
                 "import {} from {}",

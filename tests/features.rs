@@ -340,3 +340,71 @@ fn walkdir(d: &std::path::Path) -> Vec<PathBuf> {
     }
     out
 }
+
+#[test]
+fn expiry_and_exposure_are_shown_and_warned_about_until_rotated() {
+    let e = Env::ready();
+    e.ok(&["insert", "api-key"], Some("v1-value"));
+    e.ok(&["tag", "api-key", "--expires", "2000-01-01"], None);
+    e.ok(&["tag", "api-key", "--exposed", "pasted in a ticket"], None);
+    assert!(
+        e.fail(&["tag", "api-key", "--expires", "soon"], None)
+            .contains("not a date")
+    );
+    let info = e.ok(&["info", "api-key"], None);
+    assert!(
+        info.contains("expires 2000-01-01") && info.contains("EXPOSED"),
+        "{info}"
+    );
+    let r = app(&e, &["run", "--", "true"], None, &[]);
+    assert!(
+        r.err.contains("API_KEY was exposed") && r.err.contains("API_KEY expired on 2000-01-01"),
+        "{}",
+        r.err
+    );
+    // storing a new value ends the exposure; the expiry date is yours to update
+    e.ok(&["insert", "-f", "api-key"], Some("v2-value"));
+    let r = app(&e, &["run", "--", "true"], None, &[]);
+    assert!(!r.err.contains("exposed") && r.err.contains("expired"), "{}", r.err);
+    e.ok(&["tag", "api-key", "--expires", "none"], None);
+    assert!(!app(&e, &["run", "--", "true"], None, &[]).err.contains("expired"));
+    e.ok(&["verify"], None);
+}
+
+#[test]
+fn scan_marks_values_found_in_agent_transcripts_as_exposed() {
+    let e = Env::ready();
+    e.ok(&["insert", "api-key"], Some("leaked-into-chat-123"));
+    let t = e.home.join(".claude/projects/p");
+    fs::create_dir_all(&t).unwrap();
+    fs::write(t.join("s.jsonl"), "{\"text\":\"leaked-into-chat-123\"}\n").unwrap();
+    let r = app(&e, &["scan", "--agents"], None, &[]);
+    assert!(
+        !r.ok && r.err.contains("marked proj/app/api-key as exposed"),
+        "{}",
+        r.err
+    );
+    assert!(e.ok(&["info", "api-key"], None).contains("EXPOSED"));
+    assert!(app(&e, &["doctor"], None, &[]).out.contains("was exposed"));
+}
+
+#[test]
+fn needs_lists_what_the_project_names_and_run_says_what_is_missing() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("db"));
+    fs::write(e.dir("proj/.pazz-needs"), "db-url  # postgres\nstripe-key # payments\n").unwrap();
+    let r = app(&e, &["needs"], None, &[]);
+    assert!(!r.ok, "missing must fail");
+    assert!(
+        r.out.contains("ok       DB_URL") && r.out.contains("MISSING  STRIPE_KEY"),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("pazz request stripe-key"), "{}", r.out);
+    let r = app(&e, &["run", "--", "true"], None, &[]);
+    assert!(r.err.contains("needs STRIPE_KEY"), "{}", r.err);
+    e.ok(&["insert", "stripe-key"], Some("s"));
+    assert!(app(&e, &["needs"], None, &[]).ok);
+    fs::write(e.dir("proj/.pazz-needs"), "../../etc\n").unwrap();
+    assert!(app(&e, &["needs"], None, &[]).err.contains("not a secret name"));
+}

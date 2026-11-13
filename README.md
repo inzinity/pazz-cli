@@ -36,9 +36,29 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 - **Scoped by directory.** Secrets belong to the project that uses them. Child directories inherit them; sibling projects never see each other's.
 - **Environments.** `dev`, `test` and `prod` values live side by side, and `prod` can be kept away from agents entirely.
 - **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can find, use, create and store this project's secrets but never read a value, the vault or the key.
+- **The whole lifecycle without a value in the chat.** The agent moves `.env` files into the vault (`pazz import`), asks you for a key it needs in a dialog it can't read (`pazz request`), and uses only what a command needs (`pazz run --only`). A prompt guard stops you pasting a credential into the chat by mistake.
+- **Finds leaks for real.** `pazz scan` looks for your actual stored values, not patterns, in project files, staged commits and agent transcripts.
 - **Dev containers.** `pazz container` serves a project's secrets to its dev container; the vault and key never enter it.
 - **Deployed agents and CI.** `pazz deploy` gives a server, pod or CI job a read-only machine key for exactly one folder.
 - **Synced with git** across your machines, with conflicts detected rather than silently merged, and recoverable without pazz.
+
+## Why pazz
+
+Most tools for secrets and agents fall into one of three groups. pazz takes the strong part of each and adds what none of them do:
+
+| | Cloud secret managers (1Password, Infisical, Doppler) | Encrypted files in git (SOPS, dotenvx, gopass) | Agent add-ons (hooks, MCP vaults, `.env` maskers) | **pazz** |
+|---|---|---|---|---|
+| Account or server needed | yes | no | usually no | **no**: a git repo you own |
+| Recoverable without the tool | export | yes | varies | **yes**: plain age files |
+| Agent can't read the vault or key | relies on the agent's setup | no: the agent can decrypt as you | relies on hooks and instructions | **enforced**: pazz starts the agent in its OS sandbox |
+| Agent uses secrets without seeing them | yes (some agents) | no | yes | **yes**, and creates, stores, imports and requests them too |
+| Production kept from agents | per vault, by you | no | rarely | **built in**: protected environments, including the shared values they inherit |
+| Tamper and rollback detection on sync | vendor-side | no | no | **yes**: signed manifest, verified merge |
+| Leak scan | some, by pattern | no | some, by pattern | **actual stored values**, incl. encodings |
+| Same model on laptop, dev container, CI, server | yes | partly | no | **yes** |
+| Independent audit, SSO, central policy | **yes** | partly | no | not yet |
+
+Where others are ahead, honestly: established managers are audited, have teams, SSO and short-lived credentials, and Infisical's proxy keeps tokens away from any agent, not only Claude Code. pazz is young and unaudited. If you need those things today, use them. If you want agents to work with real secrets on your own machines, with nothing to sign up for and boundaries the agent can't talk its way past, that's what pazz is for. More detail in [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md).
 
 ## Goals
 
@@ -124,11 +144,13 @@ pazz init --github          # create a vault and a private GitHub repo for it
 pazz unlock --ttl 8h        # enter your passphrase once; a background agent holds the key in memory
 
 cd ~/Projects/myapp
+pazz import                                         # move .env (and .env.<env>) into the vault, then delete them
 pazz insert db-url -k postgres -d "app database"    # hidden prompt, or piped stdin
 pazz --env prod insert db-url                       # a different value for prod
 pazz run -- npm test                                # shared value as $DB_URL
 pazz run --env prod -- ./deploy.sh                  # prod value
 pazz sync                                           # pull, verify, merge, push
+pazz doctor                                         # anything to fix?
 pazz lock
 ```
 
@@ -212,13 +234,16 @@ pazz claude                 # or: pazz codex; anything after -- goes to the agen
 
 The agent runs inside its OS sandbox. Without prompting you, it can:
 - find, use, create, store, tag and remove this project's secrets (`pazz find`, `info`, `run`, `generate -q`, `insert`, `tag`, `rm`);
-- do all of that only for this directory's scope and unprotected environments.
+- move the project's `.env` files into the vault (`pazz import`), without reading them into its context;
+- ask you for a value only you have (`pazz request stripe-key -d "test mode key"`): you type it into a pazz dialog outside the sandbox, and it goes straight to the vault. pazz refuses to store your vault passphrase this way, whatever the dialog was made to say;
+- do all of that only for this directory's scope and unprotected environments. Where a protected environment such as `prod` would inherit a shared value, it changes environment values only.
 
 It never gets a stored value back.
 - A private broker is its only way to secrets. It answers only this session's processes.
 - The sandbox denies the vault, the key and the config, and the unlock agent refuses sandboxed callers.
 - If the session had to unlock the vault, it locks it again at the end.
 - pazz refuses to start a session it can't keep sandboxed: unsafe agent flags, or settings files that would open the sandbox.
+- A prompt guard stops a message you're about to send if it contains a credential (a known token format, a private key, a URL with a password).
 
 To keep an API token out of the sandbox entirely, tag the hosts it is meant for:
 
@@ -296,6 +321,25 @@ PAZZ_BROKER=/tmp/pazz-broker-<your uid>/broker.sock pazz run -- npm test
 
 The kernel identifies the caller, every release is logged by name and never by value, and `--confirm` lets you approve each one. Setup and verification are in [docs/agent-isolation.md](docs/agent-isolation.md).
 
+## Keeping secrets where they belong
+
+```sh
+pazz scan                   # this project: files git would see
+pazz scan --agents          # Claude Code and Codex transcripts in your home directory
+pazz scan --staged          # what you're about to commit; as a pre-commit hook:
+printf '#!/bin/sh\nexec pazz scan --staged\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+```
+
+`pazz scan` decrypts your secrets and looks for their actual values, and their base64, URL and reversed forms. A hit is real, not a guess. It prints file names and secret names, never values, and only you can run it, never an agent. Rotate whatever it finds in a commit, a shared file or a transcript.
+
+When a value was overwritten, by you or an agent:
+
+```sh
+pazz history db-url         # every change, by commit
+pazz restore db-url 3f2a9c1 # put that version back (only versions the vault's signers vouched for)
+pazz log                    # what agent sessions and containers asked for and changed
+```
+
 ## Syncing
 
 ```sh
@@ -335,11 +379,16 @@ rm key.txt
 | `unlock [--ttl 8h] [--all]`, `lock [--all]`, `status` | in-memory key agent, one per vault |
 | `ls [PATH]`, `show NAME [-c]`, `NAME` | list, print, or copy to the clipboard (cleared after 45s) |
 | `insert NAME [-m] [-e] [-f] [-k KW] [-d DESC]` | add a secret from a hidden prompt or stdin |
+| `import [FILE…] [-f] [--dry-run]` | move `.env` files into the vault (`.env.<env>` to that environment) |
+| `request NAME [-f] [-k] [-d]` | ask the person at this machine for a value in a dialog; for agents |
 | `generate NAME [LEN] [-n] [-c] [-i] [-f] [-q] [-k] [-d]` | random secret |
 | `edit NAME` | `$EDITOR` on a private temp file |
 | `find`, `grep`, `info`, `tag [-r] [--host H]` | discovery; `--host` limits where a masked secret may be sent |
 | `rm [-r] [-f]`, `mv`, `cp` | manage (metadata follows) |
-| `run [--no-mask] -- CMD` | run with the scope's secrets as env vars |
+| `run [--only NAME…] [--no-mask] -- CMD` | run with the scope's secrets (or only those named) as env vars |
+| `scan [PATH…] [--staged] [--agents]` | find stored values in files, commits about to happen, agent transcripts |
+| `history NAME`, `restore NAME COMMIT`, `log [-n N]` | versions of a secret; agent and container activity |
+| `doctor` | check the vault, this directory and the agents' setup |
 | `--env ENV` (any command), `env set/unset/ls/protect/unprotect` | environments |
 | `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; verified sync |
 | `trust [-y]`, `resign [-y]`, `verify` | review trust changes; re-sign after review; check integrity |
@@ -369,13 +418,13 @@ pazz lowers the risk of using AI agents around credentials. It does not remove i
 
 - **Agents are not deterministic, and they can be manipulated.** Content they read (code, issues, web pages, tool output) can carry instructions (prompt injection). pazz's boundaries are enforced by the OS and the broker rather than by the model's judgment, but an agent can still misuse whatever it is allowed to reach.
 - **Whatever an agent sees leaves your machine.** Prompts, tool output and file contents go to the model provider and may be kept in transcripts and logs, under that provider's policies.
-  - Don't paste secrets into a chat. Use `pazz insert` in your own terminal.
+  - Don't paste secrets into a chat. Use `pazz insert` in your own terminal, or let the agent `pazz request` them.
   - If a secret did reach a conversation, treat it as exposed and rotate it.
 - **Values used by a command are visible to that command.** Code an agent runs with `pazz run` can read the values it was given, and could send them anywhere its network access allows. Host-tagged tokens under Claude Code are the exception.
 - **Keep access small.**
   - Prefer `pazz claude` / `pazz codex` over unsandboxed sessions, and keep production environments protected.
   - Give agents credentials with the least power the task needs: test-mode keys, read-only tokens, short lifetimes, per-project accounts.
-- **Review what agents did.** Check their commits, `pazz git log` for vault changes, and the broker log (`broker.log` in pazz's config directory).
+- **Review what agents did.** Check their commits, `pazz git log` for vault changes, and `pazz log`. Run `pazz scan --agents` now and then.
 - **Re-check after upgrades.** Sandbox settings are vendor configuration and change between releases. Re-run `scripts/e2e-agents.sh` after updating Claude Code or Codex.
 - **About pazz itself:**
   - It was designed and written with substantial help from AI coding agents, directed and checked by a human. It has not been independently audited.
@@ -421,7 +470,8 @@ Tests never touch your real vaults. Each test gets its own HOME, sockets and git
 | Leak guards, masking, hook | `guards` |
 | Manifest, rollback, deletion, merges | `rollback` |
 | Separate-user isolation | `broker` |
-| One regression test per security-review finding | `audit` |
+| One regression test per security finding | `audit` |
+| import, request, scan, prompt guard, doctor, history | `features` |
 | `pazz claude` / `pazz codex` | `launch` |
 | `pazz container` and the relay | `container` |
 | Deployments: machine keys, sidecar, revocation | `deploy` |
@@ -440,6 +490,8 @@ src/
   launch.rs    pazz claude / codex    peer.rs      socket peer: sandboxed?, which session
   container.rs pazz container, relay  deploy.rs    pazz deploy: machine keys, sidecar
   guard.rs     agent detection, hook, agent docs
+  dotenv.rs    pazz import            scan.rs      pazz scan
+  doctor.rs    pazz doctor
 ```
 
 ## License

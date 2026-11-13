@@ -100,8 +100,9 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.credentials.envVars` | one `mask` entry per host-tagged secret, with its hosts as `injectHosts` |
 | `sandbox.network.tlsTerminate`, `allowedDomains` | set when there are host-tagged secrets |
 | `permissions.deny` | `Read`/`Edit` of the same paths and of `/proc`: Claude's file tools run outside the sandbox |
-| `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `tag`, `rm`, `--env …` |
+| `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `tag`, `rm`, `--env …` |
 | `hooks.PreToolUse` | `pazz hook` |
+| `hooks.UserPromptSubmit` | `pazz hook`: stops a message you type that contains a credential |
 
 Your own settings still apply: settings merge, and a `deny` from any scope wins. pazz reads the other settings files that would merge with its own:
 - `~/.claude/settings*.json`;

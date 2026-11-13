@@ -27,3 +27,7 @@ c "rm"                    pazz --env dev rm -f agent-pasted
 c "generate prod (expect FAIL)" pazz --env prod generate -q x
 c "show (expect FAIL)"    pazz show db-url
 c "rm what it generated"   pazz --env dev rm -f agent-key
+c "import .env.dev"       sh -c 'printf "E2E_IMPORTED=from-dotenv\n" > .env.dev && pazz import .env.dev && rm .env.dev'
+c "run --only"            pazz --env dev run --only db-url -- sh -c '[ -n "$DB_URL" ] && [ -z "$E2E_IMPORTED" ] && echo only-db-url'
+c "imported value usable" pazz --env dev run --only e2e-imported -- sh -c '[ "$E2E_IMPORTED" = from-dotenv ] && echo match'
+c "rm imported"           pazz --env dev rm -f e2e-imported

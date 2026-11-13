@@ -5,6 +5,12 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 ## Unreleased
 
 ### Added
+- `pazz import`: moves `.env` files into the vault; `.env.<env>` files go to that environment. Works from sandboxed sessions, where the values never enter the agent's context.
+- `pazz request NAME`: an agent asks for a value only you have; you type it into a pazz dialog outside the sandbox, and it goes straight to the vault. Your vault passphrase is refused.
+- `pazz scan [--staged] [--agents]`: finds actual stored values (and their encodings) in project files, what you're about to commit, and agent transcripts. Names and places only; a hit exits non-zero, for pre-commit hooks.
+- Prompt guard: `pazz claude` and `pazz guard claude` add a `UserPromptSubmit` hook that stops a message containing a credential.
+- `pazz run --only NAME…`: release just the named secrets; enforced by the broker in sessions.
+- `pazz doctor`, `pazz history`, `pazz restore` (signed versions only), `pazz log`.
 - Deployed agents and CI: `pazz deploy add` creates a machine key that can read exactly one folder and writes its token once. `pazz deploy serve` serves that folder to an agent from a sidecar; `pazz deploy run` runs a CI step with it. Deployments are read-only, trust only the signers pinned in their token, and are revoked by `pazz deploy rm`, which re-encrypts.
 - Dev containers: `pazz container` serves a project's secrets to its dev container over the container engine's `exec` pipe; `pazz relay` runs inside. The vault and key never enter the container.
   - Works on macOS (Docker Desktop, podman), Linux, and Windows through WSL2.

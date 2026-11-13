@@ -58,6 +58,10 @@ When a short-lived credential leaks, it is worth little.
 | Independent audit | **no** | yes (vendor) | yes (vendor) | yes (vendor) |
 | Cost | free, open source | subscription | open source; hosted plans | subscription or self-hosted |
 
+### Smaller open-source tools
+
+Since 2025 a crop of small open-source tools for agents and secrets has appeared: hook-based guards that block `.env` reads and mask output, MCP vaults that hand the agent a handle instead of a value, local brokers that inject a key after you approve it in a dialog, and wrappers around the macOS Keychain. Most do one of these things well, and most rely on the agent honouring hooks or instructions. pazz combines their useful ideas (import from `.env`, a human-only dialog for new values, leak scanning, a prompt guard) with what they don't attempt: the agent's OS sandbox set up for it, protected environments, signed and verified git sync, dev containers and deployments.
+
 ## Where pazz meets the norm, and where it doesn't
 
 | Norm | pazz | Status |
@@ -71,11 +75,13 @@ When a short-lived credential leaks, it is worth little.
 | 7. Assume prompt injection | Boundaries are enforced by the OS sandbox and the broker. The hook and `AGENTS.md` text are conveniences, not controls. | **Met** |
 | 8. No secrets in transcripts; audit trail | No broker operation returns a value; output is masked; the broker log records names. The real-agent end-to-end check scans transcripts for values. | **Met** |
 | 9. Recoverable and portable | Plain age files in your git repo; recovery without pazz is tested in CI. | **Met** |
+| 10. Secrets never typed into the chat | `pazz request` lets the agent ask for a value through a dialog it can't read; `pazz import` moves `.env` files without the agent reading them; a prompt guard stops pasted credentials. | **Met for Claude Code**; the prompt guard needs Claude Code hooks |
+| 11. Find what already leaked | `pazz scan` searches files, staged changes and agent transcripts for the actual stored values. | **Met** |
 
 ## Roadmap
 
 In the order they'd add most:
-1. **An independent security audit.** Everything else here was reviewed only with AI assistance. [AUDIT.md](AUDIT.md) is the package.
+1. **An independent security audit.** [AUDIT.md](AUDIT.md) is the package.
 2. **Placeholders for every agent.** A pazz credential proxy that works through `HTTPS_PROXY`, like Infisical Agent Vault. Codex sessions would then never hold HTTP tokens either. It's deferred until after the audit, because a TLS-intercepting proxy is the largest new attack surface pazz could add. Until then, if you use Codex and already run Infisical or 1Password, their proxies can carry the HTTP tokens while pazz handles the rest.
 3. **Approval per session.** An optional Touch ID or passphrase confirmation when a session starts, listing exactly what it will be able to reach.
 

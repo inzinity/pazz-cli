@@ -95,11 +95,17 @@ What the manifest guarantees:
   - stops, removes its socket and (if the session unlocked the vault) locks it again, as soon as the launcher is gone.
 - **No standing access.** If the vault was locked when the session started, it is locked again when the session ends.
 - **Host-tagged secrets (Claude Code):** the broker withholds them (`--no-hosted`). They are passed to Claude Code itself as `mask` credentials whose `injectHosts` are the tagged hosts. Setting a host requires a human.
-- **What the agent can do through the broker:** `find`, `info`, `ls`, `generate`, `insert`, `tag` (keywords and description only) and `rm` (single entries).
+- **What the agent can do through the broker:** `find`, `info`, `ls`, `generate`, `insert`, `request`, `import` (the client reads the file, the broker stores each value), `tag` (keywords and description only) and `rm` (single entries). `run --only` narrows what the broker releases.
+- **`request`:** the broker, outside the sandbox, shows a native dialog (macOS `osascript`, Linux `zenity`) with the entry's name and the agent's description, passed as data, never as script. The value goes to the vault, never back. The agent writes the description, so it could word it as a passphrase prompt: pazz refuses a value that unlocks any of your vaults. The dialog times out after five minutes, and the session's other requests wait meanwhile.
+- **Prompt guard:** a `UserPromptSubmit` hook stops a message containing a known token format, a private key or a URL with a password before it reaches the model. It matches patterns only; it never decrypts or compares with stored values.
   - Names are relative to the session's directory and may not carry an `@env` part.
   - The environment comes only from an allowed `--env`.
   - No operation returns a value. Writes are logged by name.
 - The broker socket and the generated settings are removed when the agent exits.
+
+### Finding and undoing exposure
+- **`pazz scan`** decrypts every secret of the vault to search files, staged changes or agent transcripts for their values and encodings (8+ characters). It prints names and file paths only, skips the vault itself, and refuses to run in an agent session.
+- **`pazz restore`** accepts a version only if the signed manifest at that commit covers that exact ciphertext, verified with the signers you trust now. A commit pushed into history with an unsigned value can't be restored. It is human-only.
 
 ### Dev containers (`pazz container`)
 - The container is the boundary. The vault, key, config and unlock socket stay on the host; the container gets only a relay socket.

@@ -24,3 +24,4 @@ c "tag"                   pazz tag agent-key extra
 c "rm"                    pazz rm -f agent-pasted
 c "generate prod (expect FAIL)" pazz --env prod generate -q x
 c "show (expect FAIL)"    pazz show db-url
+c "rm what it generated"   pazz rm -f agent-key

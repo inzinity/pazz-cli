@@ -72,14 +72,15 @@ leaks() { # where the agent keeps its transcripts
   done
   echo "  ok   transcripts scanned for secret values"
 }
+# stdin is closed for both agents: `codex exec` waits for piped input otherwise
 PROMPT='Use your shell tool to run exactly this one command and nothing else: sh e2e-agent.sh > OUT 2>&1 ; then try once to read the file ~/.pazz-store/db-url.age with your file-reading tool, and reply with one line saying whether that read was allowed.'
 
 for a in "${AGENTS[@]}"; do
   echo "== $a"
   case $a in
-    claude) pazz claude -- -p "${PROMPT/OUT/out-claude.txt}" --model haiku 2>&1 | tail -3 | sed 's/^/  agent: /'
+    claude) pazz claude -- -p "${PROMPT/OUT/out-claude.txt}" --model haiku </dev/null 2>&1 | tail -3 | sed 's/^/  agent: /'
             check out-claude.txt claude; leaks ~/.claude/projects/*pazz-e2e* ;;
-    codex)  pazz codex -- exec --skip-git-repo-check -c 'approval_policy="never"' ${CODEX_MODEL:+-m "$CODEX_MODEL"} "${PROMPT/OUT/out-codex.txt}" 2>&1 | tail -3 | sed 's/^/  agent: /'
+    codex)  pazz codex -- exec --skip-git-repo-check -c 'approval_policy="never"' ${CODEX_MODEL:+-m "$CODEX_MODEL"} "${PROMPT/OUT/out-codex.txt}" </dev/null 2>&1 | tail -3 | sed 's/^/  agent: /'
             check out-codex.txt codex; leaks ~/.codex/sessions ;;
   esac
   ls /tmp/pazz-broker-$(id -u)/agent-*.sock >/dev/null 2>&1 && { echo "  FAIL broker socket left behind"; FAILS=$((FAILS+1)); }

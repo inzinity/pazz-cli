@@ -1,0 +1,353 @@
+//! Dev containers: an agent inside a container uses this project's secrets, while the vault and the
+//! key stay on the host.
+//!
+//! `pazz container` (host) starts `pazz relay` inside the container through `docker exec -i` (or
+//! podman). The relay listens on a socket inside the container; every request travels over the exec
+//! pipe and is decided on the host by the same broker rules as everywhere else: this project's scope,
+//! allowed environments, no values back except to `run`. The pipe works wherever the container
+//! engine's CLI does, so no socket has to cross a VM boundary (Docker Desktop, podman machine, WSL2).
+//! The container is the boundary: any process inside it may ask, nothing outside it can.
+use crate::{agent, broker, guard, launch, store, vault};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Where the relay listens inside the container (and what `PAZZ_BROKER` points to there).
+pub const RELAY_SOCKET: &str = "/tmp/pazz-relay/broker.sock";
+
+/// Requests and answers are bounded: the container is not trusted.
+const MAX_FRAME: u64 = 1 << 20;
+
+#[derive(Serialize, Deserialize)]
+struct Ask<T> {
+    id: u64,
+    req: T,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Reply<T> {
+    id: u64,
+    resp: T,
+}
+
+#[derive(Deserialize)]
+struct Mount {
+    #[serde(rename = "Type")]
+    kind: String,
+    #[serde(rename = "Source")]
+    source: String,
+    #[serde(rename = "Destination")]
+    destination: String,
+}
+
+fn engine() -> Result<String> {
+    if let Ok(e) = std::env::var("PAZZ_CONTAINER_ENGINE") {
+        return Ok(e);
+    }
+    for e in ["docker", "podman"] {
+        if Command::new(e)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return Ok(e.to_string());
+        }
+    }
+    bail!("neither docker nor podman found (set PAZZ_CONTAINER_ENGINE to choose one)")
+}
+
+fn output(engine: &str, args: &[&str]) -> Result<String> {
+    let o = Command::new(engine)
+        .args(args)
+        .stderr(Stdio::piped())
+        .output()
+        .with_context(|| format!("running {engine}"))?;
+    if !o.status.success() {
+        bail!(
+            "{engine} {}: {}",
+            args.first().unwrap_or(&""),
+            guard::clean(String::from_utf8_lossy(&o.stderr).trim())
+        );
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// The container to serve: the one named, or the dev container whose workspace is this directory.
+fn find(engine: &str, project: &Path, name: Option<&str>, wait: bool) -> Result<String> {
+    if let Some(n) = name {
+        if output(engine, &["inspect", "--format", "{{.State.Running}}", n])? != "true" {
+            bail!("container {} is not running", guard::clean(n));
+        }
+        return Ok(n.to_string());
+    }
+    // dev container tools label the container with the workspace folder as they were given it
+    let mut folders = vec![project.display().to_string()];
+    if let Ok(pwd) = std::env::var("PWD")
+        && !folders.contains(&pwd)
+    {
+        folders.push(pwd);
+    }
+    let start = Instant::now();
+    loop {
+        for f in &folders {
+            let label = format!("label=devcontainer.local_folder={f}");
+            let ids = output(engine, &["ps", "-q", "--filter", &label])?;
+            if let Some(id) = ids.lines().next() {
+                return Ok(id.to_string());
+            }
+        }
+        if !wait || start.elapsed() > Duration::from_secs(600) {
+            bail!(
+                "no running dev container for {}; start it, or name one: pazz container <name>",
+                project.display()
+            );
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// A bind mount's source as a path on this host. Docker Desktop may report it with its VM prefix
+/// (`/host_mnt/Users/…` on macOS, `/run/desktop/mnt/host/wsl/<distro>/…` with WSL2); only a
+/// candidate that exists here is used, and it must still lie inside the project.
+fn host_path(source: &str) -> Option<PathBuf> {
+    let mut candidates = vec![PathBuf::from(source)];
+    if let Some(rest) = source.strip_prefix("/host_mnt") {
+        candidates.push(PathBuf::from(rest));
+    }
+    if let Some(rest) = source.strip_prefix("/run/desktop/mnt/host/wsl/") {
+        candidates.push(Path::new("/").join(rest.split_once('/').map_or("", |x| x.1)));
+    }
+    candidates.into_iter().find_map(|p| p.canonicalize().ok())
+}
+
+/// The container's bind mounts that show this project: (path inside, canonical path on the host).
+fn project_mounts(engine: &str, id: &str, project: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let json = output(engine, &["inspect", "--format", "{{json .Mounts}}", id])?;
+    let mounts: Vec<Mount> = serde_json::from_str(&json).context("unexpected container inspect output")?;
+    let map: Vec<(PathBuf, PathBuf)> = mounts
+        .into_iter()
+        .filter(|m| m.kind == "bind")
+        .filter_map(|m| {
+            let host = host_path(&m.source)?;
+            (host.starts_with(project) || project.starts_with(&host)).then(|| (PathBuf::from(m.destination), host))
+        })
+        .collect();
+    if map.is_empty() {
+        bail!("the container does not mount {}", project.display());
+    }
+    Ok(map)
+}
+
+pub struct Options {
+    pub name: Option<String>,
+    pub allow_env: Vec<String>,
+    pub wait: bool,
+    pub background: bool,
+    pub lock_on_exit: bool,
+}
+
+pub fn connect(o: Options) -> Result<()> {
+    guard::require_human("container")?;
+    let project = std::env::current_dir()?.canonicalize()?;
+    let scope = launch::project_scope(&project)?;
+    // unlocking needs the terminal, so it happens before going to the background
+    let lock = o.lock_on_exit || !agent::is_unlocked();
+    if !agent::is_unlocked() {
+        let id = store::load_identity()?;
+        agent::unlock(&id, Duration::from_secs(12 * 3600))?;
+    }
+    let log = vault::current().identity.with_file_name("container.log");
+    if o.background {
+        return detach(&o, lock, &log);
+    }
+    let engine = engine()?;
+    let id = find(&engine, &project, o.name.as_deref(), o.wait)?;
+    let short: String = id.chars().take(12).collect();
+    let map = project_mounts(&engine, &id, &project)?;
+    let envs = launch::allowed_envs(&o.allow_env)?;
+    let policy = broker::Policy {
+        uids: Vec::new(),
+        allow: vec![project.clone()],
+        confirm: false,
+        include_parents: false,
+        envs: envs.clone(),
+        no_hosted: false,
+        session: None,
+        map: map.clone(),
+    };
+    store::forbid_prompts();
+
+    let mut relay = Command::new(&engine)
+        .args(["exec", "-i", &id, "pazz", "relay"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting the relay in container {short}"))?;
+    // Ctrl-C reaches the exec session too; its end is what stops this loop and tidies up
+    unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+
+    let protected = crate::envs::protected(&vault::load()?);
+    eprintln!("[pazz] serving container {short} ({engine})");
+    eprintln!(
+        "  project       {}  (scope {}, vault {})",
+        launch::home_relative(&project),
+        guard::clean(&scope),
+        vault::current().name
+    );
+    for (inside, host) in &map {
+        eprintln!("  mount         {} → {}", inside.display(), launch::home_relative(host));
+    }
+    eprintln!(
+        "  environments  shared{}{}",
+        if envs.is_empty() {
+            String::new()
+        } else {
+            format!(" + {}", envs.join(", "))
+        },
+        if protected.is_empty() {
+            String::new()
+        } else {
+            format!("  (never: {})", protected.join(", "))
+        }
+    );
+    eprintln!("  in container  PAZZ_BROKER={RELAY_SOCKET}");
+    eprintln!(
+        "  vault         {}",
+        if lock {
+            "unlocked while serving; locked again when the container stops"
+        } else {
+            "already unlocked; stays unlocked"
+        }
+    );
+
+    let mut to_relay = relay.stdin.take().context("relay stdin")?;
+    let mut from_relay = BufReader::new(relay.stdout.take().context("relay stdout")?);
+    let who = format!("container {short}");
+    loop {
+        let mut line = String::new();
+        if (&mut from_relay).take(MAX_FRAME).read_line(&mut line)? == 0 {
+            break;
+        }
+        let ask: Ask<broker::Req> = match serde_json::from_str(&line) {
+            Ok(a) => a,
+            Err(_) => {
+                eprintln!("[pazz] unreadable request from container {short}; stopping");
+                break;
+            }
+        };
+        let resp = broker::answer(&who, ask.req, &policy).unwrap_or_else(|e| broker::Resp {
+            ok: false,
+            err: format!("{e:#}"),
+            ..Default::default()
+        });
+        let mut out = zeroize::Zeroizing::new(serde_json::to_string(&Reply { id: ask.id, resp })?);
+        out.push('\n');
+        if to_relay
+            .write_all(out.as_bytes())
+            .and_then(|_| to_relay.flush())
+            .is_err()
+        {
+            break;
+        }
+    }
+    let _ = relay.kill();
+    let _ = relay.wait();
+    if lock {
+        let _ = agent::lock();
+    }
+    eprintln!(
+        "[pazz] container {short} is gone; stopped serving{}",
+        if lock { " and locked the vault" } else { "" }
+    );
+    Ok(())
+}
+
+/// Runs the server in its own session, logging to `log`, so `pazz container --background` can be a
+/// dev container's `initializeCommand`.
+fn detach(o: &Options, lock: bool, log: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt;
+    let mut c = Command::new(std::env::current_exe()?);
+    c.arg("container");
+    if let Some(n) = &o.name {
+        c.arg(n);
+    }
+    for e in &o.allow_env {
+        c.args(["--allow-env", e]);
+    }
+    // a dev container's initializeCommand runs before the container exists
+    c.arg("--wait");
+    if lock {
+        c.arg("--lock-on-exit");
+    }
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(log)?;
+    c.stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    c.spawn()?;
+    eprintln!(
+        "[pazz] serving this project's dev container in the background; log: {}",
+        launch::home_relative(log)
+    );
+    Ok(())
+}
+
+/// Inside the container: listen on `socket` and pass each request to the host over stdin/stdout.
+/// Holds no secrets of its own and works without a vault.
+pub fn relay(socket: Option<PathBuf>) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    let path = socket.unwrap_or_else(|| PathBuf::from(RELAY_SOCKET));
+    let dir = path.parent().context("bad socket path")?;
+    std::fs::create_dir_all(dir)?;
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).with_context(|| format!("listening on {}", path.display()))?;
+    // the container is the boundary: whichever user inside it runs the agent may ask
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))?;
+    let mut host_in = std::io::stdout().lock();
+    let mut host_out = BufReader::new(std::io::stdin().lock());
+    let mut id: u64 = 0;
+    for conn in listener.incoming() {
+        let Ok(mut conn) = conn else { continue };
+        id += 1;
+        let req = broker::read_request(&mut conn, Instant::now() + Duration::from_secs(5))
+            .and_then(|l| Ok(serde_json::from_str::<serde_json::Value>(&l)?));
+        let answer = match req {
+            Ok(req) => {
+                let mut ask = serde_json::to_string(&Ask { id, req })?;
+                ask.push('\n');
+                host_in.write_all(ask.as_bytes())?;
+                host_in.flush()?;
+                let mut line = zeroize::Zeroizing::new(String::new());
+                if (&mut host_out).take(MAX_FRAME).read_line(&mut line)? == 0 {
+                    let _ = conn.write_all(b"{\"ok\":false,\"err\":\"the host stopped serving this container\"}\n");
+                    break;
+                }
+                let reply: Reply<serde_json::Value> = serde_json::from_str(&line).context("bad reply from host")?;
+                if reply.id != id {
+                    bail!("reply out of order");
+                }
+                zeroize::Zeroizing::new(serde_json::to_string(&reply.resp)?)
+            }
+            Err(e) => zeroize::Zeroizing::new(serde_json::to_string(
+                &serde_json::json!({"ok": false, "err": format!("{e:#}")}),
+            )?),
+        };
+        let _ = conn.write_all(answer.as_bytes()).and_then(|_| conn.write_all(b"\n"));
+    }
+    let _ = std::fs::remove_file(&path);
+    Ok(())
+}

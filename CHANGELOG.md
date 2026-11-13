@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- Dev containers: `pazz container` serves a project's secrets to its dev container over the container engine's `exec` pipe; `pazz relay` runs inside. The vault and key never enter the container.
+  - Works on macOS (Docker Desktop, podman), Linux, and Windows through WSL2.
+  - A dev container Feature installs the client, and `initializeCommand: pazz container --background` starts serving with the container.
+  - Inside, `pazz claude` / `pazz codex` start the agent with the hook and pre-approved `pazz` commands.
+- `scripts/e2e-container.sh`: an end-to-end check with a real container engine.
+- Release workflow (version tags only): static Linux binaries and the dev container Feature.
 - `pazz claude` and `pazz codex` start the agent in its own OS sandbox, with a per-session broker as the only way to secrets. The sandbox denies the vault, the key, the config and the unlock sockets. Claude Code settings are passed with `--settings`; Codex gets a permission profile.
 - `pazz tag NAME --host HOST`: Claude Code sessions receive a host-tagged secret as a placeholder, which the sandbox proxy replaces only on requests to those hosts. The broker withholds such secrets (`--no-hosted`).
 - Through the broker, agents can now `find`, `info`, `generate`, `insert`, `tag` and `rm` within their directory and allowed environments, in addition to `run` and `ls`. No operation returns a value.
@@ -63,6 +69,7 @@
   - The broker stops, cleans up and re-locks when its session ends, even if the launcher is killed.
   - More variables that make tools load code (`YARN_YARN_PATH`, `PHPRC`, `AWS_CONFIG_FILE`, …) are never exported.
   - On macOS, the unlock agent identifies callers by audit token instead of pid.
+- The broker client reads the broker's refusal reason even when its request couldn't be sent in full. A refused client used to report "Broken pipe".
 - `pazz lock` removes the unlock socket before it answers, so a command started right after `lock` can no longer reach the key (found by the faster test suite).
 - No standing access from sessions: if `pazz claude` or `pazz codex` had to unlock the vault, it locks it again when the session ends.
 - `pazz run` fails with "cannot read the vault" instead of running with no secrets when the store is unreadable, as it is inside an agent sandbox without the broker.

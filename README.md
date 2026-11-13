@@ -180,6 +180,18 @@ Claude Code then gives the agent a placeholder in `$STRIPE_KEY`, and its sandbox
 
 Details, examples and the end-to-end check are in [docs/sandboxed-agents.md](docs/sandboxed-agents.md).
 
+### Dev containers
+
+Working in a dev container? The container gets a connection to `pazz container` on your machine, and never the vault or key. On macOS, Linux, and Windows (through WSL2):
+
+```jsonc
+// .devcontainer/devcontainer.json
+"features": { "ghcr.io/stefanzvonar/pazz-cli/pazz:0": {} },
+"initializeCommand": "pazz container --background"
+```
+
+Inside, `pazz run`, `pazz claude` and `pazz codex` work as usual, for this project only. See [docs/dev-containers.md](docs/dev-containers.md).
+
 ### Unsandboxed sessions
 
 If you start the agent directly, set up the project once:
@@ -264,6 +276,7 @@ rm key.txt
 | `trust [-y]`, `resign [-y]`, `verify` | review trust changes; re-sign after review; check integrity |
 | `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
 | `claude [--allow-env E] [-- ARGS]`, `codex [--allow-env E] [-- ARGS]` | start the agent sandboxed, with a private broker |
+| `container [NAME] [--allow-env E] [--background] [--wait]` | serve this project's secrets to its dev container |
 | `broker --for USER --allow DIR… [--allow-env E] [--include-parents] [--confirm] [--no-hosted]` | serve an agent running as another OS user |
 | `guard claude [--user]`, `guard codex`, `hook`, `agent-docs [--write]` | agent setup |
 | `completions SHELL` | shell completions |
@@ -303,6 +316,7 @@ pazz lowers the risk of using AI agents around credentials. It does not remove i
 - [SECURITY.md](SECURITY.md): threat model, trust boundaries, controls, known limitations, and how to report a vulnerability.
 - [docs/AUDIT.md](docs/AUDIT.md): material for external reviewers.
 - [docs/sandboxed-agents.md](docs/sandboxed-agents.md): `pazz claude` / `pazz codex`, how they work, examples, limitations.
+- [docs/dev-containers.md](docs/dev-containers.md): dev containers on macOS, Linux and Windows (WSL2).
 - [docs/agent-isolation.md](docs/agent-isolation.md): running agents as a separate OS user.
 
 ## Development
@@ -324,6 +338,7 @@ Tests never touch your real vaults. Each test gets its own HOME, sockets and git
 | Separate-user isolation | `broker` |
 | One regression test per security-review finding | `audit` |
 | `pazz claude` / `pazz codex` | `launch` |
+| `pazz container` and the relay | `container` |
 | The reference `age` tool reads the vault | `interop` (needs `age` and `expect`) |
 
 CI runs locally (`scripts/ci.sh`). GitHub CI adds the Windows build and runs when a pull request to `main` is approved, or by hand. See [CONTRIBUTING.md](CONTRIBUTING.md) and, for how the pieces fit, [docs/architecture.md](docs/architecture.md).
@@ -337,6 +352,7 @@ src/
   agent.rs     unlock agent           broker.rs    broker (agent sessions, separate users)
   vault.rs     config, bindings       envs.rs      environments
   launch.rs    pazz claude / codex    peer.rs      socket peer: sandboxed?, which session
+  container.rs pazz container, relay
   guard.rs     agent detection, hook, agent docs
 ```
 

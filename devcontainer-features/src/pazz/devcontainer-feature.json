@@ -1,0 +1,17 @@
+{
+    "id": "pazz",
+    "version": "0.1.0",
+    "name": "pazz client",
+    "description": "The pazz client only: secrets come from the host through `pazz container`. No vault, key or passphrase ever enters the container.",
+    "documentationURL": "https://github.com/stefanzvonar/pazz-cli/blob/main/docs/dev-containers.md",
+    "options": {
+        "version": {
+            "type": "string",
+            "default": "latest",
+            "description": "Release to install (e.g. v0.1.0), or latest"
+        }
+    },
+    "containerEnv": {
+        "PAZZ_BROKER": "/tmp/pazz-relay/broker.sock"
+    }
+}

@@ -1,0 +1,45 @@
+name: release
+# Runs only when a version tag is pushed (git tag v0.1.0 && git push origin v0.1.0).
+# Builds static Linux binaries for dev containers and publishes the dev container Feature.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  packages: write
+jobs:
+  linux:
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: package
+        run: |
+          cd target/${{ matrix.target }}/release
+          tar -czf pazz-${{ matrix.target }}.tar.gz pazz
+          sha256sum pazz-${{ matrix.target }}.tar.gz > pazz-${{ matrix.target }}.tar.gz.sha256
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view ${{ github.ref_name }} >/dev/null 2>&1 || gh release create ${{ github.ref_name }} --verify-tag --notes "See CHANGELOG.md" || true
+          gh release upload ${{ github.ref_name }} --clobber target/${{ matrix.target }}/release/pazz-${{ matrix.target }}.tar.gz*
+  feature:
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: devcontainers/action@v1
+        with:
+          publish-features: "true"
+          base-path-to-features: "./devcontainer-features/src"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

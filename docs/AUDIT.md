@@ -30,6 +30,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `agent.rs` | `pazz unlock` daemon holding the identity; decrypt/sign over a unix socket | socket perms, process hardening |
 | `broker.rs` | serves an agent running as another OS user | peer uid check, allow-list, cwd canonicalisation |
 | `launch.rs` | `pazz claude` / `pazz codex`: sandbox settings, per-session broker, masked credentials, refusal of unsafe flags and settings | what the sandbox denies, socket allowance, cleanup |
+| `container.rs` | `pazz container` (host) and `pazz relay` (container): exec-pipe transport, mount mapping, lifecycle | path mapping, untrusted frames, cleanup |
 | `peer.rs` | who is on the other end of a socket: sandboxed or not (audit token / namespaces), process ancestry | sandbox detection, session binding |
 | `runner.rs` | `pazz run`: env injection, env-name denylist, output masking | injection, masking |
 | `guard.rs` | agent-session detection, reveal gate, PreToolUse hook, installers | best-effort controls |
@@ -70,6 +71,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 6. Does any message, log line or error include secret values? The broker log must contain names only.
 7. Is anything claimed in the documentation not actually enforced?
 8. In a sandboxed session, can the agent reach the vault, the key, the unlock agent, another directory's scope or a protected environment? Can it get a host-tagged secret's value inside the sandbox? See `docs/sandboxed-agents.md` and `scripts/e2e-agents.sh`.
+9. Can a process inside a dev container, which controls everything the relay sends, reach secrets outside its project, a protected environment, or the host's key, through `pazz container`? See `docs/dev-containers.md` and `scripts/e2e-container.sh`.
 
 ## Prior reviews
 

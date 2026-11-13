@@ -3,6 +3,8 @@ mod agent;
 #[cfg(unix)]
 mod broker;
 mod cli;
+#[cfg(unix)]
+mod container;
 mod crypto;
 mod envs;
 mod guard;
@@ -53,6 +55,11 @@ fn run() -> Result<()> {
     // the hook runs outside any sandbox for every tool call, including in brokered sessions
     if matches!(cli.cmd, Some(Cmd::Hook)) {
         return guard::hook();
+    }
+    // the relay runs inside a container, which has no vault
+    #[cfg(unix)]
+    if let Some(Cmd::Relay { socket }) = cli.cmd {
+        return container::relay(socket);
     }
     // the agent's own OS account has no vaults: everything goes through the user's broker
     #[cfg(unix)]
@@ -132,6 +139,9 @@ fn run() -> Result<()> {
             Some(Cmd::Rm {
                 name, recursive: false, ..
             }) => broker::client(&sock, broker::Req { name, ..req("rm") }),
+            // inside a container (or for an agent account): no sandbox to set up, the boundary is here
+            Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
+            Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
             _ => anyhow::bail!(
                 "with PAZZ_BROKER set, pazz can run, ls, find, info, generate, insert, tag (keywords and description) and rm (single entries); values are never shown"
             ),
@@ -415,6 +425,23 @@ fn run() -> Result<()> {
         Some(Cmd::Codex { allow_env, args }) => launch::run(launch::Kind::Codex, &allow_env, &args),
         #[cfg(not(unix))]
         Some(Cmd::Claude { .. } | Cmd::Codex { .. }) => anyhow::bail!("sandboxed agents need macOS or Linux"),
+        #[cfg(unix)]
+        Some(Cmd::Container {
+            name,
+            allow_env,
+            wait,
+            background,
+            lock_on_exit,
+        }) => container::connect(container::Options {
+            name,
+            allow_env,
+            wait,
+            background,
+            lock_on_exit,
+        }),
+        #[cfg(not(unix))]
+        Some(Cmd::Container { .. }) => anyhow::bail!("on Windows, run pazz in WSL2 (see docs/dev-containers.md)"),
+        Some(Cmd::Relay { .. }) => anyhow::bail!("the relay runs only inside a Linux container"),
         #[cfg(not(unix))]
         Some(Cmd::Broker { .. }) => anyhow::bail!("the broker is only available on macOS and Linux"),
         Some(Cmd::Run { no_mask, cmd }) => run_with_secrets(&cmd, !no_mask),

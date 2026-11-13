@@ -260,6 +260,28 @@ pub enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Serve this project's secrets to its dev container; the vault and key stay on this host
+    Container {
+        /// Container name or id (default: the dev container whose workspace is this directory)
+        name: Option<String>,
+        /// Environments the container may use besides the shared values (default: every unprotected one)
+        #[arg(long = "allow-env")]
+        allow_env: Vec<String>,
+        /// Wait for the container to start (up to 10 minutes)
+        #[arg(long)]
+        wait: bool,
+        /// Keep serving in the background (for a dev container's initializeCommand)
+        #[arg(long)]
+        background: bool,
+        #[arg(long, hide = true)]
+        lock_on_exit: bool,
+    },
+    /// Inside a container: pass requests to `pazz container` on the host
+    #[command(hide = true)]
+    Relay {
+        #[arg(long)]
+        socket: Option<std::path::PathBuf>,
+    },
     /// Run a command with this scope's secrets as env vars; output is masked
     Run {
         #[arg(long)]

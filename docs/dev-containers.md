@@ -1,0 +1,117 @@
+# Dev containers
+
+Work inside a dev container and let the agent in there use this project's secrets. The vault, the key and your passphrase stay on your machine. The container gets a connection to `pazz container`, which serves this project only and never hands out a stored value except to the command that uses it.
+
+> Read [Use with care](../README.md#use-with-care) first. In a dev container the **container is the boundary**: anything running inside it can ask for this project's secrets, and nothing outside it can.
+
+## Set up a project
+
+**1. `.devcontainer/devcontainer.json`:**
+
+```jsonc
+{
+  "image": "mcr.microsoft.com/devcontainers/base:bookworm",
+  "features": {
+    // the pazz client only; also sets PAZZ_BROKER=/tmp/pazz-relay/broker.sock
+    "ghcr.io/stefanzvonar/pazz-cli/pazz:0": {}
+  },
+  // runs on your machine when the container starts; serves it until it stops
+  "initializeCommand": "pazz container --background"
+}
+```
+
+**2. Unlock before opening the container.** `initializeCommand` has no terminal to ask in:
+
+```sh
+pazz unlock
+```
+
+**3. Open the folder in the container** with VS Code, the `devcontainer` CLI, or any tool that follows the dev container spec. Inside, everything works as usual:
+
+```sh
+pazz run -- npm test                 # this project's secrets, masked in output
+pazz --env dev run -- npm run seed   # an allowed environment
+pazz claude                          # Claude Code with the hook and no prompts for pazz
+pazz codex
+```
+
+Without the Feature, install the client yourself (a static Linux binary from the releases page) and set `PAZZ_BROKER=/tmp/pazz-relay/broker.sock` in `containerEnv`.
+
+**By hand instead of `initializeCommand`:**
+
+```sh
+cd ~/Projects/myapp
+pazz container                 # finds the dev container for this folder; Ctrl-C to stop
+pazz container my-container    # or name any running container that mounts this folder
+pazz container --allow-env dev # only shared values and dev
+```
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant H as pazz container (your machine)
+    participant E as docker / podman
+    participant R as pazz relay (in the container)
+    participant A as Agent or command (in the container)
+    H->>E: find the dev container for this folder (devcontainer.local_folder label)
+    H->>E: read its bind mounts (/workspaces/app → ~/Projects/myapp)
+    H->>E: exec -i <container> pazz relay
+    E->>R: start, listen on /tmp/pazz-relay/broker.sock
+    A->>R: pazz run -- npm test   (cwd /workspaces/app)
+    R->>H: request, over the exec pipe
+    H->>H: map /workspaces/app → ~/Projects/myapp, apply the broker rules
+    H-->>R: this scope's values (never prod, never other projects)
+    R-->>A: values, into npm test's environment only
+    Note over H,R: container stops → exec ends → pazz container stops and re-locks the vault if it unlocked it
+```
+
+- **One transport for every host.** Requests travel over the container engine's own `exec` pipe, so no socket has to cross the VM that Docker Desktop and podman use on macOS and Windows.
+- **Same rules as everywhere else.** The host side is the broker used by `pazz claude`, `pazz codex` and `pazz broker`:
+  - only the project directory you started in, and its subdirectories;
+  - only unprotected environments, or the ones you name with `--allow-env`;
+  - writes stay in the project's scope;
+  - no operation returns a stored value except `run`, to the command it runs.
+- **Path mapping.** The container sends its own paths (`/workspaces/app/api`). The host maps them through the container's bind mounts and then judges the result on the host. A path outside the mount is refused; so are a symlink to another project, and `..`.
+- **Nothing to steal in the container.** There is no vault, key, config or unlock socket in there.
+- **No standing access.** If `pazz container` had to unlock the vault, it locks it again when the container stops.
+
+## Platforms
+
+| Host | Engine | Status |
+|---|---|---|
+| macOS | Docker Desktop, podman machine | Supported. Keep the project under your home folder, which the engine's VM shares by default. Tested end to end with podman. |
+| Linux | Docker, podman | Supported. Tested in CI with a fake engine. Same code path as macOS. |
+| Windows | Docker Desktop (WSL2 backend), podman in WSL2 | Supported **through WSL2**: install pazz in your WSL distro and keep the project in the WSL filesystem, which is also what VS Code recommends for dev containers. Native Windows pazz (outside WSL) is not supported. |
+| Cloud dev environments (Codespaces, Gitpod, Coder) | — | Not yet: there is no machine of yours to serve from. See [Roadmap](#roadmap). |
+
+The engine is found automatically (`docker`, then `podman`); set `PAZZ_CONTAINER_ENGINE` to choose one.
+
+## Security notes
+
+- **The container is the boundary.** Every process in the container can use the relay: the agent, its tools, your build. That's the point, and also the limit. A secret `pazz run` gives a command is visible to that command and could be sent anywhere the container's network allows. Use the container's network policy for that.
+- **The agent's own sandbox isn't required in the container.** pazz can't rely on it there, because dev container images often disable the user namespaces it needs. `pazz claude` / `pazz codex` in a container start the agent with the hook and pre-approved `pazz` commands. They don't require a sandbox, because the vault isn't there to protect.
+- **No token placeholders in containers yet.** Claude Code's credential masking needs its own sandbox. Host-tagged tokens (`pazz tag --host`) reach the container like other secrets.
+- **The relay socket is open to every user in the container** (mode 0666), because the container, not the user, is the boundary.
+- **The host logs names, never values.** Requests appear as `container <id>` in `pazz container`'s output, or in `container.log` in pazz's config directory with `--background`.
+
+## Verify it yourself
+
+`scripts/e2e-container.sh` runs the whole flow with your real container engine. It:
+- builds a Linux pazz;
+- creates a throwaway vault and project under your home folder, refusing if you already have a vault;
+- starts a container labelled like a dev container, and serves it;
+- checks from inside: values, environments, prod refused, writes, no vault, paths outside the mount refused, nothing secret in the host's log;
+- stops the container, checks that serving ended and the vault is locked again;
+- removes everything.
+
+```sh
+cargo build && scripts/e2e-container.sh
+```
+
+Run it from a normal terminal, not from inside an agent.
+
+## Roadmap
+
+- **Deployed agents** (servers, CI, Kubernetes). The same broker, in a sidecar that holds a machine identity instead of your passphrase. The identity can decrypt only its own subtree (`pazz init -p deploy/myagent -r <key>`), it can't sign, and it serves an agent container that never sees the key. This also covers cloud dev environments.
+- **Token placeholders in containers.** A pazz credential proxy that the container uses through `HTTPS_PROXY` (see [agents-and-credentials-2026.md](agents-and-credentials-2026.md#roadmap)).

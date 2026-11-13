@@ -52,6 +52,7 @@ Add tests to the file that matches the area you changed:
 | Sync and integrity | `tests/rollback.rs` |
 | Broker | `tests/broker.rs` |
 | `pazz claude` / `pazz codex` | `tests/launch.rs` |
+| `pazz container`, relay | `tests/container.rs` (and `scripts/e2e-container.sh` with a real engine) |
 | Security regressions | `tests/audit.rs` |
 | Compatibility with the reference `age` tool | `tests/interop.rs` |
 

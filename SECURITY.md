@@ -98,6 +98,14 @@ What the manifest guarantees:
   - No operation returns a value. Writes are logged by name.
 - The broker socket and the generated settings are removed when the agent exits.
 
+### Dev containers (`pazz container`)
+- The container is the boundary. The vault, key, config and unlock socket stay on the host; the container gets only a relay socket.
+- Requests travel over the container engine's `exec` pipe and are decided on the host by the same broker code (`broker::answer`) with the same rules.
+- Container paths are mapped through the container's bind mounts, and the result is canonicalised and judged on the host. Paths outside the mount, symlinks to other projects, `..` and `@env` directories are refused.
+- Frames are capped at 1 MiB, and the relay applies the broker's 64 KiB, 5-second request limits.
+- Serving stops when the container stops. If it unlocked the vault, it locks it again.
+- Any process in the container may ask (relay socket mode 0666). Host-tagged tokens are not masked in containers.
+
 ### Broker (`pazz broker`)
 - **Who can ask:**
   - The peer is identified by the uid the kernel reports, checked before anything is read.

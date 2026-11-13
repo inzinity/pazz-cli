@@ -64,7 +64,7 @@ impl Drop for Session {
     }
 }
 
-fn home_relative(p: &Path) -> String {
+pub(crate) fn home_relative(p: &Path) -> String {
     match dirs::home_dir().and_then(|h| {
         p.strip_prefix(h.canonicalize().unwrap_or(h))
             .ok()
@@ -94,8 +94,23 @@ fn private_paths() -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
+/// The scope a session for `project` would serve; never the whole vault or an environment level.
+pub(crate) fn project_scope(project: &Path) -> Result<String> {
+    let scope = store::scope_prefix_at(project);
+    if scope.is_empty() {
+        bail!(
+            "{} maps to the whole vault (it is $HOME, or outside $HOME without a scope name). Start from a project directory, or give this one a name first: pazz scope set <name>",
+            project.display()
+        );
+    }
+    if envs::of_path(&scope).is_some() {
+        bail!("start from the project directory, not from inside an @environment directory");
+    }
+    Ok(scope)
+}
+
 /// Every environment in this vault the agent may use: the ones asked for, or all unprotected ones.
-fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
+pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
     if !explicit.is_empty() {
         for e in explicit {
             envs::validate(e)?;
@@ -417,20 +432,76 @@ fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str
     .collect()
 }
 
+/// Where the boundary is already in place (a dev container served by `pazz container`, or an agent
+/// account served by `pazz broker`): no sandbox to set up and no vault here, only the hook and
+/// pre-approved pazz commands so the agent works without prompts.
+pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
+    crate::broker::call(
+        sock,
+        &crate::broker::Req {
+            op: "ls".into(),
+            cwd: std::env::current_dir()?,
+            ..Default::default()
+        },
+    )
+    .map(|_| ())
+    .or_else(|e| bail!("{e:#}\nIs `pazz container` (or `pazz broker`) running on the host for this project?"))?;
+    let settings = std::env::temp_dir().join(format!("pazz-claude-{}.json", std::process::id()));
+    let mut c = match kind {
+        Kind::Claude => {
+            let s = json!({
+                "permissions": { "allow": [
+                    "Bash(pazz run:*)", "Bash(pazz ls:*)", "Bash(pazz find:*)", "Bash(pazz info:*)",
+                    "Bash(pazz generate:*)", "Bash(pazz insert:*)", "Bash(pazz tag:*)", "Bash(pazz rm:*)",
+                    "Bash(pazz --env:*)",
+                ]},
+                "hooks": { "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook_command()}]}] },
+            });
+            store::write_private(&settings, &serde_json::to_vec_pretty(&s)?)?;
+            let mut c = Command::new("claude");
+            c.arg("--settings").arg(&settings).args(args);
+            c
+        }
+        Kind::Codex => {
+            let mut c = Command::new("codex");
+            let sub = args
+                .first()
+                .filter(|a| ["exec", "e", "review", "resume", "fork"].contains(&a.as_str()));
+            c.args(sub);
+            c.args([
+                "-c".to_string(),
+                format!(
+                    "hooks.PreToolUse=[{{matcher=\"*\", hooks=[{{type=\"command\", command={}}}]}}]",
+                    toml_str(&hook_command())
+                ),
+            ]);
+            c.args(&args[sub.map_or(0, |_| 1)..]);
+            c
+        }
+    };
+    c.env("PAZZ_AGENT", "1");
+    eprintln!(
+        "[pazz] starting {} with secrets from the host ({}); the vault and key are not in here",
+        kind.name(),
+        sock.display()
+    );
+    let status = c.spawn().and_then(|mut ch| {
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+        ch.wait()
+    });
+    let _ = std::fs::remove_file(&settings);
+    let code = status
+        .with_context(|| format!("could not start {} (is it installed and on PATH?)", kind.name()))?
+        .code()
+        .unwrap_or(1);
+    std::process::exit(code)
+}
+
 pub fn run(kind: Kind, allow_env: &[String], args: &[String]) -> Result<()> {
     guard::require_human(kind.name())?;
     check_args(kind, args)?;
     let project = std::env::current_dir()?.canonicalize()?;
-    let scope = store::scope_prefix_at(&project);
-    if scope.is_empty() {
-        bail!(
-            "{} maps to the whole vault (it is $HOME, or outside $HOME without a scope name). Start from a project directory, or give this one a name first: pazz scope set <name>",
-            project.display()
-        );
-    }
-    if envs::of_path(&scope).is_some() {
-        bail!("start from the project directory, not from inside an @environment directory");
-    }
+    let scope = project_scope(&project)?;
     let private = private_paths()?;
     if kind == Kind::Claude {
         check_claude_settings(&project, &private)?;

@@ -58,6 +58,7 @@ flowchart LR
 | Runner | `runner.rs` | `pazz run`: secrets as environment variables, output masking |
 | Broker | `broker.rs` | serves an agent that must not touch the vault: releases and stores secrets by policy |
 | Launchers | `launch.rs` | `pazz claude` / `pazz codex`: sandbox configuration, a per-session broker, refusal of unsafe flags and settings |
+| Containers | `container.rs` | `pazz container` serves a dev container over the engine's exec pipe; `pazz relay` inside it |
 | Peer checks | `peer.rs` | whether a socket peer is sandboxed (audit token, namespaces) and which session it belongs to |
 | Guards | `guard.rs`, `envs.rs` | agent detection, protected environments, the PreToolUse hook (best effort) |
 | Vaults | `vault.rs` | config, directory bindings, scope names |
@@ -151,7 +152,7 @@ What the agent can do through the broker: `run`, `ls`, `find`, `info`, `generate
 
 When the session ends, the broker stops. If the session unlocked the vault, the vault is locked again, so no access is left standing.
 
-For agents without a sandbox, or for kernel-level separation, the same broker can serve an agent running as a separate OS user ([agent-isolation.md](agent-isolation.md)). If you start an agent directly, pazz still detects the session and applies best-effort guards: a reveal gate, scope confinement, protected environments and a PreToolUse hook. Those are guards against accidents and prompt injection, not a boundary.
+In a dev container, `pazz container` serves the same broker over the container engine's `exec` pipe, with container paths mapped to the host ([dev-containers.md](dev-containers.md)). For agents without a sandbox, or for kernel-level separation, the same broker can serve an agent running as a separate OS user ([agent-isolation.md](agent-isolation.md)). If you start an agent directly, pazz still detects the session and applies best-effort guards: a reveal gate, scope confinement, protected environments and a PreToolUse hook. Those are guards against accidents and prompt injection, not a boundary.
 
 ## Sync
 

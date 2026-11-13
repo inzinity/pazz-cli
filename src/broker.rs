@@ -45,14 +45,14 @@ pub struct Req {
 }
 
 #[derive(Serialize, Deserialize, Default)]
-struct Resp {
-    ok: bool,
+pub struct Resp {
+    pub ok: bool,
     #[serde(default)]
-    err: String,
+    pub err: String,
     #[serde(default)]
-    env: Vec<(String, Zeroizing<String>)>,
+    pub env: Vec<(String, Zeroizing<String>)>,
     #[serde(default)]
-    names: Vec<String>,
+    pub names: Vec<String>,
 }
 
 pub fn default_socket() -> PathBuf {
@@ -114,6 +114,9 @@ pub struct Policy {
     /// Agent session (`pazz claude`/`pazz codex`): only processes descending from this pid are
     /// answered, so one session cannot use another session's broker.
     pub session: Option<libc::pid_t>,
+    /// Container mounts as (path inside the container, canonical path on this host). When set,
+    /// request directories are container paths and must lie under one of these mounts.
+    pub map: Vec<(PathBuf, PathBuf)>,
 }
 
 pub struct Options {
@@ -165,6 +168,7 @@ pub fn serve(o: Options) -> Result<()> {
         envs: o.allow_env.clone(),
         no_hosted: o.no_hosted,
         session: o.session,
+        map: Vec::new(),
     };
     // the broker must never block on a passphrase prompt: vaults it serves must already be unlocked
     store::forbid_prompts();
@@ -214,7 +218,7 @@ pub fn serve(o: Options) -> Result<()> {
 }
 
 /// Reads one request line within an overall deadline, so a slow client cannot hold the broker.
-fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<String> {
+pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -249,7 +253,10 @@ fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         eprintln!("[pazz broker] refused uid {uid}: not part of this agent session");
         Err(anyhow::anyhow!("this broker serves another agent session"))
     } else if policy.uids.contains(&uid) {
-        read_request(&mut conn, Instant::now() + Duration::from_secs(5)).and_then(|line| answer(uid, &line, policy))
+        read_request(&mut conn, Instant::now() + Duration::from_secs(5)).and_then(|line| {
+            let req: Req = serde_json::from_str(&line).context("bad request")?;
+            answer(&format!("uid {uid}"), req, policy)
+        })
     } else {
         eprintln!("[pazz broker] refused uid {uid}: not allowed");
         Err(anyhow::anyhow!("uid {uid} is not allowed by this broker"))
@@ -265,16 +272,28 @@ fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     Ok(())
 }
 
-fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
-    let req: Req = serde_json::from_str(line).context("bad request")?;
+/// Decides one request. `who` names the caller in the log. Shared by the local socket and the
+/// container relay, so both enforce exactly the same rules.
+pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
+    let requested = if policy.map.is_empty() {
+        req.cwd.clone()
+    } else {
+        map_path(&req.cwd, &policy.map)?
+    };
     // resolve the path exactly once; everything after works on this string and never resolves the
     // path again, so swapping a directory for a symlink mid-request changes nothing
-    let cwd = req
-        .cwd
+    let cwd = requested
         .canonicalize()
         .context("directory not accessible to the broker")?;
     let Some(root) = policy.allow.iter().find(|a| cwd.starts_with(a)) else {
-        eprintln!("[pazz broker] refused uid {uid}: {} is not allowed", cwd.display());
+        eprintln!("[pazz broker] refused {who}: {} is not allowed", cwd.display());
+        if !policy.map.is_empty() {
+            // a container learns nothing about the host's directories
+            bail!(
+                "{} is not inside the project this host serves",
+                guard::clean(&req.cwd.display().to_string())
+            );
+        }
         bail!("{} is not a directory this broker serves", cwd.display());
     };
     vault::use_vault(vault::resolve_at(None, false, &cwd)?);
@@ -318,11 +337,11 @@ fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
                 .map(|(k, p)| Ok((k, runner::value(&p)?)))
                 .collect::<Result<_>>()?;
             let names: Vec<&str> = secrets.iter().map(|(k, _)| k.as_str()).collect();
-            if policy.confirm && !ask(uid, &scope, &req.argv, &names)? {
+            if policy.confirm && !ask(who, &scope, &req.argv, &names)? {
                 bail!("the user declined");
             }
             eprintln!(
-                "[pazz broker] uid {uid} vault {} scope {scope:?} env {:?} run {:?}: released {}",
+                "[pazz broker] {who} vault {} scope {scope:?} env {:?} run {:?}: released {}",
                 vault::current().name,
                 crate::envs::current().unwrap_or_default(),
                 req.argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>(),
@@ -378,7 +397,7 @@ fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
                 req.value.clone().context("no value given")?
             };
             ops::store_value(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
-            eprintln!("[pazz broker] uid {uid} {} {}", req.op, guard::clean(&t));
+            eprintln!("[pazz broker] {who} {} {}", req.op, guard::clean(&t));
             Ok(Resp {
                 ok: true,
                 names: vec![format!("stored {}", guard::clean(&t))],
@@ -389,7 +408,7 @@ fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
             let p = existing(&scope, &req.name)?;
             ops::apply_meta(&p, &req.keywords, req.description.clone(), None)?;
             store::commit(&format!("tag {p}"));
-            eprintln!("[pazz broker] uid {uid} tag {}", guard::clean(&p));
+            eprintln!("[pazz broker] {who} tag {}", guard::clean(&p));
             Ok(Resp {
                 ok: true,
                 ..Default::default()
@@ -399,7 +418,7 @@ fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
             let p = existing(&scope, &req.name)?;
             store::remove(&p)?;
             store::commit(&format!("remove {p}"));
-            eprintln!("[pazz broker] uid {uid} rm {}", guard::clean(&p));
+            eprintln!("[pazz broker] {who} rm {}", guard::clean(&p));
             Ok(Resp {
                 ok: true,
                 ..Default::default()
@@ -407,6 +426,27 @@ fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
         }
         _ => bail!("unsupported request"),
     }
+}
+
+/// A container path on this host: the longest mount destination it lies under, with the rest
+/// appended. `..` is resolved afterwards by canonicalising on this host, and the result must still
+/// lie under an allowed directory, so it cannot escape the mount.
+fn map_path(path: &Path, map: &[(PathBuf, PathBuf)]) -> Result<PathBuf> {
+    // a container has no business climbing out of its mount; refusing `..` also keeps it from
+    // probing which directories exist on the host
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        bail!("paths with `..` are not accepted from a container");
+    }
+    map.iter()
+        .filter_map(|(inside, host)| path.strip_prefix(inside).ok().map(|rest| (inside, host.join(rest))))
+        .max_by_key(|(inside, _)| inside.components().count())
+        .map(|(_, p)| p)
+        .with_context(|| {
+            format!(
+                "{} is not inside the project mounted from this host",
+                guard::clean(&path.display().to_string())
+            )
+        })
 }
 
 fn strip_env(p: &str) -> String {
@@ -452,11 +492,11 @@ fn existing(scope: &str, name: &str) -> Result<String> {
     bail!("{} not found in this directory's scope", guard::clean(name))
 }
 
-fn ask(uid: u32, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
+fn ask(who: &str, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
     let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     write!(
         tty,
-        "[pazz broker] uid {uid} wants {} for scope {scope:?} env {:?} to run {:?}. Allow? [y/N] ",
+        "[pazz broker] {who} wants {} for scope {scope:?} env {:?} to run {:?}. Allow? [y/N] ",
         names.join(", "),
         crate::envs::current().unwrap_or_else(|| "none".into()),
         argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>()
@@ -466,7 +506,7 @@ fn ask(uid: u32, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
     Ok(l.trim().eq_ignore_ascii_case("y"))
 }
 
-fn call(sock: &Path, req: &Req) -> Result<Resp> {
+pub(crate) fn call(sock: &Path, req: &Req) -> Result<Resp> {
     let mut s =
         UnixStream::connect(sock).with_context(|| format!("cannot reach the pazz broker at {}", sock.display()))?;
     let mut line = Zeroizing::new(serde_json::to_string(req)?);

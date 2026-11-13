@@ -16,6 +16,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 - **Separate vaults.** Personal, employer and client secrets live in separate repos with separate keys and passphrases.
 - **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can find, use, create and store this project's secrets but never read a value, the vault or the key. API tokens can stay outside the sandbox entirely, with only a placeholder inside.
 - **Dev containers.** `pazz container` serves a project's secrets to its dev container on macOS, Linux and Windows (WSL2); the vault and key never enter the container.
+- **Deployed agents and CI.** `pazz deploy` gives a server, pod or CI job a machine key that reads exactly one folder. It's read-only and needs no human; the agent next to it never holds the key.
 - **Synced with git** across all your machines, with conflicts detected rather than silently merged.
 
 > **Status:** pre-1.0, for macOS and Linux; Windows through WSL2. It has been through four AI-assisted adversarial security reviews and end-to-end runs against real Claude Code and Codex sessions, but no independent third-party audit yet. Read [SECURITY.md](SECURITY.md) for exactly what is and isn't protected, and [Use with care](#use-with-care) before trusting it with production credentials.
@@ -42,7 +43,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 | Dev containers on your machine | **Yes.** Verified end to end on macOS with podman. Linux uses the same code; Windows works through WSL2 (not tested here). Re-check with `scripts/e2e-container.sh`. |
 | Small teams sharing a vault | **Yes.** Through git, with recipients per folder or environment. There's no central admin: whoever can sign the vault can change it. |
 | Enterprise teams | **Not yet.** pazz has no SSO, central policy, central audit log, offboarding workflow or independent audit. Use an enterprise secrets manager; pazz may later front one for agents. |
-| Deployed agents, CI, cloud dev environments | **Not yet.** Designed (a sidecar with a machine key limited to its own folder), not built. See [docs/dev-containers.md](docs/dev-containers.md#roadmap). |
+| Deployed agents, CI, cloud dev environments | **Yes, new.** `pazz deploy`: a machine key that reads one folder, served by a sidecar or used in CI. Tested with a fresh vault checkout and no human; not yet run in a real cluster. See [docs/deployed-agents.md](docs/deployed-agents.md). |
 | Native Windows (outside WSL2) | **No.** It builds, but isn't tested or reviewed. |
 | Browser logins, autofill, phones | **No.** Use a full password manager for those; pazz is for developer and agent secrets. |
 
@@ -71,6 +72,7 @@ flowchart LR
 - **In use:** `pazz run` decrypts through an in-memory unlock agent and hands values to the command as environment variables, masking them in its output.
 - **With agents:** `pazz claude` / `pazz codex` start the agent in its vendor's OS sandbox, configured so that a per-session broker is the only way to secrets. The broker serves one project and its allowed environments, and never returns a value.
 - **In dev containers:** `pazz container` serves the same broker to a container over the container engine's `exec` pipe. The container never holds the vault or key.
+- **In deployments:** `pazz deploy serve` serves one folder with a machine key, read-only, to an agent beside it. It trusts only the signers pinned when you created the deployment.
 
 This follows Anthropic's and OpenAI's own guidance for agents and credentials:
 - OS sandboxing;
@@ -216,6 +218,25 @@ Working in a dev container? The container gets a connection to `pazz container` 
 
 Inside, `pazz run`, `pazz claude` and `pazz codex` work as usual, for this project only. See [docs/dev-containers.md](docs/dev-containers.md).
 
+### Deployed agents and CI
+
+Agents on servers, in Kubernetes, in CI or in cloud dev environments get a machine key for one folder:
+
+```sh
+cd ~/Projects/myapp
+pazz deploy add myapp-prod --path @prod --out myapp-prod.token   # a key that reads @prod only
+pazz sync
+```
+
+The deployment needs three things: the token (as the secret `PAZZ_DEPLOY`), a read-only checkout of the vault repo (`PAZZ_DIR`), and pazz. Then either:
+
+```sh
+pazz deploy serve --socket /run/pazz/broker.sock    # sidecar; the agent sets PAZZ_BROKER to it
+pazz deploy run -- ./deploy.sh                      # a CI step
+```
+
+The deployment can't change the vault, or read any other folder. `pazz deploy rm myapp-prod` revokes it. See [docs/deployed-agents.md](docs/deployed-agents.md) for Kubernetes, Compose and CI examples.
+
 ### Unsandboxed sessions
 
 If you start the agent directly, set up the project once:
@@ -301,6 +322,8 @@ rm key.txt
 | `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
 | `claude [--allow-env E] [-- ARGS]`, `codex [--allow-env E] [-- ARGS]` | start the agent sandboxed, with a private broker |
 | `container [NAME] [--allow-env E] [--background] [--wait]` | serve this project's secrets to its dev container |
+| `deploy add NAME --path P [--out F]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder (you, on your machine) |
+| `deploy serve [--socket S] [--for UID]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`) |
 | `broker --for USER --allow DIR… [--allow-env E] [--include-parents] [--confirm] [--no-hosted]` | serve an agent running as another OS user |
 | `guard claude [--user]`, `guard codex`, `hook`, `agent-docs [--write]` | agent setup |
 | `completions SHELL` | shell completions |
@@ -311,6 +334,8 @@ Environment variables:
 - `PAZZ_VAULT`: the vault to use.
 - `PAZZ_PASSPHRASE_STDIN=1`: read the passphrase from stdin, for scripts.
 - `PAZZ_REVEAL=1`: allow printing values without a terminal.
+- `PAZZ_BROKER`: talk to a broker, dev container host or deployment sidecar instead of a local vault.
+- `PAZZ_DEPLOY` / `PAZZ_DEPLOY_FILE`: a deployment's token, for `pazz deploy serve` and `pazz deploy run`.
 
 `PAZZ_PASSPHRASE_STDIN` and `PAZZ_REVEAL` are ignored inside agent sessions.
 
@@ -341,6 +366,7 @@ pazz lowers the risk of using AI agents around credentials. It does not remove i
 - [docs/AUDIT.md](docs/AUDIT.md): material for external reviewers.
 - [docs/sandboxed-agents.md](docs/sandboxed-agents.md): `pazz claude` / `pazz codex`, how they work, examples, limitations.
 - [docs/dev-containers.md](docs/dev-containers.md): dev containers on macOS, Linux and Windows (WSL2).
+- [docs/deployed-agents.md](docs/deployed-agents.md): deployed agents, CI and cloud dev environments.
 - [docs/agent-isolation.md](docs/agent-isolation.md): running agents as a separate OS user.
 
 ## Development
@@ -363,6 +389,7 @@ Tests never touch your real vaults. Each test gets its own HOME, sockets and git
 | One regression test per security-review finding | `audit` |
 | `pazz claude` / `pazz codex` | `launch` |
 | `pazz container` and the relay | `container` |
+| Deployments: machine keys, sidecar, revocation | `deploy` |
 | The reference `age` tool reads the vault | `interop` (needs `age` and `expect`) |
 
 CI runs locally (`scripts/ci.sh`). GitHub CI adds the Windows build and runs when a pull request to `main` is approved, or by hand. See [CONTRIBUTING.md](CONTRIBUTING.md) and, for how the pieces fit, [docs/architecture.md](docs/architecture.md).
@@ -376,7 +403,7 @@ src/
   agent.rs     unlock agent           broker.rs    broker (agent sessions, separate users)
   vault.rs     config, bindings       envs.rs      environments
   launch.rs    pazz claude / codex    peer.rs      socket peer: sandboxed?, which session
-  container.rs pazz container, relay
+  container.rs pazz container, relay  deploy.rs    pazz deploy: machine keys, sidecar
   guard.rs     agent detection, hook, agent docs
 ```
 

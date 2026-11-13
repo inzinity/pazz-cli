@@ -37,8 +37,33 @@ pub fn value(path: &str) -> Result<Zeroizing<String>> {
     ))
 }
 
+/// Exactly the secrets directly in `folder`, as a deployment sees them: no parents, no environment
+/// overlay, nothing below. Decrypted with whatever identity is in use.
+pub fn folder_secrets(folder: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
+    // an untrusted or tampered manifest must be an error, never an empty set of secrets
+    crate::manifest::load()?;
+    let mut out = Vec::new();
+    for s in store::all_secrets(folder) {
+        let rest = &s[folder.len() + 1..];
+        if rest.contains('/') {
+            continue;
+        }
+        let k = env_name(rest);
+        if !guard::env_allowed(&k) {
+            eprintln!(
+                "[pazz] not exporting {}: that variable name can change how programs run",
+                guard::clean(&k)
+            );
+            continue;
+        }
+        out.push((k, value(&s)?));
+    }
+    Ok(out)
+}
+
 /// (env var name, store path) for each secret `scope_secrets_for` would export, without decrypting.
 pub fn scope_entries(scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
+    crate::manifest::load()?;
     // a directory named `@prod` would otherwise make its environment level the scope, selecting a
     // (possibly protected) environment without --env and past the broker's --allow-env
     if crate::envs::of_path(scope).is_some() {

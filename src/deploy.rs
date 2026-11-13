@@ -1,0 +1,274 @@
+//! Deployed agents: an agent running on a server, in CI or in a cloud dev environment uses the secrets
+//! of one folder, with no human there to unlock anything.
+//!
+//! On your machine, `pazz deploy add` makes a machine key, adds it as a recipient of exactly one
+//! folder (re-encrypting it) and gives you a token: the key, the folder, and the signer keys the
+//! deployment will trust. In the deployment, `pazz deploy serve` (a sidecar the agent talks to) or
+//! `pazz deploy run` (a CI step) reads a checkout of the vault with that key. It is read-only: it has
+//! no signing key, and it trusts the signers pinned in its token rather than whatever the checked-out
+//! repo lists, so a compromised repo cannot change what it believes.
+use crate::{broker, crypto, guard, runner, store, vault};
+use age::secrecy::ExposeSecret;
+use anyhow::{Context, Result, bail};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use serde::{Deserialize, Serialize};
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use zeroize::Zeroizing;
+
+const TOKEN_PREFIX: &str = "pazzdeploy1_";
+/// Marks a deployment's key in a recipients file: `# pazz deploy <name>` on the line before it.
+const MARK: &str = "# pazz deploy ";
+
+#[derive(Serialize, Deserialize)]
+struct Token {
+    name: String,
+    folder: String,
+    key: String,
+    signers: Vec<String>,
+}
+
+fn check_name(n: &str) -> Result<()> {
+    if n.is_empty()
+        || n.len() > 40
+        || !n
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        bail!("deployment names are lowercase letters, digits, - and _ (max 40)");
+    }
+    Ok(())
+}
+
+/// Every deployment in this vault: (name, folder, public key), once per folder it can read.
+fn list() -> Vec<(String, String, String)> {
+    let root = store::store_dir();
+    let mut out = Vec::new();
+    for e in walkdir::WalkDir::new(&root)
+        .into_iter()
+        .filter_entry(|e| e.file_name() != ".git")
+        .flatten()
+        .filter(|e| e.file_name() == store::RECIPIENTS && e.file_type().is_file())
+    {
+        let folder = e
+            .path()
+            .parent()
+            .and_then(|p| p.strip_prefix(&root).ok())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+        let mut lines = text.lines().map(str::trim);
+        while let Some(l) = lines.next() {
+            if let Some(name) = l.strip_prefix(MARK) {
+                let key = lines.next().unwrap_or_default().to_string();
+                out.push((name.trim().to_string(), folder.clone(), key));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub fn ls() -> Result<()> {
+    for (name, folder, key) in list() {
+        println!(
+            "{}  {}  {}…",
+            guard::clean(&name),
+            guard::clean(&folder),
+            guard::clean(&key.chars().take(16).collect::<String>())
+        );
+    }
+    Ok(())
+}
+
+pub fn add(name: &str, path: &str, out: Option<PathBuf>) -> Result<()> {
+    guard::require_human("deploy add")?;
+    check_name(name)?;
+    if list().iter().any(|(n, _, _)| n == name) {
+        bail!("deployment {name} exists; remove it first with `pazz deploy rm {name}`");
+    }
+    let folder = store::target(path)?;
+    if folder.is_empty() {
+        bail!("a deployment gets one folder, never the whole vault");
+    }
+    // where the token goes is settled before anything changes
+    if out.is_none() && !std::io::stdout().is_terminal() {
+        bail!("give --out <file> for the token (it is printed only to a terminal)");
+    }
+    if let Some(o) = &out
+        && o.exists()
+    {
+        bail!("{} exists; choose another file for the token", o.display());
+    }
+    let id = age::x25519::Identity::generate();
+    let (_, text) = store::folder_recipients(&folder)?;
+    let text = format!("{}\n{MARK}{name}\n{}\n", text.trim_end(), id.to_public());
+    store::set_folder_recipients(&folder, &text)?;
+    store::commit(&format!("deploy {name}: may read {folder}"));
+    let signers = std::fs::read_to_string(store::store_dir().join(store::SIGNERS))?
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect();
+    let token = Zeroizing::new(format!(
+        "{TOKEN_PREFIX}{}",
+        B64.encode(serde_json::to_vec(&Token {
+            name: name.into(),
+            folder: folder.clone(),
+            key: id.to_string().expose_secret().to_string(),
+            signers,
+        })?)
+    ));
+    match &out {
+        Some(o) => {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(o)?;
+            f.write_all(token.as_bytes())?;
+            eprintln!(
+                "[pazz] token for {name} written to {} (shown nowhere else)",
+                o.display()
+            );
+        }
+        None => println!("{}", token.as_str()),
+    }
+    eprintln!("[pazz] deployment {name} may read {folder}, and nothing else. Next:");
+    eprintln!("  1. pazz sync                     publish the re-encrypted folder");
+    eprintln!("  2. store the token as a secret   PAZZ_DEPLOY (or a file named by PAZZ_DEPLOY_FILE)");
+    eprintln!("  3. give the deployment a read-only checkout of the vault repo, as PAZZ_DIR");
+    eprintln!("  4. run `pazz deploy serve` next to the agent, or `pazz deploy run -- <cmd>` in CI");
+    eprintln!("  revoke: pazz deploy rm {name}, then rotate the values it could read");
+    Ok(())
+}
+
+pub fn rm(name: &str) -> Result<()> {
+    guard::require_human("deploy rm")?;
+    let folders: Vec<String> = list()
+        .into_iter()
+        .filter(|(n, _, _)| n == name)
+        .map(|(_, f, _)| f)
+        .collect();
+    if folders.is_empty() {
+        bail!("no deployment named {}", guard::clean(name));
+    }
+    let root = store::store_dir();
+    let mut readable = Vec::new();
+    for folder in &folders {
+        let text = std::fs::read_to_string(root.join(folder).join(store::RECIPIENTS))?;
+        let mut kept = Vec::new();
+        let mut lines = text.lines();
+        while let Some(l) = lines.next() {
+            if l.trim().strip_prefix(MARK).map(str::trim) == Some(name) {
+                lines.next();
+            } else {
+                kept.push(l);
+            }
+        }
+        readable.extend(store::all_secrets(folder));
+        store::set_folder_recipients(folder, &(kept.join("\n") + "\n"))?;
+    }
+    store::commit(&format!("deploy {name}: revoked"));
+    eprintln!("[pazz] revoked {name}; run `pazz sync`. It could read, so rotate:");
+    for s in readable {
+        eprintln!("  {}", guard::clean(&s));
+    }
+    Ok(())
+}
+
+fn token() -> Result<Token> {
+    let raw = Zeroizing::new(
+        match (std::env::var("PAZZ_DEPLOY"), std::env::var("PAZZ_DEPLOY_FILE")) {
+            (Ok(t), _) => t,
+            (_, Ok(f)) => {
+                if std::fs::metadata(&f).with_context(|| format!("{f} missing"))?.len() > 64 << 10 {
+                    bail!("{f} is too large to be a deployment token");
+                }
+                std::fs::read_to_string(&f)?
+            }
+            _ => bail!("set PAZZ_DEPLOY (the token from `pazz deploy add`) or PAZZ_DEPLOY_FILE"),
+        },
+    );
+    let body = raw
+        .trim()
+        .strip_prefix(TOKEN_PREFIX)
+        .context("not a pazz deployment token")?;
+    let json = Zeroizing::new(B64.decode(body).context("damaged deployment token")?);
+    serde_json::from_slice(&json).context("damaged deployment token")
+}
+
+/// Sets this process up as the deployment: the vault checkout in PAZZ_DIR, the machine key, and
+/// only the signers pinned in the token.
+fn machine() -> Result<Token> {
+    let t = token()?;
+    vault::use_vault(vault::resolve(None, false)?);
+    store::forbid_prompts();
+    store::pin_signers(
+        t.signers
+            .iter()
+            .map(|s| crypto::parse_signer(s))
+            .collect::<Result<_>>()?,
+    );
+    let id = age::x25519::Identity::from_str(&t.key).map_err(|e| anyhow::anyhow!("deployment key: {e}"))?;
+    store::cache_identity(&id);
+    store::check_name(&t.folder)?;
+    // verify the checkout against the pinned signers now: a vault it can't trust must stop the
+    // deployment, not look like an empty folder
+    crate::manifest::load()?;
+    Ok(t)
+}
+
+/// CI and scripts: run one command with the folder's secrets, masked in its output.
+pub fn run(cmd: &[String]) -> Result<()> {
+    let t = machine()?;
+    let secrets = runner::folder_secrets(&t.folder)?;
+    runner::exec(cmd, &secrets, true)
+}
+
+/// Next to an agent: serve the folder on a socket the agent's container shares (e.g. a pod volume).
+/// The agent sets PAZZ_BROKER to it and uses `pazz run` / `pazz ls`; it never holds the key.
+pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    let t = machine()?;
+    let policy = broker::Policy {
+        uids: users.iter().map(|u| broker::uid_of(u)).collect::<Result<_>>()?,
+        allow: Vec::new(),
+        confirm: false,
+        include_parents: false,
+        envs: Vec::new(),
+        no_hosted: false,
+        session: None,
+        map: Vec::new(),
+        fixed: Some(t.folder.clone()),
+    };
+    let dir = socket.parent().context("bad socket path")?;
+    std::fs::create_dir_all(dir)?;
+    let _ = std::fs::remove_file(socket);
+    let listener = UnixListener::bind(socket).with_context(|| format!("listening on {}", socket.display()))?;
+    // the agent's container often runs as another user; --for narrows it to given uids
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
+    eprintln!(
+        "[pazz deploy] {} serving {} (read-only) on {}{}",
+        guard::clean(&t.name),
+        guard::clean(&t.folder),
+        socket.display(),
+        if policy.uids.is_empty() {
+            String::new()
+        } else {
+            format!(" for uid {:?}", policy.uids)
+        }
+    );
+    for conn in listener.incoming().flatten() {
+        if let Err(e) = broker::handle(conn, &policy) {
+            eprintln!("[pazz deploy] error: {e:#}");
+        }
+    }
+    Ok(())
+}

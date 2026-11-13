@@ -231,18 +231,7 @@ pub fn init(
                 all.push(r);
             }
         }
-        // decrypt with the old recipient set before changing it
-        let secrets = store::all_secrets(&sub);
-        let plain: Vec<_> = secrets.iter().map(|s| store::read(s)).collect::<Result<_>>()?;
-        std::fs::create_dir_all(dir.join(&sub))?;
-        store::write_private(
-            &dir.join(&sub).join(store::RECIPIENTS),
-            (all.join("\n") + "\n").as_bytes(),
-        )?;
-        store::set_pin()?;
-        for (s, p) in secrets.iter().zip(plain) {
-            store::write(s, &p)?;
-        }
+        store::set_folder_recipients(&sub, &(all.join("\n") + "\n"))?;
         store::commit(&format!("set recipients for {sub}"));
         return Ok(());
     }

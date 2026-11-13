@@ -1,0 +1,153 @@
+# Deployed agents
+
+Agents that run without you (on a server, in Kubernetes, in CI, in a cloud dev environment) can use the secrets of **one folder** of your vault. Nobody types a passphrase and nobody unlocks anything, and the agent itself never holds a key.
+
+> Read [Use with care](../README.md#use-with-care) first. A deployment gets real values for its folder, usually production ones. Give it only the folder it needs.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph you["Your machine"]
+        add["pazz deploy add app-prod --path @prod"]
+    end
+    repo[("Vault repo<br/>(git)")]
+    subgraph pod["The deployment (pod, VM, CI runner)"]
+        checkout[("Read-only checkout<br/>PAZZ_DIR")]
+        subgraph side["Sidecar"]
+            serve["pazz deploy serve<br/>machine key from PAZZ_DEPLOY"]
+        end
+        subgraph app["Agent container"]
+            agent["Agent: pazz run -- …<br/>PAZZ_BROKER=/run/pazz/broker.sock<br/>no key, no vault"]
+        end
+    end
+    add -- "re-encrypts the folder to the<br/>machine key; you sign" --> repo
+    repo -- "git clone (read-only)" --> checkout
+    checkout --> serve
+    agent -- "shared socket" --> serve
+```
+
+1. **`pazz deploy add`** (on your machine) creates a machine key and adds it as a recipient of **one folder**, then re-encrypts that folder. You sign the change; the machine key never can. You get a **token**: the machine key, the folder, and the signer keys the deployment will trust.
+2. **`pazz sync`** publishes the change to the vault repo.
+3. **The deployment** gets three things:
+   - the token, as a secret (`PAZZ_DEPLOY`, or a file named by `PAZZ_DEPLOY_FILE`);
+   - a read-only checkout of the vault repo (`PAZZ_DIR`);
+   - pazz.
+4. **`pazz deploy serve`** runs next to the agent, as a sidecar, and serves the folder on a socket that the agent's container shares. The agent uses `pazz run` and `pazz ls` with `PAZZ_BROKER` set, exactly as on your machine.
+5. **`pazz deploy run -- <command>`** is the same thing without a sidecar, for CI steps and scripts that aren't agents.
+
+## What a deployment can and can't do
+
+| | Deployment |
+|---|---|
+| Read the folder it was given | **yes**: secrets directly in that folder, as environment variables |
+| Read any other folder, a parent's shared values, or another environment | **no**: other files aren't encrypted to its key |
+| Change, add or delete secrets | **no**: it has no signing key, and the broker refuses writes |
+| Trust a signer the repo adds later | **no**: it trusts only the signers pinned in its token |
+| Accept tampered or swapped files | **no**: every entry is checked against the signed manifest |
+| Give the agent a stored value except through `run` | **no**: same broker rules as everywhere else |
+| Keep working after `pazz deploy rm` | **no**: the folder is re-encrypted without its key |
+
+A deployment reads exactly one folder, with no inheritance from parents and no environment overlay. Put everything a deployment needs into that folder:
+
+```sh
+cd ~/Projects/myapp
+pazz --env prod insert db-url
+pazz --env prod insert stripe-key
+pazz deploy add myapp-prod --path @prod --out myapp-prod.token
+pazz sync
+```
+
+## Examples
+
+### Kubernetes: agent with a sidecar
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata: { name: myapp-agent }
+spec:
+  volumes:
+    - { name: vault, emptyDir: {} }
+    - { name: pazz-socket, emptyDir: {} }
+    - name: pazz-token
+      secret: { secretName: myapp-prod-pazz }        # kubectl create secret generic myapp-prod-pazz --from-file=token=myapp-prod.token
+  initContainers:
+    - name: vault-checkout                           # read-only credentials for the vault repo
+      image: alpine/git
+      args: ["clone", "--depth=1", "https://github.com/you/pazz-store", "/vault"]
+      volumeMounts: [{ name: vault, mountPath: /vault }]
+  containers:
+    - name: pazz
+      image: your-registry/pazz:0.1                  # any image with the pazz binary
+      args: ["deploy", "serve", "--socket", "/run/pazz/broker.sock"]
+      env:
+        - { name: PAZZ_DIR, value: /vault }
+        - { name: PAZZ_DEPLOY_FILE, value: /secrets/token }
+      volumeMounts:
+        - { name: vault, mountPath: /vault, readOnly: true }
+        - { name: pazz-socket, mountPath: /run/pazz }
+        - { name: pazz-token, mountPath: /secrets, readOnly: true }
+    - name: agent                                    # never sees the token or the vault
+      image: your-registry/myapp-agent
+      env: [{ name: PAZZ_BROKER, value: /run/pazz/broker.sock }]
+      volumeMounts: [{ name: pazz-socket, mountPath: /run/pazz }]
+```
+
+### Docker Compose
+
+```yaml
+services:
+  pazz:
+    image: your-registry/pazz:0.1
+    command: ["deploy", "serve", "--socket", "/run/pazz/broker.sock"]
+    environment: { PAZZ_DIR: /vault, PAZZ_DEPLOY_FILE: /run/secrets/pazz_token }
+    secrets: [pazz_token]
+    volumes: ["./vault:/vault:ro", "pazz-socket:/run/pazz"]
+  agent:
+    image: your-registry/myapp-agent
+    environment: { PAZZ_BROKER: /run/pazz/broker.sock }
+    volumes: ["pazz-socket:/run/pazz"]
+secrets:
+  pazz_token: { file: ./myapp-prod.token }
+volumes:
+  pazz-socket: {}
+```
+
+### CI (GitHub Actions)
+
+```yaml
+- uses: actions/checkout@v4
+  with: { repository: you/pazz-store, path: vault, token: ${{ secrets.VAULT_READ_TOKEN }} }
+- run: pazz deploy run -- ./deploy.sh
+  env:
+    PAZZ_DIR: vault
+    PAZZ_DEPLOY: ${{ secrets.PAZZ_DEPLOY_MYAPP_PROD }}
+```
+
+### Cloud dev environments (Codespaces, Gitpod, Coder)
+
+Same as Kubernetes. Run `pazz deploy serve` as a sidecar or companion container with a token for a *dev* folder (`--path @dev`), and set `PAZZ_BROKER` in the dev container. Inside, `pazz run`, `pazz claude` and `pazz codex` work as they do in a local dev container.
+
+## Managing deployments
+
+```sh
+pazz deploy ls                       # name, folder, key
+pazz deploy rm myapp-prod            # revoke: re-encrypts the folder without its key, lists what to rotate
+pazz deploy add myapp-prod --path @prod --out new.token   # re-issue (e.g. after adding a signer)
+```
+
+After `rm`, run `pazz sync` and rotate the values the deployment could read. Revoking stops it reading the *current* vault, but it may have kept copies of values it already read.
+
+## Security notes
+
+- **The token is a key.** Anyone with the token and a checkout can read that folder. Keep it in your platform's secret store, never in images or repos. If it leaks, `pazz deploy rm` it, issue a new one, and rotate the values.
+- **Pinned signers.** A deployment verifies the vault with the signer keys in its token, not with the repo's `.pazz-signers`. Someone who can push to the vault repo can't sign in a key of their own. They can still delete the repo, or stop it updating.
+- **Rollback.** A deployment keeps no state between runs, so it can't tell an older signed state from the current one. Someone who can push to the vault repo could serve it an *older* signed version of the folder, for example one holding a value you've since rotated. Restrict who can push to the vault repo, and pin the deployment's checkout to a commit you choose if that matters.
+- **Who can ask the sidecar.** Anyone who can reach its socket: keep the socket in a volume that only the agent's container mounts, and use `--for <uid>` to narrow it to the agent's user.
+- **Values reach the agent's commands.** As everywhere: code that `pazz run` gives a value to can use it, and could send it anywhere its network allows. Use the platform's network policy.
+- **Logs show names, never values.** The sidecar logs each release with the command line and the secret names.
+
+## Verify it yourself
+
+`tests/deploy.rs` plays the deployment for real: a fresh `git clone` of the vault, an empty home with no pazz config, no unlock agent, only the token. It covers exact-folder reads, the sidecar with an agent that can run and list but never change or read, pinned signers rejecting tampering and foreign signers, revocation, and the human-only setup.

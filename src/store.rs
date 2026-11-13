@@ -288,6 +288,46 @@ fn nearest_list(path: &str, name: &str) -> Result<Vec<String>> {
     }
 }
 
+/// The recipients file that applies to `folder` (its own, or the nearest parent's) and its text,
+/// comments included.
+pub fn folder_recipients(folder: &str) -> Result<(PathBuf, String)> {
+    let root = store_dir();
+    let mut dir = root.join(folder);
+    loop {
+        let f = dir.join(RECIPIENTS);
+        if fs::symlink_metadata(&f).is_ok() {
+            reject_symlinks(&f)?;
+            return Ok((f.clone(), fs::read_to_string(f)?));
+        }
+        if dir == root || !dir.pop() {
+            bail!("no {RECIPIENTS} found; run `pazz init`");
+        }
+    }
+}
+
+/// Gives `folder` its own recipients file with `text` and re-encrypts everything under it that
+/// uses that file. Decrypts first, so the change can't lock anyone out midway.
+pub fn set_folder_recipients(folder: &str, text: &str) -> Result<()> {
+    check_pin()?;
+    for l in text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        crypto::parse_recipient(l)?;
+    }
+    let secrets = all_secrets(folder);
+    let plain: Vec<_> = secrets.iter().map(|s| read(s)).collect::<Result<_>>()?;
+    let dir = store_dir().join(folder);
+    fs::create_dir_all(&dir)?;
+    write_private(&dir.join(RECIPIENTS), text.as_bytes())?;
+    set_pin()?;
+    for (s, p) in secrets.iter().zip(plain) {
+        write(s, &p)?;
+    }
+    Ok(())
+}
+
 pub fn recipients_for(path: &str) -> Result<Vec<x25519::Recipient>> {
     // reading the list first only so an uninitialised store says "run `pazz init`"; nothing uses it
     // before the pin is checked
@@ -296,8 +336,19 @@ pub fn recipients_for(path: &str) -> Result<Vec<x25519::Recipient>> {
     list.iter().map(|l| crypto::parse_recipient(l)).collect()
 }
 
+/// Signers fixed by a deployment token. A deployment trusts these, not whatever `.pazz-signers` the
+/// checked-out repo carries, so a compromised repo cannot sign itself in.
+static PINNED_SIGNERS: std::sync::Mutex<Option<Vec<ed25519_dalek::VerifyingKey>>> = std::sync::Mutex::new(None);
+
+pub fn pin_signers(keys: Vec<ed25519_dalek::VerifyingKey>) {
+    *PINNED_SIGNERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(keys);
+}
+
 /// Keys allowed to sign this vault's manifest (root `.pazz-signers`, covered by the trust pin).
 pub fn root_signers() -> Result<Vec<ed25519_dalek::VerifyingKey>> {
+    if let Some(keys) = PINNED_SIGNERS.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(keys);
+    }
     check_pin()?;
     let f = store_dir().join(SIGNERS);
     reject_symlinks(&f)?;
@@ -508,6 +559,13 @@ pub fn identity() -> Result<x25519::Identity> {
 }
 
 pub fn decrypt(ct: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    // a process that holds its own key (a deployment, or right after init) uses that key, never an
+    // unlock agent that happens to run on the same machine
+    if let Some((n, id)) = LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && *n == crate::vault::current().name
+    {
+        return crypto::decrypt(id, ct);
+    }
     if agent::is_unlocked() {
         return agent::decrypt(ct);
     }

@@ -6,6 +6,8 @@ mod cli;
 #[cfg(unix)]
 mod container;
 mod crypto;
+#[cfg(unix)]
+mod deploy;
 mod envs;
 mod guard;
 #[cfg(unix)]
@@ -20,7 +22,7 @@ mod vault;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
-use cli::{Cli, Cmd, GuardTarget};
+use cli::{Cli, Cmd, DeployCmd, GuardTarget};
 use std::time::Duration;
 
 use crate::admin::init;
@@ -56,10 +58,17 @@ fn run() -> Result<()> {
     if matches!(cli.cmd, Some(Cmd::Hook)) {
         return guard::hook();
     }
-    // the relay runs inside a container, which has no vault
+    // the relay runs inside a container, and deployments run on machines, without a vault config
     #[cfg(unix)]
-    if let Some(Cmd::Relay { socket }) = cli.cmd {
-        return container::relay(socket);
+    match &cli.cmd {
+        Some(Cmd::Relay { socket }) => return container::relay(socket.clone()),
+        Some(Cmd::Deploy {
+            cmd: DeployCmd::Serve { socket, users },
+        }) => return deploy::serve(socket, users),
+        Some(Cmd::Deploy {
+            cmd: DeployCmd::Run { cmd },
+        }) => return deploy::run(cmd),
+        _ => {}
     }
     // the agent's own OS account has no vaults: everything goes through the user's broker
     #[cfg(unix)]
@@ -442,6 +451,15 @@ fn run() -> Result<()> {
         #[cfg(not(unix))]
         Some(Cmd::Container { .. }) => anyhow::bail!("on Windows, run pazz in WSL2 (see docs/dev-containers.md)"),
         Some(Cmd::Relay { .. }) => anyhow::bail!("the relay runs only inside a Linux container"),
+        #[cfg(unix)]
+        Some(Cmd::Deploy { cmd }) => match cmd {
+            DeployCmd::Add { name, path, out } => deploy::add(&name, &path, out),
+            DeployCmd::Ls => deploy::ls(),
+            DeployCmd::Rm { name } => deploy::rm(&name),
+            DeployCmd::Serve { .. } | DeployCmd::Run { .. } => unreachable!("handled before vault selection"),
+        },
+        #[cfg(not(unix))]
+        Some(Cmd::Deploy { .. }) => anyhow::bail!("deployments need Linux or macOS"),
         #[cfg(not(unix))]
         Some(Cmd::Broker { .. }) => anyhow::bail!("the broker is only available on macOS and Linux"),
         Some(Cmd::Run { no_mask, cmd }) => run_with_secrets(&cmd, !no_mask),

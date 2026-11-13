@@ -59,7 +59,7 @@ pub fn default_socket() -> PathBuf {
     PathBuf::from(format!("/tmp/pazz-broker-{}", unsafe { libc::getuid() })).join("broker.sock")
 }
 
-fn uid_of(user: &str) -> Result<u32> {
+pub(crate) fn uid_of(user: &str) -> Result<u32> {
     if let Ok(n) = user.parse() {
         return Ok(n);
     }
@@ -117,6 +117,8 @@ pub struct Policy {
     /// Container mounts as (path inside the container, canonical path on this host). When set,
     /// request directories are container paths and must lie under one of these mounts.
     pub map: Vec<(PathBuf, PathBuf)>,
+    /// A deployment: serve exactly this folder, read-only, wherever the caller is.
+    pub fixed: Option<String>,
 }
 
 pub struct Options {
@@ -169,6 +171,7 @@ pub fn serve(o: Options) -> Result<()> {
         no_hosted: o.no_hosted,
         session: o.session,
         map: Vec::new(),
+        fixed: None,
     };
     // the broker must never block on a passphrase prompt: vaults it serves must already be unlocked
     store::forbid_prompts();
@@ -242,7 +245,7 @@ pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<S
     Ok(String::from_utf8(buf)?)
 }
 
-fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
+pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     conn.set_write_timeout(Some(Duration::from_secs(5)))?;
     // decide on the kernel-reported uid before reading anything from the peer
     let uid = peer_uid(&conn)?;
@@ -252,7 +255,7 @@ fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     let result = if !in_session {
         eprintln!("[pazz broker] refused uid {uid}: not part of this agent session");
         Err(anyhow::anyhow!("this broker serves another agent session"))
-    } else if policy.uids.contains(&uid) {
+    } else if policy.uids.is_empty() || policy.uids.contains(&uid) {
         read_request(&mut conn, Instant::now() + Duration::from_secs(5)).and_then(|line| {
             let req: Req = serde_json::from_str(&line).context("bad request")?;
             answer(&format!("uid {uid}"), req, policy)
@@ -275,6 +278,9 @@ fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
 /// Decides one request. `who` names the caller in the log. Shared by the local socket and the
 /// container relay, so both enforce exactly the same rules.
 pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
+    if let Some(folder) = &policy.fixed {
+        return answer_fixed(who, &req, folder);
+    }
     let requested = if policy.map.is_empty() {
         req.cwd.clone()
     } else {
@@ -425,6 +431,42 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             })
         }
         _ => bail!("unsupported request"),
+    }
+}
+
+/// A deployment: one folder, read-only. It has no signing key, so it couldn't write anyway; refusing
+/// up front gives a clear answer instead of a failed signature.
+fn answer_fixed(who: &str, req: &Req, folder: &str) -> Result<Resp> {
+    if req.env.is_some() {
+        bail!(
+            "this deployment serves exactly one folder ({}); --env doesn't apply",
+            guard::clean(folder)
+        );
+    }
+    match req.op.as_str() {
+        "env" => {
+            let secrets = runner::folder_secrets(folder)?;
+            eprintln!(
+                "[pazz deploy] {who} folder {folder:?} run {:?}: released {}",
+                req.argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>(),
+                secrets.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
+            );
+            Ok(Resp {
+                ok: true,
+                env: secrets,
+                ..Default::default()
+            })
+        }
+        "ls" => Ok(Resp {
+            ok: true,
+            names: store::all_secrets(folder)
+                .into_iter()
+                .filter(|s| !s[folder.len() + 1..].contains('/'))
+                .collect(),
+            ..Default::default()
+        }),
+        "find" | "info" => bail!("a deployment can only run with and list its secrets"),
+        _ => bail!("a deployment is read-only; change secrets from a machine that holds the vault"),
     }
 }
 

@@ -47,6 +47,7 @@ When a short-lived credential leaks, it is worth little.
 | Values reach code per command | yes (`pazz run`) | yes (Codex MCP) | not the focus | yes |
 | OS sandbox set up for you | yes (`pazz claude`, `pazz codex`) | no (relies on the agent) | no (relies on the agent) | no |
 | Dev containers | yes (`pazz container`; key stays on the host) | via the vendor's CLI in the container | yes (proxy) | yes (CLI in the container) |
+| Deployed agents and CI | yes (`pazz deploy`: one folder, read-only, pinned signers) | yes (service accounts) | yes | yes (service tokens) |
 | Teams and enterprise administration | small teams via git; no SSO or central policy | yes | yes | yes |
 | Scope | per directory, per environment; `prod` protected | per item or environment | per service and vault | per project or config |
 | Standing access | per session if `pazz` unlocked it; otherwise the unlock TTL | per-session approval (biometric) | per session, expiring token | while the CLI is signed in |
@@ -66,7 +67,7 @@ When a short-lived credential leaks, it is worth little.
 | 3. OS sandbox, OS-level deny | `pazz claude` / `pazz codex` always start sandboxed: the vault, key, config and sockets are denied; the unlock agent refuses sandboxed callers. pazz refuses flags and settings that would open the sandbox. In dev containers, the container is the boundary, and the key never enters it. | **Met** |
 | 4. Least privilege | Directory scopes; environments with `prod` protected; each session's broker serves one project, and only to that session's processes. | **Met** |
 | 5. No standing access | A session that had to unlock the vault locks it again when it ends; the broker stops with its session. No per-session biometric approval yet. | **Partly met** |
-| 6. Short-lived credentials | Out of scope: pazz stores what providers issue. Store scoped or short-lived keys where providers offer them. | **Your choice of credentials** |
+| 6. Short-lived credentials | pazz stores what providers issue, so store scoped or short-lived keys where providers offer them. Deployment keys are scoped to one folder and read-only, but don't expire on their own. | **Partly met** |
 | 7. Assume prompt injection | Boundaries are enforced by the OS sandbox and the broker. The hook and `AGENTS.md` text are conveniences, not controls. | **Met** |
 | 8. No secrets in transcripts; audit trail | No broker operation returns a value; output is masked; the broker log records names. The real-agent end-to-end check scans transcripts for values. | **Met** |
 | 9. Recoverable and portable | Plain age files in your git repo; recovery without pazz is tested in CI. | **Met** |
@@ -76,8 +77,7 @@ When a short-lived credential leaks, it is worth little.
 In the order they'd add most:
 1. **An independent security audit.** Everything else here was reviewed only with AI assistance. [AUDIT.md](AUDIT.md) is the package.
 2. **Placeholders for every agent.** A pazz credential proxy that works through `HTTPS_PROXY`, like Infisical Agent Vault. Codex sessions would then never hold HTTP tokens either. It's deferred until after the audit, because a TLS-intercepting proxy is the largest new attack surface pazz could add. Until then, if you use Codex and already run Infisical or 1Password, their proxies can carry the HTTP tokens while pazz handles the rest.
-3. **Deployed agents and cloud dev environments.** The same broker in a sidecar, with a machine key that can decrypt only its own folder and can't sign.
-4. **Approval per session.** An optional Touch ID or passphrase confirmation when a session starts, listing exactly what it will be able to reach.
+3. **Approval per session.** An optional Touch ID or passphrase confirmation when a session starts, listing exactly what it will be able to reach.
 
 ## Sources
 

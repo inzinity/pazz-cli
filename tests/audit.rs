@@ -540,3 +540,18 @@ fn names_that_make_tools_load_code_are_not_exported_but_their_tokens_are() {
     assert!(r.ok, "{}", r.err);
     assert!(r.out.contains("[][][][][][][legit-yarn][legit-cargo]"), "{}", r.out);
 }
+
+#[test]
+fn a_manifest_that_no_longer_verifies_stops_run_instead_of_exporting_nothing() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("v"));
+    let sig = e.store().join(".pazz-manifest.sig");
+    fs::write(&sig, "AAAA").unwrap();
+    let r = pz(&e, &["run", "--", "sh", "-c", "echo ran"], None, &[]);
+    assert!(
+        !r.ok && !r.out.contains("ran") && r.err.contains("not signed"),
+        "{} {}",
+        r.out,
+        r.err
+    );
+}

@@ -106,6 +106,13 @@ What the manifest guarantees:
 - Serving stops when the container stops. If it unlocked the vault, it locks it again.
 - Any process in the container may ask (relay socket mode 0666). Host-tagged tokens are not masked in containers.
 
+### Deployments (`pazz deploy`)
+- **One folder.** A deployment's machine key is added as a recipient of exactly one folder, and that folder is re-encrypted. No other file is encrypted to it.
+- **Read-only.** It holds no signing key; its broker refuses every write, and `find`/`info`, and serves only that folder, whatever directory the caller is in.
+- **Pinned signers.** It verifies the manifest with the signer keys in its token, not with the checked-out `.pazz-signers`. A checkout it can't verify stops it with an error; it never looks like an empty folder.
+- **Made by a human.** `deploy add` and `deploy rm` require a human. The token is written once to a new 0600 file, or printed only to a terminal.
+- **Revocation.** `deploy rm` removes the key from every recipients file and re-encrypts, then lists the values to rotate.
+
 ### Broker (`pazz broker`)
 - **Who can ask:**
   - The peer is identified by the uid the kernel reports, checked before anything is read.
@@ -162,5 +169,6 @@ What the manifest guarantees:
 - **Agents in sandboxed sessions can overwrite (`-f`) and remove this project's unprotected secrets.** This is by design, so they can work unattended. Git history keeps earlier versions.
 - **Sandboxed sessions inherit the agent's sandbox.** A bug in Claude Code's or Codex's sandbox is a bug in this boundary. Codex must enable sandbox networking to reach the broker socket. A server that reflects request headers returns a masked token into the sandbox.
 - **Windows** builds in CI but has not been tested or reviewed. Treat it as unsupported for security purposes.
+- **Deployments can be rolled back by whoever pushes to the vault repo.** A deployment keeps no state between runs, so it can't tell an older signed state from the current one. Restrict push access, or pin the checkout to a commit. Deployment tokens don't expire on their own.
 - **AI-assisted development.** pazz was designed and written with substantial help from AI coding agents. Its security reviews so far were AI-assisted adversarial reviews, directed and checked by a human. This is one more reason for the independent audit that [docs/AUDIT.md](docs/AUDIT.md) prepares.
 - **No independent third-party audit has been performed.**

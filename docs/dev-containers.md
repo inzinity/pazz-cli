@@ -83,7 +83,7 @@ sequenceDiagram
 | macOS | Docker Desktop, podman machine | Supported. Keep the project under your home folder, which the engine's VM shares by default. Tested end to end with podman. |
 | Linux | Docker, podman | Supported. Tested in CI with a fake engine. Same code path as macOS. |
 | Windows | Docker Desktop (WSL2 backend), podman in WSL2 | Supported **through WSL2**: install pazz in your WSL distro and keep the project in the WSL filesystem, which is also what VS Code recommends for dev containers. Native Windows pazz (outside WSL) is not supported. |
-| Cloud dev environments (Codespaces, Gitpod, Coder) | — | Not yet: there is no machine of yours to serve from. See [Roadmap](#roadmap). |
+| Cloud dev environments (Codespaces, Gitpod, Coder) | — | Through a deployment: `pazz deploy serve` with a token for a dev folder ([deployed-agents.md](deployed-agents.md)). |
 
 The engine is found automatically (`docker`, then `podman`); set `PAZZ_CONTAINER_ENGINE` to choose one.
 
@@ -113,5 +113,5 @@ Run it from a normal terminal, not from inside an agent.
 
 ## Roadmap
 
-- **Deployed agents** (servers, CI, Kubernetes). The same broker, in a sidecar that holds a machine identity instead of your passphrase. The identity can decrypt only its own subtree (`pazz init -p deploy/myagent -r <key>`), it can't sign, and it serves an agent container that never sees the key. This also covers cloud dev environments.
+- **Cloud dev environments** (Codespaces, Gitpod, Coder) have no machine of yours to serve from. Use a deployment instead: `pazz deploy serve` as a companion container, with a token for a dev folder. See [deployed-agents.md](deployed-agents.md).
 - **Token placeholders in containers.** A pazz credential proxy that the container uses through `HTTPS_PROXY` (see [agents-and-credentials-2026.md](agents-and-credentials-2026.md#roadmap)).

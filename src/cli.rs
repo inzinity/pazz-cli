@@ -276,6 +276,11 @@ pub enum Cmd {
         #[arg(long, hide = true)]
         lock_on_exit: bool,
     },
+    /// Deployed agents: machine keys that read one folder, served next to the agent or used in CI
+    Deploy {
+        #[command(subcommand)]
+        cmd: DeployCmd,
+    },
     /// Inside a container: pass requests to `pazz container` on the host
     #[command(hide = true)]
     Relay {
@@ -349,6 +354,37 @@ pub enum Side {
 pub enum GuardTarget {
     Claude,
     Codex,
+}
+
+#[derive(Subcommand)]
+pub enum DeployCmd {
+    /// Create a deployment: a machine key that can read one folder; prints its token once
+    Add {
+        name: String,
+        /// The folder it may read (relative to this directory's scope, or /absolute), e.g. @prod
+        #[arg(long)]
+        path: String,
+        /// Write the token to this new file instead of printing it
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// List deployments and the folders they can read
+    Ls,
+    /// Revoke a deployment: remove its key and re-encrypt what it could read
+    Rm { name: String },
+    /// In the deployment: serve the folder to an agent on a socket (token in PAZZ_DEPLOY or PAZZ_DEPLOY_FILE)
+    Serve {
+        #[arg(long, default_value = "/run/pazz/broker.sock")]
+        socket: std::path::PathBuf,
+        /// Only answer these uids (default: anyone who can reach the socket)
+        #[arg(long = "for")]
+        users: Vec<String>,
+    },
+    /// In the deployment: run a command with the folder's secrets, e.g. a CI step
+    Run {
+        #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
+        cmd: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]

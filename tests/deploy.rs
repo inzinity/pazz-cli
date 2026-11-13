@@ -1,0 +1,283 @@
+//! `pazz deploy`: a machine key that reads one folder, used in a deployment with no human, no pazz
+//! config and no unlock agent; only a read-only checkout of the vault and a token.
+#![cfg(unix)]
+mod common;
+use common::*;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn seeded() -> Env {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("shared-db"));
+    e.ok(&["--env", "prod", "insert", "db-url"], Some("prod-db"));
+    e.ok(&["--env", "prod", "insert", "api-key"], Some("prod-key"));
+    e.ok(&["--env", "dev", "insert", "db-url"], Some("dev-db"));
+    e.run(&e.dir("proj/other"), &["insert", "other-key"], Some("sibling"));
+    e
+}
+
+/// `pazz deploy add` as a human; returns the token file.
+fn add(e: &Env, name: &str, path: &str) -> PathBuf {
+    let token = e.dir(&format!("{name}.token"));
+    e.ok(
+        &["deploy", "add", name, "--path", path, "--out", token.to_str().unwrap()],
+        None,
+    );
+    token
+}
+
+/// The deployment's machine: a fresh clone of the vault, an empty HOME, its own (empty) runtime dir.
+struct Machine {
+    _home: tempfile::TempDir,
+    _rt: tempfile::TempDir,
+    home: PathBuf,
+    rt: PathBuf,
+    vault: PathBuf,
+}
+
+fn machine(e: &Env) -> Machine {
+    let home = tempfile::Builder::new().prefix("pzm").tempdir_in("/tmp").unwrap();
+    let rt = tempfile::Builder::new().prefix("pzmr").tempdir_in("/tmp").unwrap();
+    let vault = home.path().join("vault");
+    assert!(
+        Command::new("git")
+            .args(["clone", "-q"])
+            .arg(e.store())
+            .arg(&vault)
+            .status()
+            .unwrap()
+            .success()
+    );
+    Machine {
+        home: home.path().to_path_buf(),
+        rt: rt.path().to_path_buf(),
+        vault,
+        _home: home,
+        _rt: rt,
+    }
+}
+
+fn on(m: &Machine, token: &Path, args: &[&str], extra: &[(&str, &str)]) -> Out {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"));
+    c.args(args)
+        .current_dir(&m.home)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", &m.home)
+        .env("XDG_RUNTIME_DIR", &m.rt)
+        .env("XDG_CONFIG_HOME", m.home.join(".config"))
+        .env("PAZZ_DIR", &m.vault)
+        .env("PAZZ_DEPLOY_FILE", token);
+    for (k, v) in extra {
+        c.env(k, v);
+    }
+    let o = c.output().unwrap();
+    Out {
+        ok: o.status.success(),
+        out: String::from_utf8_lossy(&o.stdout).into(),
+        err: String::from_utf8_lossy(&o.stderr).into(),
+    }
+}
+
+#[test]
+fn a_deployment_reads_exactly_its_folder_with_no_human_and_no_unlock() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    e.ok(&["lock"], None);
+    let m = machine(&e);
+    let r = on(
+        &m,
+        &token,
+        &[
+            "deploy",
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "echo [$DB_URL][$API_KEY][$OTHER_KEY]",
+        ],
+        &[],
+    );
+    // masked in output, but present: compare inside the command instead
+    assert!(r.ok, "{}", r.err);
+    let r = on(
+        &m,
+        &token,
+        &[
+            "deploy",
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "[ \"$DB_URL\" = prod-db ] && [ \"$API_KEY\" = prod-key ] && [ -z \"$OTHER_KEY\" ] && echo exact",
+        ],
+        &[],
+    );
+    assert!(r.ok && r.out.contains("exact"), "{} {}", r.out, r.err);
+    // the key is a recipient of that folder only
+    let pubs: Vec<String> = walk(&e.store())
+        .into_iter()
+        .filter(|p| fs::read_to_string(p).unwrap().contains("# pazz deploy app-prod"))
+        .map(|p| p.display().to_string())
+        .collect();
+    assert_eq!(
+        pubs,
+        vec![e.store().join("proj/app/@prod/.age-recipients").display().to_string()]
+    );
+    assert!(e.ok(&["deploy", "ls"], None).contains("app-prod  proj/app/@prod"));
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let p = entry.path();
+        if p.file_name().is_some_and(|n| n == ".git") {
+            continue;
+        }
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else if p.file_name().is_some_and(|n| n == ".age-recipients") {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    let sock = m.rt.join("broker.sock");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"));
+    c.args(["deploy", "serve", "--socket", sock.to_str().unwrap()])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", &m.home)
+        .env("XDG_RUNTIME_DIR", &m.rt)
+        .env("PAZZ_DIR", &m.vault)
+        .env("PAZZ_DEPLOY_FILE", &token)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut sidecar = c.spawn().unwrap();
+    let t = Instant::now();
+    while !sock.exists() {
+        assert!(t.elapsed() < Duration::from_secs(10), "sidecar did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // the agent: no token, no vault; only the socket
+    let agent = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_pazz"))
+            .args(args)
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", "/nonexistent")
+            .env("PAZZ_BROKER", &sock)
+            .output()
+            .unwrap();
+        Out {
+            ok: o.status.success(),
+            out: String::from_utf8_lossy(&o.stdout).into(),
+            err: String::from_utf8_lossy(&o.stderr).into(),
+        }
+    };
+    let r = agent(&["run", "--", "sh", "-c", "[ \"$DB_URL\" = prod-db ] && echo ok"]);
+    assert!(r.ok && r.out.contains("ok"), "{}", r.err);
+    let r = agent(&["ls"]);
+    assert!(
+        r.out.contains("proj/app/@prod/api-key") && !r.out.contains("other-key"),
+        "{}",
+        r.out
+    );
+    for args in [
+        &["generate", "-q", "x"][..],
+        &["insert", "x"],
+        &["rm", "-f", "db-url"],
+        &["show", "db-url"],
+        &["--env", "dev", "run", "--", "true"],
+    ] {
+        let r = agent(args);
+        assert!(!r.ok, "{args:?} should be refused: {}", r.out);
+    }
+    let _ = sidecar.kill();
+    let o = sidecar.wait_with_output().unwrap();
+    let log = String::from_utf8_lossy(&o.stderr);
+    // names, never values (prod-key never appears on a command line, so it can't be in the log)
+    assert!(log.contains("released") && !log.contains("prod-key"), "{log}");
+}
+
+#[test]
+fn a_deployment_trusts_only_the_signers_in_its_token() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    // the checked-out repo is tampered with: an entry swapped for another validly encrypted one
+    let p = m.vault.join("proj/app/@prod");
+    fs::copy(p.join("api-key.age"), p.join("db-url.age")).unwrap();
+    let r = on(&m, &token, &["deploy", "run", "--", "true"], &[]);
+    assert!(!r.ok && r.err.contains("signed manifest"), "{}", r.err);
+    // and a token pinned to someone else's signer rejects the genuine vault
+    let other = Env::ready();
+    let foreign = fs::read_to_string(other.store().join(".pazz-signers")).unwrap();
+    let raw = fs::read_to_string(&token).unwrap();
+    use base64::Engine;
+    let b = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let mut t: serde_json::Value =
+        serde_json::from_slice(&b.decode(raw.trim().strip_prefix("pazzdeploy1_").unwrap()).unwrap()).unwrap();
+    t["signers"] = serde_json::json!([foreign.trim()]);
+    let forged = e.dir("forged.token");
+    fs::write(
+        &forged,
+        format!("pazzdeploy1_{}", b.encode(serde_json::to_vec(&t).unwrap())),
+    )
+    .unwrap();
+    let m = machine(&e);
+    let r = on(&m, &forged, &["deploy", "run", "--", "true"], &[]);
+    assert!(!r.ok && r.err.contains("not signed by a trusted key"), "{}", r.err);
+}
+
+#[test]
+fn revoking_re_encrypts_so_the_old_token_reads_nothing() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    e.ok(&["deploy", "rm", "app-prod"], None);
+    assert!(!e.ok(&["deploy", "ls"], None).contains("app-prod"));
+    assert!(
+        !fs::read_to_string(e.store().join("proj/app/@prod/.age-recipients"))
+            .unwrap()
+            .contains("pazz deploy")
+    );
+    let m = machine(&e);
+    let r = on(&m, &token, &["deploy", "run", "--", "sh", "-c", "echo [$DB_URL]"], &[]);
+    assert!(!r.ok && !r.out.contains("prod-db"), "{} {}", r.out, r.err);
+    // the human still reads everything
+    assert_eq!(e.ok(&["--env", "prod", "show", "db-url"], None).trim(), "prod-db");
+}
+
+#[test]
+fn deployments_are_made_by_humans_for_one_folder() {
+    let e = seeded();
+    for (args, why) in [
+        (&["deploy", "add", "x", "--path", "/", "--out", "t"][..], "whole vault"),
+        (&["deploy", "add", "Bad Name", "--path", "@prod", "--out", "t"], "names"),
+        (&["deploy", "rm", "nope"], "no deployment"),
+    ] {
+        let err = e.fail(args, None);
+        assert!(err.contains(why), "{args:?}: {err}");
+    }
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["deploy", "add", "x", "--path", "@prod", "--out", "t"],
+        None,
+        &[("CLAUDECODE", "1")],
+    );
+    assert!(!o.status.success());
+    add(&e, "app-prod", "@prod");
+    assert!(
+        e.fail(&["deploy", "add", "app-prod", "--path", "@prod", "--out", "t2"], None)
+            .contains("exists")
+    );
+}

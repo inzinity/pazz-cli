@@ -179,6 +179,7 @@ pub fn connect(o: Options) -> Result<()> {
         no_hosted: false,
         session: None,
         map: map.clone(),
+        fixed: None,
     };
     store::forbid_prompts();
 

@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Deployed agents and CI: `pazz deploy add` creates a machine key that can read exactly one folder and writes its token once. `pazz deploy serve` serves that folder to an agent from a sidecar; `pazz deploy run` runs a CI step with it. Deployments are read-only, trust only the signers pinned in their token, and are revoked by `pazz deploy rm`, which re-encrypts.
 - Dev containers: `pazz container` serves a project's secrets to its dev container over the container engine's `exec` pipe; `pazz relay` runs inside. The vault and key never enter the container.
   - Works on macOS (Docker Desktop, podman), Linux, and Windows through WSL2.
   - A dev container Feature installs the client, and `initializeCommand: pazz container --background` starts serving with the container.
@@ -72,6 +73,7 @@
 - The broker client reads the broker's refusal reason even when its request couldn't be sent in full. A refused client used to report "Broken pipe".
 - `pazz lock` removes the unlock socket before it answers, so a command started right after `lock` can no longer reach the key (found by the faster test suite).
 - No standing access from sessions: if `pazz claude` or `pazz codex` had to unlock the vault, it locks it again when the session ends.
+- An untrusted or tampered manifest now stops `pazz run` and the broker with an error. Before, it made the scope look empty and ran the command with no secrets (found by the deployment tests).
 - `pazz run` fails with "cannot read the vault" instead of running with no secrets when the store is unreadable, as it is inside an agent sandbox without the broker.
 - The unlock agent refuses sandboxed callers. An agent sandbox with networking enabled could otherwise reach the unlock socket, even inside a directory it may not read.
 - The scrypt work factor for the wrapped key is fixed at 18. age's calibration could choose more than pazz's unwrap limit of 20, which would make the key impossible to unlock, and its memory use killed init on a 2 GiB machine.

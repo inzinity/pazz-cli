@@ -43,7 +43,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 | Dev containers on your machine | **Yes.** Verified end to end on macOS with podman. Linux uses the same code; Windows works through WSL2 (not tested here). Re-check with `scripts/e2e-container.sh`. |
 | Small teams sharing a vault | **Yes.** Through git, with recipients per folder or environment. There's no central admin: whoever can sign the vault can change it. |
 | Enterprise teams | **Not yet.** pazz has no SSO, central policy, central audit log, offboarding workflow or independent audit. Use an enterprise secrets manager; pazz may later front one for agents. |
-| Deployed agents, CI, cloud dev environments | **Yes, new.** `pazz deploy`: a machine key that reads one folder, served by a sidecar or used in CI. Tested with a fresh vault checkout and no human; not yet run in a real cluster. See [docs/deployed-agents.md](docs/deployed-agents.md). |
+| Deployed agents, CI, cloud dev environments | **Yes, new.** `pazz deploy`: a machine key that reads one folder, served by a sidecar or used in CI. Verified with real containers: a sidecar plus an agent running as another user, sharing only a socket. Not yet run in a Kubernetes cluster. See [docs/deployed-agents.md](docs/deployed-agents.md). |
 | Native Windows (outside WSL2) | **No.** It builds, but isn't tested or reviewed. |
 | Browser logins, autofill, phones | **No.** Use a full password manager for those; pazz is for developer and agent secrets. |
 

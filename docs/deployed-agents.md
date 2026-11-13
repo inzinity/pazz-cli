@@ -150,4 +150,10 @@ After `rm`, run `pazz sync` and rotate the values the deployment could read. Rev
 
 ## Verify it yourself
 
+`scripts/e2e-deploy.sh` runs a pod-like pair with podman or docker. The sidecar holds the token and a read-only vault checkout; the agent runs as another user and shares only the socket volume. The script checks from the agent's side: values, masking, the folder only, writes and `show` refused, no token or vault in the agent, no values in the sidecar's log. Then it revokes the deployment and checks that the old token reads nothing while the sidecar keeps running.
+
+```sh
+cargo build && scripts/e2e-deploy.sh        # from a normal terminal; throwaway vault
+```
+
 `tests/deploy.rs` plays the deployment for real: a fresh `git clone` of the vault, an empty home with no pazz config, no unlock agent, only the token. It covers exact-folder reads, the sidecar with an agent that can run and list but never change or read, pinned signers rejecting tampering and foreign signers, revocation, and the human-only setup.

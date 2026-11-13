@@ -73,6 +73,7 @@
 - The broker client reads the broker's refusal reason even when its request couldn't be sent in full. A refused client used to report "Broken pipe".
 - `pazz lock` removes the unlock socket before it answers, so a command started right after `lock` can no longer reach the key (found by the faster test suite).
 - No standing access from sessions: if `pazz claude` or `pazz codex` had to unlock the vault, it locks it again when the session ends.
+- age's error-message translations are embedded in every build. A debug build used to panic, rather than report an error, on machines without the build's source tree, such as a deployment sidecar answering a revoked token.
 - An untrusted or tampered manifest now stops `pazz run` and the broker with an error. Before, it made the scope look empty and ran the command with no secrets (found by the deployment tests).
 - `pazz run` fails with "cannot read the vault" instead of running with no secrets when the store is unreadable, as it is inside an agent sandbox without the broker.
 - The unlock agent refuses sandboxed callers. An agent sandbox with networking enabled could otherwise reach the unlock socket, even inside a directory it may not read.

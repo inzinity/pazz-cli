@@ -35,10 +35,13 @@ Tests create their own HOME, sockets, git remotes and vaults, and never touch yo
 
 GitHub CI (`.github/workflows/ci.yml`) runs only when a pull request to `main` is approved, or when started by hand. It adds the Windows build. Contributions are checked there before they merge.
 
-Changes to `pazz claude` or `pazz codex` also need the end-to-end check against the real agents. Run it from a normal terminal, not from inside an agent:
+Changes that touch agents, containers or deployments also need the matching end-to-end check. Each one creates a throwaway vault and refuses to run if you already have one. Run them from a normal terminal, not from inside an agent:
 
 ```sh
-cargo build && scripts/e2e-agents.sh       # throwaway vault; refuses if you already have one
+cargo build
+scripts/e2e-agents.sh       # real Claude Code and Codex sessions
+scripts/e2e-container.sh    # a real dev container (podman or docker)
+scripts/e2e-deploy.sh       # a real sidecar + agent pair
 ```
 
 Add tests to the file that matches the area you changed:

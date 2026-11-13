@@ -23,6 +23,9 @@ interprocess = "2.4.8"
 libc = "0.2.191"
 rand = "0.10.3"
 rpassword = "7.5.5"
+# age's error messages come from translation files; debug builds would otherwise read them from the
+# build machine's disk at runtime, and panic on any machine without them (e.g. a deployment)
+rust-embed = { version = "8.14.0", features = ["debug-embed"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"

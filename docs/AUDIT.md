@@ -16,6 +16,8 @@ cargo test --locked          # isolated HOME, sockets and git per test; never to
 cargo clippy --all-targets -- -D warnings
 cargo deny check             # advisories (accepted ones are justified in deny.toml), licences, sources
 scripts/e2e-agents.sh        # real Claude Code and Codex sessions; run from a normal terminal
+scripts/e2e-container.sh     # a real dev container
+scripts/e2e-deploy.sh        # a real deployment sidecar and agent
 ```
 
 Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and broker.
@@ -85,6 +87,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 
 | 2026-11 | AI-assisted adversarial review, round 4 (sandboxed sessions, broker operations, unlock-agent peer check) | 9 findings, 3 high: a directory named `@prod` allowed writes to prod; a project outside `$HOME` exposed the whole vault; one Codex session could use another session's broker. All fixed, with regression tests in `tests/broker.rs`, `tests/launch.rs` and `tests/audit.rs` |
 | 2026-11 | Multi-user end-to-end run (Linux container: owner, second device, broker client, attacker with push access) | 106 checks. Found that age's scrypt calibration could produce a key pazz itself refuses to unwrap, and a confusing error before `init`; both fixed |
+| 2026-11 | End-to-end run of `pazz deploy` with real containers (`scripts/e2e-deploy.sh`) | All checks pass. Found that a debug build's sidecar crashed on a request it couldn't serve: age loads its error-message translations from the build machine's disk in debug builds. Now they're always embedded |
 | 2026-11 | End-to-end runs after round 4: `scripts/e2e-agents.sh` (Claude Code 2.1.323, Codex 0.159.1) and `scripts/e2e-container.sh` (podman on macOS) | All checks pass. Fixed two test bugs: a value placed on a logged command line, and state shared between agent runs. Closed agent stdin so unattended `codex exec` can't hang |
 | 2026-11 | End-to-end runs of `pazz claude` / `pazz codex` against Claude Code 2.1.322 and Codex 0.159.1 (`scripts/e2e-agents.sh`) | Found that Codex silently drops top-level `-c` when a subcommand has its own (agent ran in Codex's default sandbox), a Codex hook-config error, the unlock agent failing closed on macOS (no peer pid from the socket library), and `pazz run` running with no secrets on an unreadable store. All fixed; the final runs pass for both agents |
 

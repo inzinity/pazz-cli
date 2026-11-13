@@ -16,17 +16,17 @@ pub fn env_name(s: &str) -> String {
         .collect()
 }
 
-/// Secrets directly in the scope dir and each parent; deeper scopes override.
-pub fn scope_secrets() -> Result<Vec<(String, Zeroizing<String>)>> {
-    scope_secrets_for(&store::scope_prefix(), "")
-}
-
-/// Secrets directly in `scope` and each parent down to (and including) `floor`; deeper wins.
-pub fn scope_secrets_for(scope: &str, floor: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
-    scope_entries(scope, floor)?
-        .into_iter()
-        .map(|(k, p)| Ok((k, value(&p)?)))
-        .collect()
+/// Only the variables named in `only` (secret names or variable names), or all when it's empty.
+/// A missing one is an error, so a command never starts without a secret it said it needs.
+pub fn select<T>(items: Vec<(String, T)>, only: &[String]) -> Result<Vec<(String, T)>> {
+    if only.is_empty() {
+        return Ok(items);
+    }
+    let want: Vec<String> = only.iter().map(|n| env_name(n)).collect();
+    if let Some(m) = want.iter().find(|w| !items.iter().any(|(k, _)| k == *w)) {
+        bail!("no secret {} in this scope", guard::clean(m));
+    }
+    Ok(items.into_iter().filter(|(k, _)| want.contains(k)).collect())
 }
 
 pub fn value(path: &str) -> Result<Zeroizing<String>> {
@@ -72,7 +72,8 @@ pub fn folder_secrets(folder: &str) -> Result<Vec<(String, Zeroizing<String>)>> 
     Ok(out)
 }
 
-/// (env var name, store path) for each secret `scope_secrets_for` would export, without decrypting.
+/// (env var name, store path) for each secret directly in `scope` and each parent down to `floor`;
+/// deeper wins. Nothing is decrypted.
 pub fn scope_entries(scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
     crate::manifest::load()?;
     // a directory named `@prod` would otherwise make its environment level the scope, selecting a
@@ -130,7 +131,7 @@ pub fn scope_entries(scope: &str, floor: &str) -> Result<Vec<(String, String)>> 
     Ok(out)
 }
 
-pub fn run_with_secrets(cmd: &[String], mask: bool) -> Result<()> {
+pub fn run_with_secrets(cmd: &[String], mask: bool, only: &[String]) -> Result<()> {
     // an unreadable store would otherwise look empty and run the command with no secrets
     if let Err(e) = std::fs::read_dir(store::store_dir())
         && e.kind() == std::io::ErrorKind::PermissionDenied
@@ -139,7 +140,10 @@ pub fn run_with_secrets(cmd: &[String], mask: bool) -> Result<()> {
             "cannot read the vault ({e}); inside an agent sandbox pazz works through the session's broker (PAZZ_BROKER)"
         );
     }
-    let secrets = scope_secrets()?;
+    let secrets: Vec<(String, Zeroizing<String>)> = select(scope_entries(&store::scope_prefix(), "")?, only)?
+        .into_iter()
+        .map(|(k, p)| Ok((k, value(&p)?)))
+        .collect::<Result<_>>()?;
     if vault::is_multi() {
         eprintln!("[pazz] vault: {}", vault::current().name);
     }

@@ -44,6 +44,8 @@ pub enum Cmd {
     },
     /// Show which vaults are unlocked
     Status,
+    /// Check the vault, this directory and the agents' setup, and say what to fix
+    Doctor,
     /// Manage vaults (separate repo, identity and passphrase each)
     Vault {
         #[command(subcommand)]
@@ -109,6 +111,54 @@ pub enum Cmd {
         /// Plaintext description; never put secrets here
         #[arg(short, long)]
         description: Option<String>,
+    },
+    /// Move the secrets of .env files into the vault (.env.<env> files go to that environment)
+    Import {
+        /// Files to import (default: .env)
+        files: Vec<std::path::PathBuf>,
+        /// Replace secrets that already exist
+        #[arg(short, long)]
+        force: bool,
+        /// Only list what would be imported
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Ask the person at this machine for a secret in a dialog; the value goes straight to the vault
+    Request {
+        name: String,
+        #[arg(short, long)]
+        force: bool,
+        #[arg(short, long)]
+        keyword: Vec<String>,
+        /// What it is for; shown in the dialog and kept as the description
+        #[arg(short, long)]
+        description: Option<String>,
+    },
+    /// Find stored values in files, staged changes or agent transcripts (names and places only)
+    Scan {
+        /// Files or directories (default: here, unless --staged or --agents)
+        paths: Vec<std::path::PathBuf>,
+        /// What `git commit` would commit now (for a pre-commit hook)
+        #[arg(long)]
+        staged: bool,
+        /// Claude Code and Codex transcripts in your home directory
+        #[arg(long)]
+        agents: bool,
+    },
+    /// Every change to a secret (commits, never values)
+    History {
+        name: String,
+    },
+    /// Put back a secret's value from an earlier commit (see `pazz history`)
+    Restore {
+        name: String,
+        commit: String,
+    },
+    /// What agents and containers asked for and changed (names, never values)
+    Log {
+        /// Lines per log
+        #[arg(short = 'n', long, default_value_t = 40)]
+        lines: usize,
     },
     /// Edit a secret in $EDITOR
     Edit {
@@ -291,6 +341,9 @@ pub enum Cmd {
     Run {
         #[arg(long)]
         no_mask: bool,
+        /// Give the command only these secrets (name or variable, repeatable); a missing one is an error
+        #[arg(long, value_name = "NAME")]
+        only: Vec<String>,
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         cmd: Vec<String>,
     },

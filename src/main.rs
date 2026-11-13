@@ -8,6 +8,8 @@ mod container;
 mod crypto;
 #[cfg(unix)]
 mod deploy;
+mod doctor;
+mod dotenv;
 mod envs;
 mod guard;
 #[cfg(unix)]
@@ -17,6 +19,7 @@ mod ops;
 #[cfg(unix)]
 mod peer;
 mod runner;
+mod scan;
 mod store;
 mod vault;
 
@@ -44,6 +47,10 @@ use crate::ops::show;
 use crate::ops::tag;
 use crate::ops::transfer;
 use crate::runner::run_with_secrets;
+
+fn default_env_file(files: Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+    if files.is_empty() { vec![".env".into()] } else { files }
+}
 
 fn main() {
     if let Err(e) = run() {
@@ -80,7 +87,9 @@ fn run() -> Result<()> {
             ..Default::default()
         };
         return match cli.cmd {
-            Some(Cmd::Run { no_mask, cmd }) => broker::client_run(&sock, &cmd, !no_mask, cli.environment.as_deref()),
+            Some(Cmd::Run { no_mask, only, cmd }) => {
+                broker::client_run(&sock, &cmd, !no_mask, cli.environment.as_deref(), only)
+            }
             Some(Cmd::Ls { .. }) | None => broker::client(&sock, req("ls")),
             Some(Cmd::Find { pattern }) => broker::client(
                 &sock,
@@ -148,11 +157,29 @@ fn run() -> Result<()> {
             Some(Cmd::Rm {
                 name, recursive: false, ..
             }) => broker::client(&sock, broker::Req { name, ..req("rm") }),
+            Some(Cmd::Request {
+                name,
+                force,
+                keyword,
+                description,
+            }) => broker::client(
+                &sock,
+                broker::Req {
+                    name,
+                    force,
+                    keywords: keyword,
+                    description,
+                    ..req("request")
+                },
+            ),
+            Some(Cmd::Import { files, force, dry_run }) => {
+                dotenv::import_via(&sock, &default_env_file(files), force, dry_run)
+            }
             // inside a container (or for an agent account): no sandbox to set up, the boundary is here
             Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
             Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
             _ => anyhow::bail!(
-                "with PAZZ_BROKER set, pazz can run, ls, find, info, generate, insert, tag (keywords and description) and rm (single entries); values are never shown"
+                "with PAZZ_BROKER set, pazz can run, ls, find, info, generate, insert, request, import, tag (keywords and description) and rm (single entries); values are never shown"
             ),
         };
     }
@@ -212,6 +239,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Status) => status(),
+        Some(Cmd::Doctor) => doctor::doctor(),
         Some(Cmd::Vault { cmd }) => vault_cmd(cmd),
         Some(Cmd::Bind { vault: name, path }) => {
             guard::require_human("bind")?;
@@ -309,6 +337,17 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        Some(Cmd::Import { files, force, dry_run }) => dotenv::import(&default_env_file(files), force, dry_run),
+        Some(Cmd::Request {
+            name,
+            force,
+            keyword,
+            description,
+        }) => ops::request(&name, force, &keyword, description),
+        Some(Cmd::Scan { paths, staged, agents }) => scan::scan(scan::Opts { paths, staged, agents }),
+        Some(Cmd::History { name }) => admin::history(&name),
+        Some(Cmd::Restore { name, commit }) => admin::restore(&name, &commit),
+        Some(Cmd::Log { lines }) => admin::log(lines),
         Some(Cmd::Edit { name }) => edit(&name),
         Some(Cmd::Generate {
             name,
@@ -462,7 +501,7 @@ fn run() -> Result<()> {
         Some(Cmd::Deploy { .. }) => anyhow::bail!("deployments need Linux or macOS"),
         #[cfg(not(unix))]
         Some(Cmd::Broker { .. }) => anyhow::bail!("the broker is only available on macOS and Linux"),
-        Some(Cmd::Run { no_mask, cmd }) => run_with_secrets(&cmd, !no_mask),
+        Some(Cmd::Run { no_mask, only, cmd }) => run_with_secrets(&cmd, !no_mask, &only),
         Some(Cmd::Completions { shell }) => {
             clap_complete::generate(shell, &mut Cli::command(), "pazz", &mut std::io::stdout());
             Ok(())

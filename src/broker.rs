@@ -42,6 +42,9 @@ pub struct Req {
     pub no_symbols: bool,
     #[serde(default)]
     pub force: bool,
+    /// `run --only`: release just these
+    #[serde(default)]
+    pub only: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -350,11 +353,12 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     };
     match req.op.as_str() {
         "env" => {
-            let secrets: Vec<(String, Zeroizing<String>)> = runner::scope_entries(&scope, &floor)?
-                .into_iter()
-                .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
-                .map(|(k, p)| Ok((k, runner::value(&p)?)))
-                .collect::<Result<_>>()?;
+            let secrets: Vec<(String, Zeroizing<String>)> =
+                runner::select(runner::scope_entries(&scope, &floor)?, &req.only)?
+                    .into_iter()
+                    .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
+                    .map(|(k, p)| Ok((k, runner::value(&p)?)))
+                    .collect::<Result<_>>()?;
             let names: Vec<&str> = secrets.iter().map(|(k, _)| k.as_str()).collect();
             if policy.confirm && !ask(who, &scope, &req.argv, &names)? {
                 bail!("the user declined");
@@ -398,6 +402,22 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             Ok(Resp {
                 ok: true,
                 names,
+                ..Default::default()
+            })
+        }
+        "request" => {
+            let t = target(&scope, &req.name)?;
+            crate::envs::check_shared_write(&t)?;
+            if store::exists(&t) && !req.force {
+                bail!("{} exists (use -f to ask for a new value)", guard::clean(&t));
+            }
+            eprintln!("[pazz broker] {who} asks the user for {}", guard::clean(&t));
+            let value = ops::ask_human(&t, req.description.as_deref())?;
+            ops::store_value(&t, &value, &req.keywords, req.description.clone(), "add")?;
+            eprintln!("[pazz broker] {who} request {}: stored", guard::clean(&t));
+            Ok(Resp {
+                ok: true,
+                names: vec![format!("stored {}", guard::clean(&t))],
                 ..Default::default()
             })
         }
@@ -460,7 +480,7 @@ fn answer_fixed(who: &str, req: &Req, folder: &str) -> Result<Resp> {
     }
     match req.op.as_str() {
         "env" => {
-            let secrets = runner::folder_secrets(folder)?;
+            let secrets = runner::select(runner::folder_secrets(folder)?, &req.only)?;
             eprintln!(
                 "[pazz deploy] {who} folder {folder:?} run {:?}: released {}",
                 log_argv(&req.argv),
@@ -593,7 +613,7 @@ pub(crate) fn call(sock: &Path, req: &Req) -> Result<Resp> {
 }
 
 /// Client side, used when `PAZZ_BROKER` is set (the agent's account has no vaults of its own).
-pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>) -> Result<()> {
+pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, only: Vec<String>) -> Result<()> {
     let r = call(
         sock,
         &Req {
@@ -601,6 +621,7 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>) ->
             cwd: std::env::current_dir()?,
             argv: cmd.to_vec(),
             env: env.filter(|e| *e != "none").map(String::from),
+            only,
             ..Default::default()
         },
     )?;

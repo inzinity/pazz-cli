@@ -259,6 +259,87 @@ pub fn random_value(len: usize, no_symbols: bool) -> Zeroizing<String> {
     )
 }
 
+/// Asks the person at this machine for a value in a native dialog. The dialog belongs to pazz, which
+/// runs outside the agent's sandbox, so the value goes from the person to the vault without passing
+/// through the agent. Errors when there is no desktop to show it on.
+pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<String>> {
+    let msg = format!(
+        "A coding agent asks you for a secret.\n\nName: {}{}\n\nWhat you type is stored under that name for the agent's commands to use; the agent never sees it. Never enter your pazz passphrase or any password you wouldn't let the agent use. Cancel if you didn't expect this.",
+        guard::clean(path),
+        description
+            .map(|d| format!("\nFor: {}", guard::clean(d)))
+            .unwrap_or_default()
+    );
+    let unavailable = || {
+        anyhow::anyhow!(
+            "no desktop to ask on; ask the user to run `pazz insert {}` in their terminal",
+            guard::clean(path)
+        )
+    };
+    // the message travels as an argument, never as script text, so a name can't inject AppleScript
+    let mut c = if cfg!(target_os = "macos") {
+        let mut c = Command::new("osascript");
+        c.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "set r to display dialog (item 1 of argv) default answer \"\" with hidden answer with title \"pazz\" buttons {\"Cancel\", \"Store\"} default button \"Store\" giving up after 300",
+            "-e",
+            "if gave up of r then error number -128",
+            "-e",
+            "return text returned of r",
+            "-e",
+            "end run",
+            &msg,
+        ]);
+        c
+    } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let mut c = Command::new("zenity");
+        c.args(["--entry", "--hide-text", "--title=pazz", "--timeout=300"])
+            .arg(format!("--text={msg}"));
+        c
+    } else {
+        return Err(unavailable());
+    };
+    let out = c
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| unavailable())?;
+    let value = Zeroizing::new(String::from_utf8(out.stdout).unwrap_or_default());
+    if !out.status.success() {
+        bail!("the user cancelled");
+    }
+    let value = Zeroizing::new(value.trim_end_matches('\n').to_string());
+    if value.is_empty() {
+        bail!("no value given");
+    }
+    // the agent wrote the question, so it could ask for the passphrase: that is never stored
+    for v in crate::vault::all()? {
+        if let Ok(wrapped) = std::fs::read(&v.identity)
+            && crate::crypto::unwrap_identity(&wrapped, age::secrecy::SecretString::from(value.to_string())).is_ok()
+        {
+            bail!("that is a pazz vault passphrase; not stored. Change it if you think the agent learnt it");
+        }
+    }
+    Ok(value)
+}
+
+/// `pazz request`: an agent asks for a value it needs; the person types it into a dialog.
+pub fn request(name: &str, force: bool, keywords: &[String], description: Option<String>) -> Result<()> {
+    let t = scoped(store::target(name)?)?;
+    if guard::agent_session() {
+        crate::envs::check_shared_write(&t)?;
+    }
+    if store::exists(&t) && !force {
+        bail!("{t} exists (use -f to ask for a new value)");
+    }
+    let v = ask_human(&t, description.as_deref())?;
+    store_value(&t, &v, keywords, description, "add")?;
+    eprintln!("stored {t}");
+    Ok(())
+}
+
 /// Writes a new value with its metadata and commits; the caller has checked the path and overwrite.
 pub fn store_value(t: &str, value: &str, keywords: &[String], description: Option<String>, verb: &str) -> Result<()> {
     check_meta(keywords, description.as_deref(), Some(value))?;

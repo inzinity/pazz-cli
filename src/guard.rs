@@ -44,6 +44,53 @@ pub fn require_reveal(what: &str) -> Result<()> {
     Ok(())
 }
 
+/// A credential pasted into a prompt: a token with a well-known prefix, a private key, or a URL with
+/// a password. Stricter than `looks_secret`, because prompts are full of code, paths and URLs.
+pub fn pasted_credential(text: &str) -> bool {
+    const TOKENS: &[&str] = &[
+        "sk-",
+        "sk_live_",
+        "sk_test_",
+        "rk_live_",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "ghu_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "xapp-",
+        "AKIA",
+        "ASIA",
+        "AIza",
+        "npm_",
+        "pypi-",
+        "hf_",
+        "shpat_",
+        "dop_v1_",
+        "SG.",
+    ];
+    let token = text
+        .split(|c: char| c.is_whitespace() || "\"'`<>()[]{},;=".contains(c))
+        .any(|w| {
+            w.len() >= 20
+                && TOKENS.iter().any(|p| w.starts_with(p))
+                && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        });
+    let key = text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----");
+    let url_password = text.split_whitespace().any(|w| {
+        w.split_once("://")
+            .and_then(|(_, r)| r.split('/').next())
+            .and_then(|auth| auth.rsplit_once('@'))
+            .is_some_and(|(cred, _)| {
+                cred.split_once(':')
+                    .is_some_and(|(_, p)| !p.is_empty() && !p.starts_with('$'))
+            })
+    });
+    token || key || url_password
+}
+
 /// Descriptions and keywords are stored in plaintext, so refuse anything that looks like a credential.
 pub fn looks_secret(text: &str) -> bool {
     const PREFIXES: &[&str] = &[
@@ -90,6 +137,8 @@ const SAFE_SUBCOMMANDS: &[&str] = &[
     "list",
     "insert",
     "add",
+    "request",
+    "import",
     "generate",
     "rm",
     "remove",
@@ -401,6 +450,16 @@ pub fn hook() -> Result<()> {
             std::process::exit(2);
         }
     };
+    // what you're about to send the model: a credential pasted here would be in its context for good
+    if v["hook_event_name"] == "UserPromptSubmit" {
+        if v["prompt"].as_str().is_some_and(pasted_credential) {
+            eprintln!(
+                "pazz: not sent: your message contains what looks like a credential, and the model would keep it. Store it with `pazz insert <name>` in your terminal (or have the agent run `pazz request <name>`), then ask again without it."
+            );
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
     let mut texts = Vec::new();
     collect_strings(&v["tool_input"], &mut texts);
     for t in texts {
@@ -444,6 +503,12 @@ pub fn install_claude(user: bool) -> Result<()> {
         pre.push(hook_entry);
     }
     v["hooks"]["PreToolUse"] = Value::Array(pre);
+    let prompt = v["hooks"]["UserPromptSubmit"].take();
+    let mut prompt = prompt.as_array().cloned().unwrap_or_default();
+    if !prompt.iter().any(|e| e.to_string().contains("pazz hook")) {
+        prompt.push(json!({"hooks": [{"type": "command", "command": "pazz hook"}]}));
+    }
+    v["hooks"]["UserPromptSubmit"] = Value::Array(prompt);
     let deny = v["permissions"]["deny"].take();
     let mut deny = deny.as_array().cloned().unwrap_or_default();
     for d in [
@@ -495,12 +560,13 @@ Secrets for this project are managed by `pazz`. Never print, echo, log or ask fo
 - Use: `pazz run -- <command>` puts this directory's secrets in the command's environment (names uppercased: `db-url` → `$DB_URL`) and masks them in output
 - Environments: values can differ per environment (`dev`, `test`, …). `pazz run --env test -- <command>` picks one; without `--env` the directory's default is used (`pazz env ls`). `pazz info <name>` lists which environments a secret exists in. Protected environments such as `prod` are refused for agents: ask the user
 - Create: `pazz generate -q <name> -k <keywords> -d "<what it is for>"` (never prints the value; add `--env dev` to create it for one environment only)
-- Store a value the user gave you: ask the user to run `pazz insert <name>` themselves instead
+- Need a value only the user has (an API key, a password): `pazz request <name> -d "<what it is for>"` shows the user a dialog; what they type goes straight to the vault and you never see it. Then use it through `pazz run`
+- Project has a `.env` file: `pazz import` moves its values into the vault (`.env.<env>` files into that environment) without you reading them; then suggest deleting the file
 - Check: `pazz verify`, `pazz status`
 
-Sandboxed sessions (`PAZZ_BROKER` is set): `run`, `ls`, `find`, `info`, `generate`, `insert`, `tag` and `rm` work for this directory and the environments you may use; names are relative to this directory. When the user gives you a value to keep, store it at once with `printf '%s' '<value>' | pazz insert <name>` and from then on use it only through `pazz run`. Variables that hold a placeholder instead of a value are swapped for the real value by the sandbox proxy on requests to their hosts: use them in requests as normal, don't try to print or decode them.
+Sandboxed sessions (`PAZZ_BROKER` is set): `run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `tag` and `rm` work for this directory and the environments you may use; names are relative to this directory. When the user gives you a value to keep, store it at once with `printf '%s' '<value>' | pazz insert <name>` and from then on use it only through `pazz run`. Variables that hold a placeholder instead of a value are swapped for the real value by the sandbox proxy on requests to their hosts: use them in requests as normal, don't try to print or decode them.
 
-Rules: stay in this directory (pazz picks the vault and scope from it); never pass `--vault`, `--no-mask`, or `PAZZ_*` variables; don't use `pazz show`, `grep` or `edit` (they are refused for agents). If pazz says "locked", ask the user to run `pazz unlock`. If a secret is missing, ask the user to add it; don't invent placeholders.
+Rules: stay in this directory (pazz picks the vault and scope from it); never pass `--vault`, `--no-mask`, or `PAZZ_*` variables; don't use `pazz show`, `grep` or `edit` (they are refused for agents). If pazz says "locked", ask the user to run `pazz unlock`. If a secret is missing, `pazz request` it; don't invent placeholders. Where the project has protected environments such as `prod`, write environment values (`--env dev`), not shared ones.
 "#;
 
 /// Writes the pazz section into AGENTS.md (creating it if needed) and makes CLAUDE.md point at the same

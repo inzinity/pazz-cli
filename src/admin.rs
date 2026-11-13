@@ -317,7 +317,7 @@ pub fn sync(all: bool, prefer: Option<Side>) -> Result<()> {
     Ok(())
 }
 
-fn git_out(args: &[&str]) -> Result<String> {
+pub(crate) fn git_out(args: &[&str]) -> Result<String> {
     let o = Command::new("git")
         .arg("-C")
         .arg(store::store_dir())
@@ -327,6 +327,84 @@ fn git_out(args: &[&str]) -> Result<String> {
         bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim());
     }
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+fn git_bytes(args: &[&str]) -> Result<Vec<u8>> {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(store::store_dir())
+        .args(args)
+        .output()?;
+    if !o.status.success() {
+        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim());
+    }
+    Ok(o.stdout)
+}
+
+fn entry_path(name: &str) -> Result<String> {
+    crate::ops::scoped(store::resolve_any(name).or_else(|_| store::target(name))?)
+}
+
+/// Every change to one secret: commit, time and message (names only, never values).
+pub fn history(name: &str) -> Result<()> {
+    let p = entry_path(name)?;
+    let log = git_out(&[
+        "log",
+        "--format=%h  %ad  %s",
+        "--date=format:%Y-%m-%d %H:%M",
+        "--",
+        &format!("{p}.age"),
+    ])?;
+    if log.trim().is_empty() {
+        bail!("no history for {}", guard::clean(&p));
+    }
+    println!("{}", guard::clean(&p));
+    for l in log.lines() {
+        println!("  {}", guard::clean(l));
+    }
+    eprintln!("restore a version: pazz restore {} <commit>", guard::clean(name));
+    Ok(())
+}
+
+/// Puts back a secret's value as it was at `rev`. Only a version the vault's signers vouched for at
+/// that commit is accepted, so history someone pushed in can't be restored into the vault.
+pub fn restore(name: &str, rev: &str) -> Result<()> {
+    guard::require_human("restore")?;
+    if rev.starts_with('-') || rev.contains(':') {
+        bail!("not a commit: {}", guard::clean(rev));
+    }
+    let p = entry_path(name)?;
+    let ct = git_bytes(&["show", &format!("{rev}:{p}.age")]).context("that commit has no such secret")?;
+    let meta = git_bytes(&["show", &format!("{rev}:{p}.meta")]).unwrap_or_default();
+    let m = manifest_at(rev)?.context("that commit has no signed manifest")?;
+    if m.entries.get(&p) != Some(&manifest::entry_hash(&ct, &meta)) {
+        bail!(
+            "that version isn't covered by the vault's signature at {}; not restoring",
+            guard::clean(rev)
+        );
+    }
+    let value = store::decrypt(&ct)?;
+    store::write(&p, &value)?;
+    store::commit(&format!("restore {p} from {rev}"));
+    eprintln!("restored {} as it was at {}", guard::clean(&p), guard::clean(rev));
+    Ok(())
+}
+
+/// The last lines of this vault's agent-session and container logs (names, never values).
+pub fn log(lines: usize) -> Result<()> {
+    let dir = vault::current().identity.with_file_name("");
+    for f in ["broker.log", "container.log"] {
+        let p = dir.join(f);
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        println!("{}", p.display());
+        let all: Vec<&str> = text.lines().collect();
+        for l in &all[all.len().saturating_sub(lines)..] {
+            println!("  {}", guard::clean(l));
+        }
+    }
+    Ok(())
 }
 
 /// The verified manifest at a git revision, if that revision has one. Size-checked before reading.

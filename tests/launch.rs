@@ -460,3 +460,52 @@ fn hosted_tokens_of_protected_environments_and_parent_scopes_stay_out_of_the_ses
         assert!(!env.contains("PAZZ_ENV=prod"));
     }
 }
+
+#[test]
+fn sessions_request_import_and_run_only_through_the_broker() {
+    let e = seeded();
+    // the dialog stand-in; the broker (outside the sandbox) is what shows it
+    let dbin = e.dir("dialogbin");
+    fs::create_dir_all(&dbin).unwrap();
+    for name in ["osascript", "zenity"] {
+        fs::write(dbin.join(name), "#!/bin/sh\necho human-typed-value\n").unwrap();
+        fs::set_permissions(dbin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(e.dir("proj/app/.env.dev"), "IMPORTED_KEY=from-dotenv\n").unwrap();
+    e.ok(&["--env", "dev", "insert", "extra"], Some("x-value"));
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"pazz --env dev request asked -d "for the test" > $OUT/ok 2>&1
+pazz import .env.dev >> $OUT/ok 2>&1
+pazz --env dev run --only db-url -- sh -c 'echo [${DB_URL:+set}][${EXTRA:-none}]' >> $OUT/ok 2>&1
+pazz request shared-one 2>> $OUT/err
+exit 0"#,
+    );
+    let path = format!(
+        "{}:{}:{}",
+        bin.display(),
+        dbin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude"],
+        None,
+        &[("PATH", &path), ("DISPLAY", ":0")],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let ok = read(out.join("ok"));
+    assert!(ok.contains("stored proj/app/@dev/asked"), "{ok}");
+    assert!(ok.contains("[set][none]"), "{ok}");
+    assert!(!ok.contains("human-typed-value") && !ok.contains("from-dotenv"), "{ok}");
+    assert_eq!(
+        e.ok(&["--env", "dev", "show", "asked"], None).trim(),
+        "human-typed-value"
+    );
+    assert_eq!(
+        e.ok(&["--env", "dev", "show", "imported-key"], None).trim(),
+        "from-dotenv"
+    );
+    assert!(read(out.join("err")).contains("protected environment"));
+}

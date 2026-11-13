@@ -23,6 +23,7 @@ dirs = "7.0.0"
 ed25519-dalek = "3.0.0"
 interprocess = "2.4.8"
 libc = "0.2.191"
+memchr = "2.8.3"
 rand = "0.10.3"
 rpassword = "7.5.5"
 # age's error messages come from translation files; debug builds would otherwise read them from the

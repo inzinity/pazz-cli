@@ -262,7 +262,7 @@ fn check_claude_settings(project: &Path, private: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-fn claude_version_ok() -> Result<bool> {
+pub(crate) fn claude_version_ok() -> Result<bool> {
     let out = Command::new("claude")
         .arg("--version")
         .output()
@@ -385,6 +385,8 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
                 "Bash(pazz info:*)",
                 "Bash(pazz generate:*)",
                 "Bash(pazz insert:*)",
+                "Bash(pazz request:*)",
+                "Bash(pazz import:*)",
                 "Bash(pazz tag:*)",
                 "Bash(pazz rm:*)",
                 "Bash(pazz --env:*)",
@@ -392,7 +394,8 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
             "deny": deny_tools,
         },
         "hooks": {
-            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook_command()}]}]
+            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook_command()}]}],
+            "UserPromptSubmit": [{"hooks": [{"type": "command", "command": hook_command()}]}]
         },
     })
 }
@@ -455,10 +458,14 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
             let s = json!({
                 "permissions": { "allow": [
                     "Bash(pazz run:*)", "Bash(pazz ls:*)", "Bash(pazz find:*)", "Bash(pazz info:*)",
-                    "Bash(pazz generate:*)", "Bash(pazz insert:*)", "Bash(pazz tag:*)", "Bash(pazz rm:*)",
+                    "Bash(pazz generate:*)", "Bash(pazz insert:*)", "Bash(pazz request:*)", "Bash(pazz import:*)",
+                    "Bash(pazz tag:*)", "Bash(pazz rm:*)",
                     "Bash(pazz --env:*)",
                 ]},
-                "hooks": { "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook_command()}]}] },
+                "hooks": {
+                    "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook_command()}]}],
+                    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": hook_command()}]}]
+                },
             });
             store::write_private(&settings, &serde_json::to_vec_pretty(&s)?)?;
             let mut c = Command::new("claude");

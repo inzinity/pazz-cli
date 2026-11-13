@@ -1426,6 +1426,7 @@ dependencies = [
  "ed25519-dalek",
  "interprocess",
  "libc",
+ "memchr",
  "rand 0.10.3",
  "rpassword",
  "rust-embed",

@@ -469,12 +469,20 @@ fn ask(uid: u32, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
 fn call(sock: &Path, req: &Req) -> Result<Resp> {
     let mut s =
         UnixStream::connect(sock).with_context(|| format!("cannot reach the pazz broker at {}", sock.display()))?;
-    let mut line = serde_json::to_string(req)?;
+    let mut line = Zeroizing::new(serde_json::to_string(req)?);
     line.push('\n');
-    s.write_all(line.as_bytes())?;
+    // a broker that refuses us answers with the reason and closes without reading the request,
+    // so a failed write still leaves that reason to read
+    let sent = s.write_all(line.as_bytes());
     let mut buf = Zeroizing::new(String::new());
-    BufReader::new(s).read_line(&mut buf)?;
-    let r: Resp = serde_json::from_str(&buf)?;
+    let _ = BufReader::new(&s).read_line(&mut buf);
+    let r: Resp = match serde_json::from_str(&buf) {
+        Ok(r) => r,
+        Err(e) => {
+            sent?;
+            return Err(e).context("no answer from the pazz broker");
+        }
+    };
     if !r.ok {
         bail!("broker: {}", r.err);
     }

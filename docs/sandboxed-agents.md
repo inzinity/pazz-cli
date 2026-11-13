@@ -205,6 +205,8 @@ Run it from a normal terminal, not through Claude Code's `!` prefix. Commands ru
 
 2026-11-13, macOS, Claude Code 2.1.322 and Codex 0.159.1. Each row is a check `scripts/e2e-agent.sh` runs inside the agent's sandbox.
 
+Since then, the round-4 review fixes changed how sessions start: session binding, refusal of unsafe flags and settings, and scoped unlock. Integration tests cover them; a fresh real-agent run is pending.
+
 | Check | Claude Code | Codex |
 |---|---|---|
 | `pazz run` gets this scope's values, masked in output; `--env dev` works | pass | pass |

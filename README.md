@@ -14,14 +14,37 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 - **Scoped by directory.** Secrets belong to the project that uses them. Child directories inherit them; sibling projects never see each other's.
 - **Environments.** `dev`, `test` and `prod` values live side by side, `--env prod` picks the right one, and `prod` can be kept away from agents entirely.
 - **Separate vaults.** Personal, employer and client secrets live in separate repos with separate keys and passphrases.
-- **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can *use* this project's secrets but cannot read the vault or the key. API tokens can stay outside the sandbox entirely, with only a placeholder inside.
+- **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can find, use, create and store this project's secrets but never read a value, the vault or the key. API tokens can stay outside the sandbox entirely, with only a placeholder inside.
+- **Dev containers.** `pazz container` serves a project's secrets to its dev container on macOS, Linux and Windows (WSL2); the vault and key never enter the container.
 - **Synced with git** across all your machines, with conflicts detected rather than silently merged.
 
-> **Status:** pre-1.0. macOS and Linux. It has been through three adversarial security reviews and end-to-end runs against real Claude Code and Codex sessions, but no independent third-party audit yet. Read [SECURITY.md](SECURITY.md) for exactly what is and isn't protected, and [Use with care](#use-with-care) before trusting it with production credentials.
+> **Status:** pre-1.0, for macOS and Linux; Windows through WSL2. It has been through four AI-assisted adversarial security reviews and end-to-end runs against real Claude Code and Codex sessions, but no independent third-party audit yet. Read [SECURITY.md](SECURITY.md) for exactly what is and isn't protected, and [Use with care](#use-with-care) before trusting it with production credentials.
 
 ## Contents
 
-[How it works](#how-it-works) · [Install](#install) · [Quick start](#quick-start) · [Organising secrets](#organising-secrets) · [Working with AI agents](#working-with-ai-agents) · [Syncing](#syncing) · [Recovery](#recovery-without-pazz) · [Commands](#commands) · [Use with care](#use-with-care) · [Security](#security) · [Development](#development)
+[Goals](#goals) · [Who it's for](#who-its-for) · [How it works](#how-it-works) · [Install](#install) · [Quick start](#quick-start) · [Organising secrets](#organising-secrets) · [Working with AI agents](#working-with-ai-agents) · [Syncing](#syncing) · [Recovery](#recovery-without-pazz) · [Commands](#commands) · [Use with care](#use-with-care) · [Security](#security) · [Development](#development)
+
+## Goals
+
+1. **An agent can use a secret without seeing it.** Values reach the commands that need them, never the conversation, which goes to the model provider.
+2. **An agent's reach follows the work.** It gets the secrets of the project it's in, in the environments you allow, for as long as its session lasts, and nothing else.
+3. **The safe path is the convenient one.** Finding, using, creating and storing secrets needs no approval prompts. Only access-rule changes and protected environments need you.
+4. **Enforced, not requested.** Boundaries come from the OS sandbox, the container and the broker, not from asking the model to behave.
+5. **Your data, your format.** A git repo you own, standard age files, recoverable without pazz, with tampering, rollback and deletion detected.
+6. **Following the vendors.** Wherever Anthropic and OpenAI document how agents should handle credentials, pazz uses their mechanisms rather than its own. [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md) maps each practice to its source.
+
+## Who it's for
+
+| Use | Fit today |
+|---|---|
+| A developer's own machines (macOS, Linux) | **Yes.** This is what pazz is built for. |
+| Claude Code and Codex on your machine | **Yes.** Sandboxed sessions, verified end to end with both agents. |
+| Dev containers on your machine | **Yes, new.** macOS (Docker Desktop, podman), Linux, Windows via WSL2. Verify with `scripts/e2e-container.sh`. |
+| Small teams sharing a vault | **Yes.** Through git, with recipients per folder or environment. There's no central admin: whoever can sign the vault can change it. |
+| Enterprise teams | **Not yet.** pazz has no SSO, central policy, central audit log, offboarding workflow or independent audit. Use an enterprise secrets manager; pazz may later front one for agents. |
+| Deployed agents, CI, cloud dev environments | **Not yet.** Designed (a sidecar with a machine key limited to its own folder), not built. See [docs/dev-containers.md](docs/dev-containers.md#roadmap). |
+| Native Windows (outside WSL2) | **No.** It builds, but isn't tested or reviewed. |
+| Browser logins, autofill, phones | **No.** Use a full password manager for those; pazz is for developer and agent secrets. |
 
 ## How it works
 
@@ -47,6 +70,7 @@ flowchart LR
 - **At rest:** every secret is an age file in a git repo you own. A signed manifest makes tampering, rollback and deletion by the remote detectable.
 - **In use:** `pazz run` decrypts through an in-memory unlock agent and hands values to the command as environment variables, masking them in its output.
 - **With agents:** `pazz claude` / `pazz codex` start the agent in its vendor's OS sandbox, configured so that a per-session broker is the only way to secrets. The broker serves one project and its allowed environments, and never returns a value.
+- **In dev containers:** `pazz container` serves the same broker to a container over the container engine's `exec` pipe. The container never holds the vault or key.
 
 This follows Anthropic's and OpenAI's own guidance for agents and credentials:
 - OS sandboxing;

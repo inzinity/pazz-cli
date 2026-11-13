@@ -15,6 +15,8 @@ How pazz is put together, how secrets move, and where each security decision com
 
 ## Goals
 
+These expand on the goals in the [README](../README.md#goals).
+
 1. **An agent can use a secret without seeing it.** Values reach the programs that need them, never the conversation. Anything in the conversation goes to the model provider and into transcripts.
 2. **An agent's reach follows the work.** It gets the secrets of the project it's working in, in the environments you allow, and nothing else.
 3. **Working with secrets doesn't interrupt you.** Finding, using, creating and storing secrets needs no approval prompts. Only access-rule changes and protected environments do.

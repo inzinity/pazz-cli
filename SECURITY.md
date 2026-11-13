@@ -174,5 +174,5 @@ What the manifest guarantees:
 - **Sandboxed sessions inherit the agent's sandbox.** A bug in Claude Code's or Codex's sandbox is a bug in this boundary. Codex must enable sandbox networking to reach the broker socket. A server that reflects request headers returns a masked token into the sandbox.
 - **Windows** builds in CI but has not been tested or reviewed. Treat it as unsupported for security purposes.
 - **Deployments can be rolled back by whoever pushes to the vault repo.** A deployment keeps no state between runs, so it can't tell an older signed state from the current one. Restrict push access, or pin the checkout to a commit. Deployment tokens don't expire on their own.
-- **AI-assisted development.** pazz was designed and written with substantial help from AI coding agents. Its security reviews so far were AI-assisted adversarial reviews, directed and checked by a human. This is one more reason for the independent audit that [docs/AUDIT.md](docs/AUDIT.md) prepares.
+- **AI-assisted development.** pazz was designed and written with substantial help from AI coding agents, directed and checked by a human. This is one more reason for the independent audit that [docs/AUDIT.md](docs/AUDIT.md) prepares.
 - **No independent third-party audit has been performed.**

@@ -1,4 +1,4 @@
-//! Regression tests for findings from the external-style security review.
+//! Regression tests for security findings.
 mod common;
 use common::*;
 use std::fs;
@@ -374,8 +374,6 @@ fn oversized_secret_files_are_refused() {
     assert!(pz(&e, &["show", "x"], None, &[]).err.contains("larger than"));
 }
 
-// ---- review round 2
-
 #[cfg(unix)]
 #[test]
 fn agent_socket_refuses_to_sign_arbitrary_data() {
@@ -555,8 +553,6 @@ fn a_manifest_that_no_longer_verifies_stops_run_instead_of_exporting_nothing() {
         r.err
     );
 }
-
-// Round 5
 
 #[test]
 fn a_project_cannot_pick_a_scope_name_by_swapping_a_directory_for_a_symlink() {

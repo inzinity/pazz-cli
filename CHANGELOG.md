@@ -27,7 +27,7 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 - `scripts/e2e-agents.sh`: an end-to-end check against the real agents, including a scan of their transcripts for secret values.
 
 ### Security
-- Round 5 review (deployments, dev containers, cross-cutting):
+- Deployments, dev containers and agent sessions:
   - A deployment's key reads only the entries directly in its folder, never its environments or subfolders, and the folder keeps following its parent's members. `init -p` keeps a folder's deployments.
   - A deployment stops on a checkout missing a signed entry of its folder or its manifest, instead of running without them. `pazz deploy run` keeps the token out of the command's environment.
   - Scope names, vault bindings and directory defaults are matched against the paths stored when you set them, never re-resolved: a project can't take over another scope by turning a directory into a symlink.
@@ -39,7 +39,7 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
   - Recipients, signers and signature files from the remote are size-capped.
 - Signed vault manifest with per-device version clocks. It replaces per-entry signatures and adds rollback and deletion detection. `pazz verify` checks disk against the manifest.
 - `pazz broker`: run coding agents as a separate OS user. The agent account receives only the scopes of allowed directories, and peers are authenticated by the uid the kernel reports.
-- Fixes from AI-assisted adversarial review, round 1:
+- Hardening:
   - env-name injection into `pazz run`;
   - unauthenticated ciphertext;
   - agent scope escape;
@@ -54,7 +54,7 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
   - wall-clock TTL;
   - process hardening.
 
-- Fixes from AI-assisted adversarial review, round 2:
+- Sync and broker:
   - sync is now a verified three-way merge against the merge-base manifest; it had accepted a missing remote manifest, mixed old and new files, and per-entry rollback;
   - the broker resolves the request path once and checks the peer uid before reading, closing a symlink-swap race and a slow-client stall;
   - pazz directories are kept 0700;
@@ -66,12 +66,12 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
   - `.gitattributes` is pinned;
   - the env-name denylist is wider, and more buffers are zeroised.
 
-- Fixes from AI-assisted adversarial review, round 3:
+- Environments and agent docs:
   - a directory named `@prod` no longer selects that environment: `pazz run` and the broker refuse scopes containing an `@env` level, which had released protected values without `--env` or `--allow-env`;
   - agents cannot move or copy protected-environment entries by moving their parent directory;
   - `agent-docs` never writes through symlinks (a cloned project's `AGENTS.md` could point at a shell profile) and replaces files atomically;
   - the broker's `--confirm` prompt shows the environment.
-- Fixes from AI-assisted adversarial review, round 4 (sandboxed sessions):
+- Sandboxed sessions:
   - Every broker operation stays inside the served directory's scope. Previously:
     - a directory named `@prod` let an agent write to and delete from prod;
     - a project outside `$HOME` (or `$HOME` itself) exposed the whole vault.

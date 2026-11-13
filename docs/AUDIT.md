@@ -77,18 +77,6 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 9. Can a process inside a dev container, which controls everything the relay sends, reach secrets outside its project, a protected environment, or the host's key, through `pazz container`? See `docs/dev-containers.md` and `scripts/e2e-container.sh`.
 10. Can a deployment (holding its token and a checkout it doesn't control) read outside its folder, change the vault, or be made to trust content its pinned signers didn't sign? Can anyone without the token get anything from its sidecar beyond what the socket's reach allows? See `docs/deployed-agents.md` and `tests/deploy.rs`.
 
-## Prior reviews
-
-| Date | Reviewer | Result |
-|---|---|---|
-| 2026-11 | AI-assisted adversarial review (not independent) | 12 findings, all fixed; each has a regression test in `tests/audit.rs` |
-| 2026-11 | AI-assisted adversarial review, round 2 | 12 findings, including 2 critical in the sync merge and 1 high broker race; all fixed, with regression tests in `tests/rollback.rs`, `tests/broker.rs` and `tests/audit.rs` |
-| 2026-11 | AI-assisted adversarial review, round 3 (environments, sync merge, broker, agent-docs) | 4 findings, 1 high (protected environment released via a directory named `@env`); all fixed, with regression tests in `tests/envs.rs`, `tests/broker.rs` and `tests/audit.rs`. Sync merge: no findings |
-| 2026-11 | AI-assisted adversarial review, round 4 (sandboxed sessions, broker operations, unlock-agent peer check) | 9 findings, 3 high: a directory named `@prod` allowed writes to prod; a project outside `$HOME` exposed the whole vault; one Codex session could use another session's broker. All fixed, with regression tests in `tests/broker.rs`, `tests/launch.rs` and `tests/audit.rs` |
-| 2026-11 | AI-assisted adversarial review, round 5 (deployments, dev containers, panics, leaks, docs) | 18 findings, 2 high: a symlink in a project could select another scope or vault; `pazz claude` passed prod host-tagged tokens to Claude Code. Also: deployment keys reached subfolders, a missing entry looked like an unset value, agents could change shared values that prod inherits, the deploy token reached CI commands. Fixed, with regression tests in `tests/audit.rs`, `tests/deploy.rs`, `tests/container.rs` and `tests/launch.rs`; end-to-end runs pass for both agents, containers and deployments. Documented, not fixed: tokens keep trusting removed signers (re-issue them); a writer with a stale copy can encrypt to a just-revoked key |
-| 2026-11 | Multi-user end-to-end run (Linux container: owner, second device, broker client, attacker with push access) | 106 checks. Found that age's scrypt calibration could produce a key pazz itself refuses to unwrap, and a confusing error before `init`; both fixed |
-| 2026-11 | End-to-end run of `pazz deploy` with real containers (`scripts/e2e-deploy.sh`) | All checks pass. Found that a debug build's sidecar crashed on a request it couldn't serve: age loads its error-message translations from the build machine's disk in debug builds. Now they're always embedded |
-| 2026-11 | End-to-end runs after round 4: `scripts/e2e-agents.sh` (Claude Code 2.1.323, Codex 0.159.1) and `scripts/e2e-container.sh` (podman on macOS) | All checks pass. Fixed two test bugs: a value placed on a logged command line, and state shared between agent runs. Closed agent stdin so unattended `codex exec` can't hang |
-| 2026-11 | End-to-end runs of `pazz claude` / `pazz codex` against Claude Code 2.1.322 and Codex 0.159.1 (`scripts/e2e-agents.sh`) | Found that Codex silently drops top-level `-c` when a subcommand has its own (agent ran in Codex's default sandbox), a Codex hook-config error, the unlock agent failing closed on macOS (no peer pid from the socket library), and `pazz run` running with no secrets on an unreadable store. All fixed; the final runs pass for both agents |
+## Status
 
 No independent third-party audit has been performed yet.

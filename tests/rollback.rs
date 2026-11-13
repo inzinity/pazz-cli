@@ -192,7 +192,7 @@ fn clone_of_an_inconsistent_vault_is_refused() {
     assert!(err.contains("inconsistent"), "{err}");
 }
 
-/// Review round 2, finding 1: deleting the manifest along with entries must not launder the deletion.
+/// Deleting the manifest along with entries must not launder the deletion.
 #[test]
 fn deleting_the_manifest_with_entries_is_refused_and_nothing_changes() {
     let (a, bare) = machine_a();
@@ -213,7 +213,7 @@ fn deleting_the_manifest_with_entries_is_refused_and_nothing_changes() {
     a.ok(&["verify"], None);
 }
 
-/// Review round 2, finding 2: a valid newer manifest with stale files must not be merged into a stale machine.
+/// A valid newer manifest with stale files must not be merged into a stale machine.
 #[test]
 fn mixing_a_valid_manifest_with_old_files_is_refused() {
     let (b, bare) = machine_a();

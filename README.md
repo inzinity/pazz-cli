@@ -378,7 +378,7 @@ pazz lowers the risk of using AI agents around credentials. It does not remove i
 - **Review what agents did.** Check their commits, `pazz git log` for vault changes, and the broker log (`broker.log` in pazz's config directory).
 - **Re-check after upgrades.** Sandbox settings are vendor configuration and change between releases. Re-run `scripts/e2e-agents.sh` after updating Claude Code or Codex.
 - **About pazz itself:**
-  - It was designed and written with substantial help from AI coding agents, and its security reviews so far were AI-assisted, all directed and checked by a human. It has not been independently audited.
+  - It was designed and written with substantial help from AI coding agents, directed and checked by a human. It has not been independently audited.
   - Use your own judgment, and common sense, before relying on it for credentials that matter.
 
 ### No warranty, no liability

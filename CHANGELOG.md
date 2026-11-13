@@ -1,5 +1,7 @@
 # Changelog
 
+Notable changes, newest first. pazz follows [semantic versioning](https://semver.org); releases are cut as described in [docs/RELEASING.md](docs/RELEASING.md).
+
 ## Unreleased
 
 ### Added

@@ -1,8 +1,11 @@
 # Sandboxed agent sessions: `pazz claude` and `pazz codex`
 
+> [!IMPORTANT]
 > Sandboxed sessions narrow what an agent can reach. They don't make agents trustworthy. Read [Use with care](../README.md#use-with-care) first.
-> - [architecture.md](architecture.md): how these sessions fit into the rest of pazz.
-> - [agents-and-credentials-2026.md](agents-and-credentials-2026.md): the industry practices they follow.
+
+Related:
+- [architecture.md](architecture.md): how these sessions fit into the rest of pazz.
+- [agents-and-credentials-2026.md](agents-and-credentials-2026.md): the industry practices they follow.
 
 Start your agent through pazz and it runs inside its own OS sandbox, with pazz as the only way to this project's secrets. You keep using Claude Code or Codex as usual. Without asking you, the agent can:
 

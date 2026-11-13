@@ -1,51 +1,71 @@
-# pazz
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="pazz" width="300">
+</p>
 
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+<p align="center">
+  <b>Secrets your AI agents can use, but never see.</b><br>
+  A local-first, git-synced password manager for developers and their coding agents.
+</p>
 
-**A `pass`-style password manager for the terminal, built for people who work with AI coding agents.**
+<p align="center">
+  <a href="#license"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue"></a>
+  <img alt="Platforms: macOS, Linux, WSL2" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20WSL2-555">
+  <img alt="Status: pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-orange">
+  <a href="https://github.com/stefanzvonar/pazz-cli/releases"><img alt="Release" src="https://img.shields.io/github/v/release/stefanzvonar/pazz-cli?include_prereleases&sort=semver"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#working-with-ai-agents">Agents</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="SECURITY.md">Security</a>
+</p>
+
+> [!WARNING]
+> pazz is pre-1.0 and has **not been independently audited**. It is provided **as is, without warranty of any kind**; you use it at your own risk. Read [Use with care](#use-with-care) and [SECURITY.md](SECURITY.md) before trusting it with credentials that matter.
 
 Your agent needs the database URL to run migrations. It shouldn't see it, print it into the chat log, or wander into your other clients' credentials. pazz makes the safe path the easy one:
 
 ```sh
+pazz claude                      # Claude Code in its sandbox; pazz is its only way to secrets
 pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out as ***
 ```
 
-- **Encrypted and signed.** Every secret is an [age](https://age-encryption.org) file, listed in an Ed25519-signed manifest. The manifest also catches tampering, rollback and silent deletion. Everything lives in a git repo you own.
+- **Encrypted and signed.** Every secret is an [age](https://age-encryption.org) file, listed in an Ed25519-signed manifest that catches tampering, rollback and silent deletion. It all lives in a git repo you own.
 - **Scoped by directory.** Secrets belong to the project that uses them. Child directories inherit them; sibling projects never see each other's.
-- **Environments.** `dev`, `test` and `prod` values live side by side, `--env prod` picks the right one, and `prod` can be kept away from agents entirely.
-- **Separate vaults.** Personal, employer and client secrets live in separate repos with separate keys and passphrases.
-- **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can find, use, create and store this project's secrets but never read a value, the vault or the key. API tokens can stay outside the sandbox entirely, with only a placeholder inside.
-- **Dev containers.** `pazz container` serves a project's secrets to its dev container on macOS, Linux and Windows (WSL2); the vault and key never enter the container.
-- **Deployed agents and CI.** `pazz deploy` gives a server, pod or CI job a machine key that reads exactly one folder. It's read-only and needs no human; the agent next to it never holds the key.
-- **Synced with git** across all your machines, with conflicts detected rather than silently merged.
-
-> **Status:** pre-1.0, for macOS and Linux; Windows through WSL2. It has been through four AI-assisted adversarial security reviews and end-to-end runs against real Claude Code and Codex sessions, but no independent third-party audit yet. Read [SECURITY.md](SECURITY.md) for exactly what is and isn't protected, and [Use with care](#use-with-care) before trusting it with production credentials.
-
-## Contents
-
-[Goals](#goals) · [Who it's for](#who-its-for) · [How it works](#how-it-works) · [Install](#install) · [Quick start](#quick-start) · [Organising secrets](#organising-secrets) · [Working with AI agents](#working-with-ai-agents) · [Syncing](#syncing) · [Recovery](#recovery-without-pazz) · [Commands](#commands) · [Use with care](#use-with-care) · [Security](#security) · [Development](#development)
+- **Environments.** `dev`, `test` and `prod` values live side by side, and `prod` can be kept away from agents entirely.
+- **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can find, use, create and store this project's secrets but never read a value, the vault or the key.
+- **Dev containers.** `pazz container` serves a project's secrets to its dev container; the vault and key never enter it.
+- **Deployed agents and CI.** `pazz deploy` gives a server, pod or CI job a read-only machine key for exactly one folder.
+- **Synced with git** across your machines, with conflicts detected rather than silently merged, and recoverable without pazz.
 
 ## Goals
 
 1. **An agent can use a secret without seeing it.** Values reach the commands that need them, never the conversation, which goes to the model provider.
-2. **An agent's reach follows the work.** It gets the secrets of the project it's in, in the environments you allow, for as long as its session lasts, and nothing else.
-3. **The safe path is the convenient one.** Finding, using, creating and storing secrets needs no approval prompts. Only access-rule changes and protected environments need you.
-4. **Enforced, not requested.** Boundaries come from the OS sandbox, the container and the broker, not from asking the model to behave.
-5. **Your data, your format.** A git repo you own, standard age files, recoverable without pazz, with tampering, rollback and deletion detected.
-6. **Following the vendors.** Wherever Anthropic and OpenAI document how agents should handle credentials, pazz uses their mechanisms rather than its own. [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md) maps each practice to its source.
+2. **The key stays out of the agent's reach, wherever it runs:**
+   - on your machine, the agent's OS sandbox keeps the vault and key out;
+   - in a dev container, they stay on the host;
+   - in a deployment, a sidecar holds a machine key, never the agent.
+3. **Reach follows the work.** An agent gets one project's secrets, in the environments you allow, for as long as its session lasts. A deployment gets one folder, read-only.
+4. **No standing access.** Sessions lock the vault again when they end, brokers stop with their session or container, and deployments are revoked by re-encrypting.
+5. **The safe path is the convenient one.** Finding, using, creating and storing secrets needs no approval prompts. Only access rules and protected environments need you.
+6. **Enforced, not requested.** Boundaries come from the OS sandbox, the container and the broker, not from asking the model to behave.
+7. **Your data, your format.** A git repo you own, standard age files, recoverable without pazz, with tampering, rollback and deletion detected.
+8. **Following the vendors, honest about limits.** Where Anthropic and OpenAI document how agents should handle credentials, pazz uses their mechanisms ([sources](docs/agents-and-credentials-2026.md)). Every limitation is written down ([SECURITY.md](SECURITY.md#known-limitations)).
 
 ## Who it's for
 
-| Use | Fit today |
-|---|---|
-| A developer's own machines (macOS, Linux) | **Yes.** This is what pazz is built for. |
-| Claude Code and Codex on your machine | **Yes.** Sandboxed sessions, verified end to end with both agents. |
-| Dev containers on your machine | **Yes.** Verified end to end on macOS with podman. Linux uses the same code; Windows works through WSL2 (not tested here). Re-check with `scripts/e2e-container.sh`. |
-| Small teams sharing a vault | **Yes.** Through git, with recipients per folder or environment. There's no central admin: whoever can sign the vault can change it. |
-| Enterprise teams | **Not yet.** pazz has no SSO, central policy, central audit log, offboarding workflow or independent audit. Use an enterprise secrets manager; pazz may later front one for agents. |
-| Deployed agents, CI, cloud dev environments | **Yes, new.** `pazz deploy`: a machine key that reads one folder, served by a sidecar or used in CI. Verified with real containers: a sidecar plus an agent running as another user, sharing only a socket. Not yet run in a Kubernetes cluster. See [docs/deployed-agents.md](docs/deployed-agents.md). |
-| Native Windows (outside WSL2) | **No.** It builds, but isn't tested or reviewed. |
-| Browser logins, autofill, phones | **No.** Use a full password manager for those; pazz is for developer and agent secrets. |
+| | Use | Fit today |
+|:-:|---|---|
+| ✅ | A developer's own machines (macOS, Linux) | Built for this. |
+| ✅ | Claude Code and Codex on your machine | Sandboxed sessions, verified end to end with both agents. |
+| ✅ | Dev containers on your machine | Verified with podman on macOS; same code on Linux; Windows through WSL2. |
+| ✅ | Deployed agents, CI, cloud dev environments | Verified with real containers (sidecar + agent); not yet in a Kubernetes cluster. |
+| ✅ | Small teams sharing a vault | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
+| ⚠️ | Enterprise teams | No SSO, central policy, central audit log, offboarding workflow or independent audit yet. Use an enterprise secrets manager; pazz may later front one for agents. |
+| ❌ | Native Windows (outside WSL2) | Builds, but isn't tested or reviewed. |
+| ❌ | Browser logins, autofill, phones | Use a full password manager; pazz is for developer and agent secrets. |
 
 ## How it works
 
@@ -88,10 +108,14 @@ Further reading:
 ## Install
 
 ```sh
-cargo install --git https://github.com/stefanzvonar/pazz-cli    # or, from a checkout: cargo install --path .
+curl -fsSL https://raw.githubusercontent.com/stefanzvonar/pazz-cli/main/scripts/install.sh | sh   # macOS, Linux, WSL2
+brew install stefanzvonar/tap/pazz                                                                # Homebrew
+cargo install --git https://github.com/stefanzvonar/pazz-cli                                      # from source (Rust 1.88+)
 ```
 
-This needs Rust 1.88 or newer and `git`. `gh` is optional; `pazz init --github` uses it to create the vault repo.
+The installer picks the right build, checks its SHA-256 and installs to `~/.local/bin`. The release binaries and the Homebrew tap appear with the first tagged release. Every archive carries a build-provenance attestation ([verifying a download](docs/RELEASING.md#verifying-a-download)).
+
+You also need `git`. `gh` is optional; `pazz init --github` uses it to create the vault repo.
 
 ## Quick start
 
@@ -355,10 +379,21 @@ pazz lowers the risk of using AI agents around credentials. It does not remove i
 - **Re-check after upgrades.** Sandbox settings are vendor configuration and change between releases. Re-run `scripts/e2e-agents.sh` after updating Claude Code or Codex.
 - **About pazz itself:**
   - It was designed and written with substantial help from AI coding agents, and its security reviews so far were AI-assisted, all directed and checked by a human. It has not been independently audited.
-  - It is provided as is, without warranty (see [License](#license)).
   - Use your own judgment, and common sense, before relying on it for credentials that matter.
 
+### No warranty, no liability
+
+pazz is free, open-source software, provided **"as is", without warranty of any kind**, express or implied. That includes fitness for a particular purpose, security, and freedom from defects. **In no event shall the authors or contributors be liable** for any claim, damages or other liability, including data loss, breaches or disclosure of secrets, arising from the software or its use. The [MIT](LICENSE-MIT) and [Apache-2.0](LICENSE-APACHE) licences (sections 7 and 8) state these terms, and they govern. Nothing in this README or the docs is a promise or warranty. Descriptions of what pazz does, or of the practices it follows, describe its design, not guarantees.
+
+You are responsible for:
+- deciding whether pazz fits your use;
+- protecting your passphrase, keys, tokens and devices;
+- backing up your vault;
+- rotating credentials that may have been exposed.
+
 ## Security
+
+Report vulnerabilities privately through a GitHub security advisory, not a public issue (see [SECURITY.md](SECURITY.md)). The full documentation index is in [docs/README.md](docs/README.md).
 
 - [docs/architecture.md](docs/architecture.md): components, data flows, trust boundaries, and the best practices pazz follows, with sources.
 - [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md): the 2026 norm for agents and credentials, and how pazz compares.
@@ -410,3 +445,5 @@ src/
 ## License
 
 Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution you intentionally submit for inclusion is dual-licensed as above, without additional terms or conditions.
+
+Both licences disclaim all warranties and limit liability; see [No warranty, no liability](#no-warranty-no-liability).

@@ -2,6 +2,7 @@
 
 Work inside a dev container and let the agent in there use this project's secrets. The vault, the key and your passphrase stay on your machine. The container gets a connection to `pazz container`, which serves this project only and never hands out a stored value except to the command that uses it.
 
+> [!IMPORTANT]
 > Read [Use with care](../README.md#use-with-care) first. In a dev container the **container is the boundary**: anything running inside it can ask for this project's secrets, and nothing outside it can.
 
 ## Set up a project

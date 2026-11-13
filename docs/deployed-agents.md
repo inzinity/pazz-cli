@@ -2,6 +2,7 @@
 
 Agents that run without you (on a server, in Kubernetes, in CI, in a cloud dev environment) can use the secrets of **one folder** of your vault. Nobody types a passphrase and nobody unlocks anything, and the agent itself never holds a key.
 
+> [!IMPORTANT]
 > Read [Use with care](../README.md#use-with-care) first. A deployment gets real values for its folder, usually production ones. Give it only the folder it needs.
 
 ## How it works

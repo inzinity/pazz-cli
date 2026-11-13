@@ -1,6 +1,9 @@
 # Security model
 
-pazz is a password manager whose secondary goal is to let local AI coding agents *use* secrets without the values landing in their transcripts. This document states precisely what is protected, what is not, and why. Material for external reviewers is in [docs/AUDIT.md](docs/AUDIT.md).
+pazz is a local-first password manager whose aim is to let AI coding agents *use* secrets without seeing them: on your machine, in dev containers, and in deployments. This document states what it protects, against whom, how, and where it stops.
+
+> [!WARNING]
+> pazz is provided as is, without warranty of any kind, and has not been independently audited. The authors and contributors accept no liability for any loss, breach or disclosure arising from its use; see [No warranty, no liability](README.md#no-warranty-no-liability) and the licences.
 
 ## Reporting
 

@@ -2,7 +2,7 @@
 
 How pazz is put together, how secrets move, and where each security decision comes from. For the threat model and the exact list of controls, see [SECURITY.md](../SECURITY.md). For the agent launchers in detail, see [sandboxed-agents.md](sandboxed-agents.md).
 
-- [Goals](#goals)
+- [Goals, and how they're met](#goals-and-how-theyre-met)
 - [Components](#components)
 - [Secrets at rest](#secrets-at-rest)
 - [Keys](#keys)
@@ -13,15 +13,20 @@ How pazz is put together, how secrets move, and where each security decision com
 - [Best practice, and where it comes from](#best-practice-and-where-it-comes-from) (and [the 2026 norm](agents-and-credentials-2026.md))
 - [References](#references)
 
-## Goals
+## Goals, and how they're met
 
-These expand on the goals in the [README](../README.md#goals).
+The goals are listed in the [README](../README.md#goals). This is where each one is enforced.
 
-1. **An agent can use a secret without seeing it.** Values reach the programs that need them, never the conversation. Anything in the conversation goes to the model provider and into transcripts.
-2. **An agent's reach follows the work.** It gets the secrets of the project it's working in, in the environments you allow, and nothing else.
-3. **Working with secrets doesn't interrupt you.** Finding, using, creating and storing secrets needs no approval prompts. Only access-rule changes and protected environments do.
-4. **No lock-in.** The vault is a git repo of standard [age](https://age-encryption.org) files. You can recover it without pazz.
-5. **Tampering is detected, not trusted.** Whoever controls the git remote cannot change, roll back or delete secrets unnoticed.
+| Goal | Enforced by | See |
+|---|---|---|
+| 1. An agent uses a secret without seeing it | `pazz run` puts values into one command's environment and masks its output; no broker operation returns a value; Claude Code gets host-tagged tokens only as proxy-masked placeholders | [Using a secret](#using-a-secret), [Agent sessions](#agent-sessions) |
+| 2. The key stays out of the agent's reach | Your machine: the agent's OS sandbox denies the vault, config and sockets, and the unlock agent refuses sandboxed callers. Dev container: the key stays on the host. Deployment: a sidecar holds a machine key | [Trust boundaries](#trust-boundaries) |
+| 3. Reach follows the work | The broker serves one directory's scope and allowed environments, and only its own session's processes. A deployment gets one folder, read-only | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
+| 4. No standing access | Sessions re-lock the vault they unlocked; brokers stop with their session or container; deployments are revoked by re-encryption | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
+| 5. The safe path is convenient | `pazz` commands are pre-approved in agent sessions; the agent can find, create and store secrets without prompts | [sandboxed-agents.md](sandboxed-agents.md) |
+| 6. Enforced, not requested | Every boundary above is the OS, a container or the broker; the hook and `AGENTS.md` text are conveniences on top | [Trust boundaries](#trust-boundaries) |
+| 7. Your data, your format | Standard age files in your git repo; a signed manifest with rollback detection; recovery without pazz is tested in CI | [Secrets at rest](#secrets-at-rest), [Sync](#sync) |
+| 8. Following the vendors, honest about limits | Anthropic's and OpenAI's own sandbox, permission and credential mechanisms; limitations listed in SECURITY.md | [Best practice](#best-practice-and-where-it-comes-from) |
 
 ## Components
 
@@ -170,7 +175,7 @@ sequenceDiagram
     H->>H: new machine key, added to Projects/myapp/@prod/.age-recipients
     H->>H: re-encrypt that folder, sign the manifest, write the token once
     H->>R: pazz sync
-    R->>S: read-only checkout (PAZZ_DIR); token from the platform's secret store
+    R->>S: read-only checkout (PAZZ_DIR), with the token from the platform's secret store
     S->>S: verify the manifest with the pinned signers, not the repo's list
     A->>S: pazz run -- ./job   (PAZZ_BROKER)
     S-->>A: that folder's values, into ./job only

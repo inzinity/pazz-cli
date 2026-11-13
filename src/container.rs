@@ -97,8 +97,17 @@ fn find(engine: &str, project: &Path, name: Option<&str>, wait: bool) -> Result<
         for f in &folders {
             let label = format!("label=devcontainer.local_folder={f}");
             let ids = output(engine, &["ps", "-q", "--filter", &label])?;
-            if let Some(id) = ids.lines().next() {
-                return Ok(id.to_string());
+            let ids: Vec<&str> = ids.lines().collect();
+            // a project's devcontainer.json can set any label, so another project's container can
+            // claim to be this one; when that's ambiguous, the user picks by name
+            match ids[..] {
+                [id] => return Ok(id.to_string()),
+                [] => {}
+                _ => bail!(
+                    "{} running containers claim to be the dev container for {}; name one: pazz container <name>",
+                    ids.len(),
+                    project.display()
+                ),
             }
         }
         if !wait || start.elapsed() > Duration::from_secs(600) {
@@ -134,13 +143,26 @@ fn project_mounts(engine: &str, id: &str, project: &Path) -> Result<Vec<(PathBuf
         .filter(|m| m.kind == "bind")
         .filter_map(|m| {
             let host = host_path(&m.source)?;
-            (host.starts_with(project) || project.starts_with(&host)).then(|| (PathBuf::from(m.destination), host))
+            // only mounts of the project or inside it: a container that mounts $HOME or / and
+            // claims this project's label must not be served it
+            host.starts_with(project).then(|| (PathBuf::from(m.destination), host))
         })
         .collect();
     if map.is_empty() {
         bail!("the container does not mount {}", project.display());
     }
     Ok(map)
+}
+
+/// Locks the vault again however serving ends, including an error before it starts.
+struct Relock(bool);
+
+impl Drop for Relock {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = agent::lock();
+        }
+    }
 }
 
 pub struct Options {
@@ -155,6 +177,7 @@ pub fn connect(o: Options) -> Result<()> {
     guard::require_human("container")?;
     let project = std::env::current_dir()?.canonicalize()?;
     let scope = launch::project_scope(&project)?;
+    let envs = launch::allowed_envs(&o.allow_env)?;
     // unlocking needs the terminal, so it happens before going to the background
     let lock = o.lock_on_exit || !agent::is_unlocked();
     if !agent::is_unlocked() {
@@ -165,11 +188,11 @@ pub fn connect(o: Options) -> Result<()> {
     if o.background {
         return detach(&o, lock, &log);
     }
+    let _relock = Relock(lock);
     let engine = engine()?;
     let id = find(&engine, &project, o.name.as_deref(), o.wait)?;
     let short: String = id.chars().take(12).collect();
     let map = project_mounts(&engine, &id, &project)?;
-    let envs = launch::allowed_envs(&o.allow_env)?;
     let policy = broker::Policy {
         uids: Vec::new(),
         allow: vec![project.clone()],
@@ -193,7 +216,11 @@ pub fn connect(o: Options) -> Result<()> {
     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
 
     let protected = crate::envs::protected(&vault::load()?);
-    eprintln!("[pazz] serving container {short} ({engine})");
+    let what = output(&engine, &["inspect", "--format", "{{.Name}} ({{.Config.Image}})", &id]).unwrap_or_default();
+    eprintln!(
+        "[pazz] serving container {short} {} ({engine})",
+        guard::clean(what.trim().trim_start_matches('/'))
+    );
     eprintln!(
         "  project       {}  (scope {}, vault {})",
         launch::home_relative(&project),
@@ -231,7 +258,8 @@ pub fn connect(o: Options) -> Result<()> {
     let who = format!("container {short}");
     loop {
         let mut line = String::new();
-        if (&mut from_relay).take(MAX_FRAME).read_line(&mut line)? == 0 {
+        // any read failure ends the session the same way, so the vault is still locked again
+        if !matches!((&mut from_relay).take(MAX_FRAME).read_line(&mut line), Ok(n) if n > 0) {
             break;
         }
         let ask: Ask<broker::Req> = match serde_json::from_str(&line) {
@@ -258,9 +286,6 @@ pub fn connect(o: Options) -> Result<()> {
     }
     let _ = relay.kill();
     let _ = relay.wait();
-    if lock {
-        let _ = agent::lock();
-    }
     eprintln!(
         "[pazz] container {short} is gone; stopped serving{}",
         if lock { " and locked the vault" } else { "" }

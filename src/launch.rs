@@ -111,13 +111,16 @@ pub(crate) fn project_scope(project: &Path) -> Result<String> {
 
 /// Every environment in this vault the agent may use: the ones asked for, or all unprotected ones.
 pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
+    let protected = envs::protected(&vault::load()?);
     if !explicit.is_empty() {
         for e in explicit {
             envs::validate(e)?;
+            if protected.contains(e) {
+                bail!("{e} is a protected environment; agents never get it (`pazz env unprotect {e}` to change that)");
+            }
         }
         return Ok(explicit.to_vec());
     }
-    let protected = envs::protected(&vault::load()?);
     let mut out: Vec<String> = Vec::new();
     for p in store::all_secrets("") {
         if let Some(e) = envs::of_path(&p)
@@ -133,7 +136,7 @@ pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
 
 fn hosted_secrets(scope: &str) -> Result<Vec<Hosted>> {
     let mut out = Vec::new();
-    for (var, path) in runner::scope_entries(scope, "")? {
+    for (var, path) in runner::scope_entries(scope, scope)? {
         let hosts = store::read_meta(&path).hosts;
         if !hosts.is_empty() {
             out.push(Hosted {
@@ -515,6 +518,9 @@ pub fn run(kind: Kind, allow_env: &[String], args: &[String]) -> Result<()> {
     let envs_ok = allowed_envs(allow_env)?;
     // the directory's default environment carries over when the agent may use it
     let env = envs::current().filter(|e| envs_ok.contains(e));
+    // host-tagged tokens follow the same rules as the broker: this environment only if allowed,
+    // this project's scope only
+    envs::set(env.clone());
     let hosted = if kind == Kind::Claude {
         hosted_secrets(&scope)?
     } else {

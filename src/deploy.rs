@@ -19,8 +19,7 @@ use std::str::FromStr;
 use zeroize::Zeroizing;
 
 const TOKEN_PREFIX: &str = "pazzdeploy1_";
-/// Marks a deployment's key in a recipients file: `# pazz deploy <name>` on the line before it.
-const MARK: &str = "# pazz deploy ";
+use store::DEPLOY_MARK as MARK;
 
 #[derive(Serialize, Deserialize)]
 struct Token {
@@ -58,8 +57,10 @@ fn list() -> Vec<(String, String, String)> {
             .and_then(|p| p.strip_prefix(&root).ok())
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
-        let text = std::fs::read_to_string(e.path()).unwrap_or_default();
-        let mut lines = text.lines().map(str::trim);
+        let text = store::read_capped(e.path(), store::TRUST_CAP)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
         while let Some(l) = lines.next() {
             if let Some(name) = l.strip_prefix(MARK) {
                 let key = lines.next().unwrap_or_default().to_string();
@@ -103,8 +104,15 @@ pub fn add(name: &str, path: &str, out: Option<PathBuf>) -> Result<()> {
         bail!("{} exists; choose another file for the token", o.display());
     }
     let id = age::x25519::Identity::generate();
-    let (_, text) = store::folder_recipients(&folder)?;
-    let text = format!("{}\n{MARK}{name}\n{}\n", text.trim_end(), id.to_public());
+    // its own file, if it has one; otherwise a file with just this key, so the folder keeps
+    // following its parent's members (see store::recipient_lines)
+    let (file, text) = store::folder_recipients(&folder)?;
+    let text = if file == store::store_dir().join(&folder).join(store::RECIPIENTS) {
+        text.trim_end().to_string() + "\n"
+    } else {
+        String::new()
+    };
+    let text = format!("{text}{MARK}{name}\n{}\n", id.to_public());
     store::set_folder_recipients(&folder, &text)?;
     store::commit(&format!("deploy {name}: may read {folder}"));
     let signers = std::fs::read_to_string(store::store_dir().join(store::SIGNERS))?
@@ -163,7 +171,7 @@ pub fn rm(name: &str) -> Result<()> {
     for folder in &folders {
         let text = std::fs::read_to_string(root.join(folder).join(store::RECIPIENTS))?;
         let mut kept = Vec::new();
-        let mut lines = text.lines();
+        let mut lines = text.lines().filter(|l| !l.trim().is_empty());
         while let Some(l) = lines.next() {
             if l.trim().strip_prefix(MARK).map(str::trim) == Some(name) {
                 lines.next();
@@ -171,7 +179,11 @@ pub fn rm(name: &str) -> Result<()> {
                 kept.push(l);
             }
         }
-        readable.extend(store::all_secrets(folder));
+        readable.extend(
+            store::all_secrets(folder)
+                .into_iter()
+                .filter(|s| !s[folder.len() + 1..].contains('/')),
+        );
         store::set_folder_recipients(folder, &(kept.join("\n") + "\n"))?;
     }
     store::commit(&format!("deploy {name}: revoked"));
@@ -217,9 +229,19 @@ fn machine() -> Result<Token> {
     );
     let id = age::x25519::Identity::from_str(&t.key).map_err(|e| anyhow::anyhow!("deployment key: {e}"))?;
     store::cache_identity(&id);
+    check_name(&t.name)?;
+    if t.folder.is_empty() {
+        bail!("damaged deployment token");
+    }
     store::check_name(&t.folder)?;
-    // verify the checkout against the pinned signers now: a vault it can't trust must stop the
-    // deployment, not look like an empty folder
+    // verify the checkout against the pinned signers now: a vault it can't trust, or a checkout
+    // with its manifest deleted, must stop the deployment, not look like an empty folder
+    if !store::store_dir().join(crate::manifest::FILE).exists() {
+        bail!(
+            "{} has no signed manifest; is PAZZ_DIR a checkout of the vault?",
+            store::store_dir().display()
+        );
+    }
     crate::manifest::load()?;
     Ok(t)
 }
@@ -250,7 +272,14 @@ pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
     };
     let dir = socket.parent().context("bad socket path")?;
     std::fs::create_dir_all(dir)?;
-    let _ = std::fs::remove_file(socket);
+    // replace a stale socket, never anything else someone put at that path
+    if let Ok(m) = std::fs::symlink_metadata(socket) {
+        use std::os::unix::fs::FileTypeExt;
+        if !m.file_type().is_socket() {
+            bail!("{} exists and is not a socket", socket.display());
+        }
+        std::fs::remove_file(socket)?;
+    }
     let listener = UnixListener::bind(socket).with_context(|| format!("listening on {}", socket.display()))?;
     // the agent's container often runs as another user; --for narrows it to given uids
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;

@@ -68,8 +68,9 @@ D="run gets the shared value";         ok in_c '[ "$(pazz run -- sh -c "printf %
 D="--env dev";                         ok in_c 'pazz --env dev run -- sh -c "[ \"\$DB_URL\" = \"\$(cat /tmp/want-dev)\" ]"'
 D="--env prod refused";                no in_c 'pazz --env prod run -- true'
 D="ls shows this project only";        ok in_c 'pazz ls | grep -q pazz-e2e-container/db-url'
-D="generate, then visible on host";    ok in_c 'pazz generate -q made-in-container'
-D="  … host sees it";                  ok "$PAZZ" info made-in-container
+D="generate shared refused (prod)";    no in_c 'pazz generate -q shared-in-container'
+D="generate dev, then visible on host"; ok in_c 'pazz --env dev generate -q made-in-container'
+D="  … host sees it";                  ok "$PAZZ" --env dev info made-in-container
 D="show refused";                      no in_c 'pazz show db-url'
 D="no vault in the container";         no in_c 'ls ~/.pazz-store /root/.config/pazz'
 D="outside the mount refused";         W=/tmp no in_c 'pazz run -- true'

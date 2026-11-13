@@ -328,6 +328,13 @@ pub fn env_allowed(name: &str) -> bool {
         "LESSOPEN",
         "LESSCLOSE",
         "SSH_ASKPASS",
+        // switch off certificate checks, log TLS keys, or redirect cloud API calls
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "SSLKEYLOGFILE",
+        "AWS_CA_BUNDLE",
+        "GLIBC_TUNABLES",
+        "LOCPATH",
+        "NLSPATH",
         "SUDO_ASKPASS",
         "GIT_ASKPASS",
         "GNUPGHOME",
@@ -371,6 +378,7 @@ pub fn env_allowed(name: &str) -> bool {
         "NODE_EXTRA_CA",
         "LC_",
         "XDG_",
+        "AWS_ENDPOINT_URL",
     ];
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())

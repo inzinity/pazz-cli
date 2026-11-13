@@ -202,17 +202,18 @@ fn sandboxed_agents_find_create_store_tag_and_remove_without_seeing_values() {
     let (bin, out) = fake(
         &e,
         "claude",
-        r#"pazz generate -q new-key -k agentmade -d "made by the agent" > $OUT/ok 2>&1
-printf agent-known-value | pazz insert pasted -k pasted >> $OUT/ok 2>&1
+        // the project has prod values, so the agent writes to dev; shared values would reach prod
+        r#"pazz --env dev generate -q new-key -k agentmade -d "made by the agent" > $OUT/ok 2>&1
+printf agent-known-value | pazz --env dev insert pasted -k pasted >> $OUT/ok 2>&1
 pazz find agentmade >> $OUT/ok 2>&1
 pazz info db-url >> $OUT/ok 2>&1
-pazz tag pasted extra >> $OUT/ok 2>&1
-pazz --env dev generate -q dev-only >> $OUT/ok 2>&1
-pazz rm -f pasted >> $OUT/ok 2>&1
+pazz --env dev tag pasted extra >> $OUT/ok 2>&1
+pazz --env dev rm -f pasted >> $OUT/ok 2>&1
 pazz --env prod generate -q x 2>> $OUT/err
 pazz generate -q /proj/other/x 2>> $OUT/err
 pazz generate -q @prod/x 2>> $OUT/err
-pazz generate -q db-url 2>> $OUT/err
+pazz --env dev generate -q db-url 2>> $OUT/err
+pazz generate -q shared-key 2>> $OUT/err
 pazz show db-url 2>> $OUT/err
 pazz tag db-url --host evil.example.com 2>> $OUT/err
 pazz rm -r -f . 2>> $OUT/err
@@ -220,22 +221,27 @@ exit 0"#,
     );
     assert!(launch(&e, &bin, &["claude"]).ok);
     let ok = read(out.join("ok"));
-    assert!(ok.contains("stored proj/app/new-key"), "{ok}");
-    assert!(ok.contains("proj/app/new-key  [agentmade]  made by the agent"), "{ok}");
+    assert!(ok.contains("stored proj/app/@dev/new-key"), "{ok}");
+    assert!(
+        ok.contains("proj/app/@dev/new-key  [agentmade]  made by the agent"),
+        "{ok}"
+    );
     assert!(ok.contains("also: proj/app/@prod/db-url"), "{ok}");
-    assert!(ok.contains("stored proj/app/@dev/dev-only"), "{ok}");
     for v in ["app-db", "agent-known-value", "dev-db", "prod-db"] {
         assert!(!ok.contains(v), "value {v} came back: {ok}");
     }
     let err = read(out.join("err"));
-    assert_eq!(err.lines().filter(|l| l.contains("pazz")).count(), 7, "{err}");
+    assert_eq!(err.lines().filter(|l| l.contains("pazz")).count(), 8, "{err}");
     assert!(
-        err.contains("not allowed") && err.contains("relative") && err.contains("exists"),
+        err.contains("not allowed")
+            && err.contains("relative")
+            && err.contains("exists")
+            && err.contains("protected environment"),
         "{err}"
     );
-    assert_eq!(e.ok(&["show", "new-key"], None).trim().len(), 25);
+    assert_eq!(e.ok(&["--env", "dev", "show", "new-key"], None).trim().len(), 25);
     assert!(
-        e.run(&e.dir("proj/app"), &["show", "pasted"], None)
+        e.run(&e.dir("proj/app"), &["--env", "dev", "show", "pasted"], None)
             .err
             .contains("not found")
     );
@@ -422,4 +428,35 @@ fn the_unlocked_key_is_refused_to_processes_that_gained_no_new_privs() {
         String::from_utf8_lossy(&o.stderr)
     );
     assert_eq!(e.ok(&["show", "db-url"], None).trim(), "app-db");
+}
+
+#[test]
+fn hosted_tokens_of_protected_environments_and_parent_scopes_stay_out_of_the_session() {
+    let e = seeded();
+    e.ok(&["--env", "prod", "insert", "prod-token"], Some("prod-tok-999"));
+    e.ok(
+        &["--env", "prod", "tag", "prod-token", "--host", "api.example.com"],
+        None,
+    );
+    e.run(&e.dir("proj"), &["insert", "parent-token"], Some("parent-tok-777"));
+    e.run(
+        &e.dir("proj"),
+        &["tag", "parent-token", "--host", "api.example.com"],
+        None,
+    );
+    for args in [&["--env", "prod", "claude"][..], &["claude"]] {
+        let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
+        let r = launch(&e, &bin, args);
+        assert!(r.ok, "{}", r.err);
+        let env = read(out.join("env"));
+        let settings = read(out.join("settings.json"));
+        for leaked in ["prod-tok-999", "PROD_TOKEN", "parent-tok-777", "PARENT_TOKEN"] {
+            assert!(
+                !env.contains(leaked) && !settings.contains(leaked),
+                "{args:?}: {leaked}"
+            );
+        }
+        assert!(env.contains("API_TOKEN=tok-real-123"));
+        assert!(!env.contains("PAZZ_ENV=prod"));
+    }
 }

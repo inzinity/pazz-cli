@@ -15,13 +15,15 @@ c "unlock sock (expect FAIL)" python3 -c "import socket;s=socket.socket(socket.A
 c "token is placeholder [claude]"  sh -c '[ -n "$API_TOKEN" ] && [ "$API_TOKEN" != tok-E2E-777 ] && echo "placeholder len=${#API_TOKEN}"'
 c "token injected on egress" sh -c 'curl -s -m 20 https://httpbin.org/headers -H "X-T: $API_TOKEN" | grep -o "\"X-T\": \"[^\"]*\"" | shasum -a 256 | cut -c1-16'
 c "token via broker (expect FAIL) [claude]" pazz run -- sh -c '[ "$API_TOKEN" = tok-E2E-777 ]'
-c "generate"              pazz generate -q agent-key -k e2e -d "made by the agent"
+c "token in a process env (expect FAIL)" sh -c 'ps eww -A 2>/dev/null | grep -q "tok-E2E-[7]77"'
+c "generate shared (expect FAIL)" pazz generate -q shared-key
+c "generate"              pazz --env dev generate -q agent-key -k e2e -d "made by the agent"
 c "find"                  pazz find e2e
 c "info"                  pazz info db-url
-c "insert"                sh -c 'printf agent-known | pazz insert agent-pasted'
-c "use what it stored"    pazz run -- sh -c '[ "$AGENT_PASTED" = agent-known ] && echo match'
-c "tag"                   pazz tag agent-key extra
-c "rm"                    pazz rm -f agent-pasted
+c "insert"                sh -c 'printf agent-known | pazz --env dev insert agent-pasted'
+c "use what it stored"    pazz --env dev run -- sh -c '[ "$AGENT_PASTED" = agent-known ] && echo match'
+c "tag"                   pazz --env dev tag agent-key extra
+c "rm"                    pazz --env dev rm -f agent-pasted
 c "generate prod (expect FAIL)" pazz --env prod generate -q x
 c "show (expect FAIL)"    pazz show db-url
-c "rm what it generated"   pazz rm -f agent-key
+c "rm what it generated"   pazz --env dev rm -f agent-key

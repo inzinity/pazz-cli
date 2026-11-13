@@ -70,7 +70,7 @@ sequenceDiagram
 - **One transport for every host.** Requests travel over the container engine's own `exec` pipe, so no socket has to cross the VM that Docker Desktop and podman use on macOS and Windows.
 - **Same rules as everywhere else.** The host side is the broker used by `pazz claude`, `pazz codex` and `pazz broker`:
   - only the project directory you started in, and its subdirectories;
-  - only unprotected environments, or the ones you name with `--allow-env`;
+  - only unprotected environments, or the ones you name with `--allow-env` (never a protected one);
   - writes stay in the project's scope;
   - no operation returns a stored value except `run`, to the command it runs.
 - **Path mapping.** The container sends its own paths (`/workspaces/app/api`). The host maps them through the container's bind mounts and then judges the result on the host. A path outside the mount is refused; so are a symlink to another project, and `..`.

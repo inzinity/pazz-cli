@@ -32,7 +32,7 @@ Please report vulnerabilities privately to the maintainer through a GitHub secur
 
 **Confidentiality**
 - Each entry is an age file (X25519 recipients, ChaCha20-Poly1305).
-- Recipients come from the nearest `.age-recipients` file.
+- Recipients come from the nearest `.age-recipients` file that lists any member keys. A deployment's key (marked `# pazz deploy <name>`) applies only to entries directly in its own folder.
 
 **The wrapped identity**
 - The identity is wrapped with age's scrypt passphrase mode.
@@ -90,7 +90,7 @@ What the manifest guarantees:
   - host-tagged secrets with a Claude Code older than 2.1.221, which would not mask them.
 - **Codex:** pazz passes a permission profile that denies the same paths.
 - **The broker** is started per session, for the user's own uid, with `--allow` set to the starting directory. It:
-  - releases unprotected environments only, or only those given with `--allow-env`;
+  - releases unprotected environments only, or only those given with `--allow-env` (a protected one is refused);
   - answers only processes descending from the launcher (`--session`), so a session can't use another session's broker;
   - stops, removes its socket and (if the session unlocked the vault) locks it again, as soon as the launcher is gone.
 - **No standing access.** If the vault was locked when the session started, it is locked again when the session ends.
@@ -105,14 +105,15 @@ What the manifest guarantees:
 - The container is the boundary. The vault, key, config and unlock socket stay on the host; the container gets only a relay socket.
 - Requests travel over the container engine's `exec` pipe and are decided on the host by the same broker code (`broker::answer`) with the same rules.
 - Container paths are mapped through the container's bind mounts, and the result is canonicalised and judged on the host. Paths outside the mount, symlinks to other projects, `..` and `@env` directories are refused.
+- Only mounts of the project (or inside it) are mapped. If more than one running container claims the project, you name one. Missing and outside paths get the same answer, so the container can't probe the host.
 - Frames are capped at 1 MiB, and the relay applies the broker's 64 KiB, 5-second request limits.
 - Serving stops when the container stops. If it unlocked the vault, it locks it again.
 - Any process in the container may ask (relay socket mode 0666). Host-tagged tokens are not masked in containers.
 
 ### Deployments (`pazz deploy`)
-- **One folder.** A deployment's machine key is added as a recipient of exactly one folder, and that folder is re-encrypted. No other file is encrypted to it.
+- **One folder.** A deployment's machine key is added as a recipient of exactly one folder, and that folder is re-encrypted. No other file is encrypted to it: not the folder's environments or subfolders, and not entries written later anywhere else. The folder keeps following its parent's members.
 - **Read-only.** It holds no signing key; its broker refuses every write, and `find`/`info`, and serves only that folder, whatever directory the caller is in.
-- **Pinned signers.** It verifies the manifest with the signer keys in its token, not with the checked-out `.pazz-signers`. A checkout it can't verify stops it with an error; it never looks like an empty folder.
+- **Pinned signers.** It verifies the manifest with the signer keys in its token, not with the checked-out `.pazz-signers`. A checkout it can't verify, with its manifest deleted, or missing a signed entry of its folder stops it with an error; it never looks like an empty or smaller folder. Removing a signer does not reach existing tokens: re-issue them.
 - **Made by a human.** `deploy add` and `deploy rm` require a human. The token is written once to a new 0600 file, or printed only to a terminal.
 - **Revocation.** `deploy rm` removes the key from every recipients file and re-encrypts, then lists the values to rotate.
 
@@ -135,7 +136,7 @@ What the manifest guarantees:
 
 ### Leak guards for agents running as you (best effort)
 - **Reveal gate.** These commands refuse to run inside an agent session: `show`, `grep`, `edit`, clipboard copy, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.
-- **Protected environments.** Agents cannot select, read, run with or modify entries of protected environments (default `prod`, `production`, `live`), whether they come from `--env`, `PAZZ_ENV`, a directory default or an `@env` path. Only a human can change the list.
+- **Protected environments.** Agents cannot select, read, run with or modify entries of protected environments (default `prod`, `production`, `live`), whether they come from `--env`, `PAZZ_ENV`, a directory default or an `@env` path, and `--allow-env` refuses them. Only a human can change the list. Shared values reach every environment that doesn't override them, so where a protected environment would inherit an entry (any project with `@prod` values), agents create, change and remove only environment values (`--env dev`), never shared ones.
 - **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /` and removing directories are refused. Changing access rules is refused: `bind`, `scope`, `init`, `trust`, `resign`, `vault add` and `vault rm`.
 - **Masked `run`.** The command's output is rewritten byte for byte, hiding each value, each line of a multi-line value, and their reversed, base64, URL-encoded, hex and JSON-escaped forms.
 - **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV` are never exported. Nor are proxy, CA-bundle and toolchain variables, or variables that make a tool load and run code: `YARN_YARN_PATH`, `PHPRC`, `AWS_CONFIG_FILE`, `LESSOPEN`, `SSH_ASKPASS`, `MAKEFLAGS` and others.
@@ -161,7 +162,7 @@ What the manifest guarantees:
 - **Trust on first use.** `init --remote` trusts the recipients, signers and manifest it clones. Verify `.pazz-signers` against your other machine (`pazz git show HEAD:.pazz-signers`) if the remote might already be compromised.
 - **Rollback detection needs history.** A machine detects only replays older than the state it last synced. A machine that was offline while the attacker acted has nothing to compare against.
 - **Metadata is visible to anyone with the repo.** Names, directory structure, keywords, descriptions, file sizes and commit times are plaintext.
-- **Revoking a recipient doesn't hide old secrets** from them. Rotate the values.
+- **Revoking a recipient doesn't hide old secrets** from them. Rotate the values. Until every writer has synced the revocation, a writer with a stale copy can still encrypt a new value to the removed key, and sync accepts it: have writers sync before writing after a revocation, and rotate after.
 - **Signers are all-powerful.** Anyone listed in `.pazz-signers` can rewrite or delete any entry in the vault, including entries they cannot decrypt. Only add signers you would give full write access.
 - **Masking is not complete.** It skips values shorter than 4 characters and cannot catch arbitrary transformations, such as `${VAR%?}` or a value embedded inside other encoded data. The environment variables of a running child process are readable by processes of the same user.
 - **Dependencies.** `age` brings in about 70% of pazz's dependency tree, much of it for features pazz never uses.
@@ -169,7 +170,7 @@ What the manifest guarantees:
   - Its build-time translation macro uses the unmaintained `basic-toml` (RUSTSEC-2026-0374).
   - Both advisories are ignored in `deny.toml`, each with its reason, until age updates. CI runs `cargo deny check` for advisories, licences and sources.
   - The vault format is plain age. `tests/interop.rs` proves that the reference `age` tool can decrypt both the wrapped key and the entries, so pazz is never required for recovery.
-- **Agents in sandboxed sessions can overwrite (`-f`) and remove this project's unprotected secrets.** This is by design, so they can work unattended. Git history keeps earlier versions.
+- **Agents in sandboxed sessions can overwrite (`-f`) and remove this project's unprotected secrets** (environment values only, where a protected environment would inherit shared ones). This is by design, so they can work unattended. Git history keeps earlier versions.
 - **Sandboxed sessions inherit the agent's sandbox.** A bug in Claude Code's or Codex's sandbox is a bug in this boundary. Codex must enable sandbox networking to reach the broker socket. A server that reflects request headers returns a masked token into the sandbox.
 - **Windows** builds in CI but has not been tested or reviewed. Treat it as unsupported for security purposes.
 - **Deployments can be rolled back by whoever pushes to the vault repo.** A deployment keeps no state between runs, so it can't tell an older signed state from the current one. Restrict push access, or pin the checkout to a commit. Deployment tokens don't expire on their own.

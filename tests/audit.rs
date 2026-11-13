@@ -555,3 +555,80 @@ fn a_manifest_that_no_longer_verifies_stops_run_instead_of_exporting_nothing() {
         r.err
     );
 }
+
+// Round 5
+
+#[test]
+fn a_project_cannot_pick_a_scope_name_by_swapping_a_directory_for_a_symlink() {
+    let e = Env::ready();
+    e.run(&e.dir("proj/app/api"), &["scope", "set", "elsewhere"], None);
+    assert_eq!(
+        e.run(&e.dir("proj/app/api"), &["which", "--scope"], None).out.trim(),
+        "elsewhere"
+    );
+    fs::remove_dir(e.dir("proj/app/api")).unwrap();
+    std::os::unix::fs::symlink(".", e.dir("proj/app/api")).unwrap();
+    // the configured path now resolves to proj/app; it must not take over proj/app's scope
+    assert_eq!(pz(&e, &["which", "--scope"], None, &[]).out.trim(), "proj/app");
+}
+
+#[test]
+fn protected_environments_cannot_be_allowed_to_agents() {
+    let e = Env::ready();
+    let app = e.dir("proj/app");
+    let app = app.to_str().unwrap();
+    let r = pz(
+        &e,
+        &["broker", "--for", "nobody", "--allow", app, "--allow-env", "prod"],
+        None,
+        &[],
+    );
+    assert!(!r.ok && r.err.contains("protected"), "{}", r.err);
+    let r = pz(&e, &["container", "--allow-env", "prod"], None, &[]);
+    assert!(!r.ok && r.err.contains("protected"), "{}", r.err);
+}
+
+#[test]
+fn agents_cannot_change_shared_values_that_a_protected_environment_inherits() {
+    let e = Env::ready();
+    e.ok(&["--env", "prod", "insert", "api-key"], Some("prod-key"));
+    e.ok(&["insert", "db-url"], Some("shared"));
+    for args in [
+        &["insert", "node-extra-setting"][..],
+        &["insert", "-f", "db-url"],
+        &["generate", "-f", "db-url"],
+        &["rm", "-f", "db-url"],
+    ] {
+        let r = pz(&e, args, Some("evil"), AGENT);
+        assert!(!r.ok && r.err.contains("protected environment"), "{args:?}: {}", r.err);
+    }
+    assert_eq!(pz(&e, &["show", "db-url"], None, &[]).out.trim(), "shared");
+    // environment values stay the agent's to change
+    let r = pz(&e, &["--env", "dev", "insert", "db-url"], Some("dev"), AGENT);
+    assert!(r.ok, "{}", r.err);
+    // and in a project with no protected environment, shared values too
+    let r = e.raw_env(&e.dir("proj/other"), &["insert", "x"], Some("v"), AGENT);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+}
+
+#[test]
+fn names_that_switch_off_tls_checks_or_redirect_cloud_apis_are_not_exported() {
+    let e = Env::ready();
+    for n in [
+        "node-tls-reject-unauthorized",
+        "sslkeylogfile",
+        "aws-endpoint-url-s3",
+        "glibc-tunables",
+    ] {
+        e.ok(&["insert", n], Some("0"));
+    }
+    let r = pz(&e, &["run", "--", "env"], None, &[]);
+    for v in [
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "SSLKEYLOGFILE",
+        "AWS_ENDPOINT_URL_S3",
+        "GLIBC_TUNABLES",
+    ] {
+        assert!(!r.out.contains(&format!("{v}=")), "{v} exported");
+    }
+}

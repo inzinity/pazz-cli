@@ -245,11 +245,8 @@ fn revoking_re_encrypts_so_the_old_token_reads_nothing() {
     let token = add(&e, "app-prod", "@prod");
     e.ok(&["deploy", "rm", "app-prod"], None);
     assert!(!e.ok(&["deploy", "ls"], None).contains("app-prod"));
-    assert!(
-        !fs::read_to_string(e.store().join("proj/app/@prod/.age-recipients"))
-            .unwrap()
-            .contains("pazz deploy")
-    );
+    // the folder's file held only the deployment, so it's gone and the folder follows its parent
+    assert!(!e.store().join("proj/app/@prod/.age-recipients").exists());
     let m = machine(&e);
     let r = on(&m, &token, &["deploy", "run", "--", "sh", "-c", "echo [$DB_URL]"], &[]);
     assert!(!r.ok && !r.out.contains("prod-db"), "{} {}", r.out, r.err);
@@ -280,4 +277,93 @@ fn deployments_are_made_by_humans_for_one_folder() {
         e.fail(&["deploy", "add", "app-prod", "--path", "@prod", "--out", "t2"], None)
             .contains("exists")
     );
+}
+
+/// The machine key from a token file, as a deployment would hold it.
+fn key_of(token: &Path) -> age::x25519::Identity {
+    use base64::Engine;
+    let raw = fs::read_to_string(token).unwrap();
+    let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(raw.trim().strip_prefix("pazzdeploy1_").unwrap())
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    v["key"].as_str().unwrap().parse().unwrap()
+}
+
+fn opens(e: &Env, rel: &str, id: &age::x25519::Identity) -> bool {
+    let ct = fs::read(e.store().join(format!("{rel}.age"))).unwrap();
+    age::decrypt(id, &ct).is_ok()
+}
+
+#[test]
+fn a_deployment_key_opens_its_folder_but_never_the_environments_below_it() {
+    let e = seeded();
+    let token = add(&e, "app", "/proj/app");
+    // written after the deployment was added, too
+    e.ok(&["--env", "staging", "insert", "later"], Some("v"));
+    let k = key_of(&token);
+    assert!(opens(&e, "proj/app/db-url", &k));
+    for rel in [
+        "proj/app/@prod/db-url",
+        "proj/app/@dev/db-url",
+        "proj/app/@staging/later",
+        "proj/other/other-key",
+    ] {
+        assert!(!opens(&e, rel, &k), "{rel} is encrypted to the deployment");
+    }
+}
+
+#[test]
+fn a_deployed_folder_keeps_following_its_parents_members() {
+    let e = seeded();
+    add(&e, "app", "/proj/app");
+    // the folder's own file holds only the deployment, so a member added above reaches it
+    let member = age::x25519::Identity::generate();
+    e.ok(&["init", "-p", "/proj", "-r", &member.to_public().to_string()], None);
+    assert!(opens(&e, "proj/app/db-url", &member));
+    // and the deployment kept its access through the re-encryption
+    assert!(e.ok(&["deploy", "ls"], None).contains("app  proj/app"));
+}
+
+#[test]
+fn a_checkout_missing_a_signed_entry_or_its_manifest_stops_the_deployment() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    fs::remove_file(m.vault.join("proj/app/@prod/api-key.age")).unwrap();
+    let r = on(&m, &token, &["deploy", "run", "--", "true"], &[]);
+    assert!(!r.ok && r.err.contains("missing here"), "{}", r.err);
+
+    let m = machine(&e);
+    for f in fs::read_dir(&m.vault).unwrap().flatten() {
+        let n = f.file_name().to_string_lossy().to_string();
+        if n.starts_with(".pazz-manifest") {
+            fs::remove_file(f.path()).unwrap();
+        }
+    }
+    fs::remove_dir_all(m.vault.join("proj")).unwrap();
+    let r = on(&m, &token, &["deploy", "run", "--", "true"], &[]);
+    assert!(!r.ok && r.err.contains("no signed manifest"), "{}", r.err);
+}
+
+#[test]
+fn the_command_never_gets_the_deployment_token() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    let t = fs::read_to_string(&token).unwrap();
+    let r = on(
+        &m,
+        &token,
+        &[
+            "deploy",
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "[ -z \"$PAZZ_DEPLOY$PAZZ_DEPLOY_FILE\" ] && echo clean",
+        ],
+        &[("PAZZ_DEPLOY", t.trim())],
+    );
+    assert!(r.ok && r.out.contains("clean"), "{} {}", r.out, r.err);
 }

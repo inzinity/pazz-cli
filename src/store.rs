@@ -24,6 +24,8 @@ pub fn pubkey_path() -> PathBuf {
     crate::vault::current().pubkey
 }
 pub const RECIPIENTS: &str = ".age-recipients";
+/// Largest recipients or signers file read; they come from the remote, so they're bounded.
+pub const TRUST_CAP: u64 = 1 << 20;
 pub const SIGNERS: &str = ".pazz-signers";
 
 /// Secrets are small; refuse anything big a hostile remote might plant to exhaust memory.
@@ -171,8 +173,12 @@ fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
                 || (e.depth() == 1 && e.file_name() == ".gitattributes")
         })
         .map(|e| {
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
             let content = if e.path_is_symlink() {
                 b"<symlink>".to_vec()
+            } else if size > TRUST_CAP {
+                // never loaded; its size alone is enough to change the pin
+                format!("<{size} bytes>").into_bytes()
             } else {
                 fs::read(e.path()).unwrap_or_default()
             };
@@ -267,23 +273,63 @@ pub fn check_pin() -> Result<()> {
     Ok(())
 }
 
-/// Lines of the nearest `name` file at or above the secret's directory.
-fn nearest_list(path: &str, name: &str) -> Result<Vec<String>> {
+/// Marks a deployment's key in a recipients file: `# pazz deploy <name>` on the line before it.
+pub const DEPLOY_MARK: &str = "# pazz deploy ";
+
+/// (member keys, deployment keys) listed in a recipients file.
+fn parse_recipients(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut members, mut deploys) = (Vec::new(), Vec::new());
+    let mut marked = false;
+    // a marker applies to the next non-blank line, as `pazz deploy ls` and `rm` read it
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let deploy = std::mem::take(&mut marked);
+        if l.starts_with(DEPLOY_MARK) {
+            marked = true;
+        } else if !l.is_empty() && !l.starts_with('#') {
+            if deploy { &mut deploys } else { &mut members }.push(l.to_string());
+        }
+    }
+    (members, deploys)
+}
+
+/// The deployment lines (marker and key) of `folder`'s own recipients file, if it has one.
+pub fn own_deploy_lines(folder: &str) -> String {
+    let text = fs::read_to_string(store_dir().join(folder).join(RECIPIENTS)).unwrap_or_default();
+    let mut out = String::new();
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    while let Some(l) = lines.next() {
+        if l.starts_with(DEPLOY_MARK) {
+            out += &format!("{l}\n{}\n", lines.next().unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// Keys a secret is encrypted to. Members come from the nearest recipients file at or above its
+/// directory that lists any; deployment keys only from its own directory's file. So a deployment
+/// reads exactly its folder, not the environments and subfolders below it, and a folder whose file
+/// only adds deployments still follows its parent's members as they change.
+fn recipient_lines(path: &str) -> Result<Vec<String>> {
     let root = store_dir();
     let mut dir = file(path).parent().context("bad path")?.to_path_buf();
+    let mut out = Vec::new();
+    let mut own = true;
     loop {
-        let f = dir.join(name);
+        let f = dir.join(RECIPIENTS);
         if fs::symlink_metadata(&f).is_ok() {
             reject_symlinks(&f)?;
-            return Ok(fs::read_to_string(f)?
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .map(String::from)
-                .collect());
+            let (members, deploys) = parse_recipients(&String::from_utf8(read_capped(&f, TRUST_CAP)?)?);
+            if own {
+                out.extend(deploys);
+            }
+            if !members.is_empty() {
+                out.extend(members);
+                return Ok(out);
+            }
         }
+        own = false;
         if dir == root || !dir.pop() {
-            bail!("no {name} found; run `pazz init` (or `pazz resign` for a store made before signing)");
+            bail!("no {RECIPIENTS} found; run `pazz init` (or `pazz resign` for a store made before signing)");
         }
     }
 }
@@ -319,8 +365,14 @@ pub fn set_folder_recipients(folder: &str, text: &str) -> Result<()> {
     let secrets = all_secrets(folder);
     let plain: Vec<_> = secrets.iter().map(|s| read(s)).collect::<Result<_>>()?;
     let dir = store_dir().join(folder);
-    fs::create_dir_all(&dir)?;
-    write_private(&dir.join(RECIPIENTS), text.as_bytes())?;
+    let (members, deploys) = parse_recipients(text);
+    if members.is_empty() && deploys.is_empty() {
+        // nothing left of its own: the folder follows its parent again
+        let _ = fs::remove_file(dir.join(RECIPIENTS));
+    } else {
+        fs::create_dir_all(&dir)?;
+        write_private(&dir.join(RECIPIENTS), text.as_bytes())?;
+    }
     set_pin()?;
     for (s, p) in secrets.iter().zip(plain) {
         write(s, &p)?;
@@ -331,7 +383,7 @@ pub fn set_folder_recipients(folder: &str, text: &str) -> Result<()> {
 pub fn recipients_for(path: &str) -> Result<Vec<x25519::Recipient>> {
     // reading the list first only so an uninitialised store says "run `pazz init`"; nothing uses it
     // before the pin is checked
-    let list = nearest_list(path, RECIPIENTS)?;
+    let list = recipient_lines(path)?;
     check_pin()?;
     list.iter().map(|l| crypto::parse_recipient(l)).collect()
 }
@@ -351,9 +403,8 @@ pub fn root_signers() -> Result<Vec<ed25519_dalek::VerifyingKey>> {
     }
     check_pin()?;
     let f = store_dir().join(SIGNERS);
-    reject_symlinks(&f)?;
-    let keys: Vec<_> = fs::read_to_string(&f)
-        .context("vault has no .pazz-signers; run `pazz resign`")?
+    let text = String::from_utf8(read_capped(&f, TRUST_CAP).context("vault has no .pazz-signers; run `pazz resign`")?)?;
+    let keys: Vec<_> = text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))

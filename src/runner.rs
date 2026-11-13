@@ -40,8 +40,19 @@ pub fn value(path: &str) -> Result<Zeroizing<String>> {
 /// Exactly the secrets directly in `folder`, as a deployment sees them: no parents, no environment
 /// overlay, nothing below. Decrypted with whatever identity is in use.
 pub fn folder_secrets(folder: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
-    // an untrusted or tampered manifest must be an error, never an empty set of secrets
-    crate::manifest::load()?;
+    // an untrusted or tampered manifest must be an error, never an empty set of secrets; so must a
+    // signed entry missing from the checkout, which could otherwise drop a setting the app needs
+    let m = crate::manifest::load()?;
+    if let Some(gone) = m
+        .entries
+        .keys()
+        .find(|p| p.starts_with(&format!("{folder}/")) && !store::exists(p))
+    {
+        bail!(
+            "{} is signed into the vault but missing here; the checkout is incomplete or was tampered with",
+            guard::clean(gone)
+        );
+    }
     let mut out = Vec::new();
     for s in store::all_secrets(folder) {
         let rest = &s[folder.len() + 1..];
@@ -138,7 +149,10 @@ pub fn run_with_secrets(cmd: &[String], mask: bool) -> Result<()> {
 /// Runs `cmd` with `secrets` in its environment, masking them in its output; exits with its status.
 pub fn exec(cmd: &[String], secrets: &[(String, Zeroizing<String>)], mask: bool) -> Result<()> {
     let mut c = Command::new(&cmd[0]);
-    c.args(&cmd[1..]);
+    // a deployment's token is the long-lived key to its whole folder; the command gets the values
+    c.args(&cmd[1..])
+        .env_remove("PAZZ_DEPLOY")
+        .env_remove("PAZZ_DEPLOY_FILE");
     for (k, v) in secrets {
         c.env(k, v.as_str());
     }

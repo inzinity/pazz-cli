@@ -231,7 +231,8 @@ pub fn init(
                 all.push(r);
             }
         }
-        store::set_folder_recipients(&sub, &(all.join("\n") + "\n"))?;
+        // deployments of this folder keep their access; `pazz deploy rm` revokes them
+        store::set_folder_recipients(&sub, &(all.join("\n") + "\n" + &store::own_deploy_lines(&sub)))?;
         store::commit(&format!("set recipients for {sub}"));
         return Ok(());
     }
@@ -342,7 +343,13 @@ fn manifest_at(rev: &str) -> Result<Option<manifest::Manifest>> {
         bail!("manifest at {rev} is too large");
     }
     let json = git_out(&["show", &path(manifest::FILE)])?;
-    let sig = git_out(&["show", &path(manifest::SIG)]).unwrap_or_default();
+    // a signature is ~100 bytes; anything larger isn't one, and isn't loaded
+    let sig_size = git_out(&["cat-file", "-s", &path(manifest::SIG)]).unwrap_or_default();
+    let sig = if sig_size.trim().parse::<u64>().is_ok_and(|n| n <= 1024) {
+        git_out(&["show", &path(manifest::SIG)]).unwrap_or_default()
+    } else {
+        String::new()
+    };
     manifest::parse_verified(json.as_bytes(), sig.as_bytes()).map(Some)
 }
 

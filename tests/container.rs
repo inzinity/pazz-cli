@@ -162,16 +162,27 @@ fn a_container_uses_its_project_secrets_through_the_host() {
         &e,
         &h,
         &ws,
-        &["generate", "-q", "made-inside", "-d", "from the container"],
+        // shared values here would reach prod too, so the agent writes to dev
+        &[
+            "--env",
+            "dev",
+            "generate",
+            "-q",
+            "made-inside",
+            "-d",
+            "from the container",
+        ],
     );
     assert!(r.ok, "{}", r.err);
     assert!(
         inside(&e, &h, &ws, &["find", "container"])
             .out
-            .contains("proj/app/made-inside")
+            .contains("proj/app/@dev/made-inside")
     );
     assert!(!inside(&e, &h, &ws, &["show", "db-url"]).ok);
-    assert_eq!(e.ok(&["show", "made-inside"], None).trim().len(), 25);
+    assert_eq!(e.ok(&["--env", "dev", "show", "made-inside"], None).trim().len(), 25);
+    let r = inside(&e, &h, &ws, &["generate", "-q", "shared-one"]);
+    assert!(!r.ok && r.err.contains("protected environment"), "{}", r.err);
 }
 
 #[test]
@@ -313,4 +324,67 @@ fn a_container_cannot_probe_host_paths() {
         !r.contains("\"ok\":true") && !r.contains(&e.home.join("proj").display().to_string()),
         "{r}"
     );
+}
+
+/// A one-off engine: `ps` lists `ids`, the container mounts `source` at ws/app, `exec` runs `exec`.
+fn odd_engine(e: &Env, ids: &str, source: &Path, exec: &str) -> PathBuf {
+    let p = e.dir("enginebin/odd-engine");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+case "$1" in
+  --version) echo fake 1.0 ;;
+  ps) printf '{ids}' ;;
+  inspect) case "$*" in *State.Running*) echo true ;; *) echo '[{{"Type":"bind","Source":"{src}","Destination":"{dst}"}}]' ;; esac ;;
+  exec) {exec} ;;
+esac
+"#,
+        src = source.display(),
+        dst = e.dir("ws/app").display(),
+    );
+    fs::write(&p, script).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// `pazz container` from a locked vault, unlocking with the passphrase; returns (ok, stderr).
+fn connect(e: &Env, eng: &Path) -> (bool, String) {
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["container"],
+        Some(&format!("{PASS}\n")),
+        &[("PAZZ_CONTAINER_ENGINE", eng.to_str().unwrap())],
+    );
+    (o.status.success(), String::from_utf8_lossy(&o.stderr).into())
+}
+
+#[test]
+fn a_project_claimed_by_two_containers_is_not_served_to_either() {
+    let e = seeded();
+    e.ok(&["lock"], None);
+    let eng = odd_engine(&e, "c0ffee123456\\nbadbad654321\\n", &e.dir("proj/app"), "true");
+    let (ok, err) = connect(&e, &eng);
+    assert!(!ok && err.contains("claim to be"), "{err}");
+    // it unlocked to start, and locks again however it ends
+    assert!(!e.ok(&["status"], None).contains("unlocked"));
+}
+
+#[test]
+fn a_container_mounting_a_parent_of_the_project_is_not_served() {
+    let e = seeded();
+    e.ok(&["lock"], None);
+    let eng = odd_engine(&e, "c0ffee123456\\n", &e.home, "true");
+    let (ok, err) = connect(&e, &eng);
+    assert!(!ok && err.contains("does not mount"), "{err}");
+    assert!(!e.ok(&["status"], None).contains("unlocked"));
+}
+
+#[test]
+fn garbage_from_the_container_still_relocks_the_vault() {
+    let e = seeded();
+    e.ok(&["lock"], None);
+    let eng = odd_engine(&e, "c0ffee123456\\n", &e.dir("proj/app"), r"printf '\377\n'; sleep 1");
+    let (_, err) = connect(&e, &eng);
+    assert!(err.contains("is gone"), "{err}");
+    assert!(!e.ok(&["status"], None).contains("unlocked"));
 }

@@ -27,6 +27,16 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 - `scripts/e2e-agents.sh`: an end-to-end check against the real agents, including a scan of their transcripts for secret values.
 
 ### Security
+- Round 5 review (deployments, dev containers, cross-cutting):
+  - A deployment's key reads only the entries directly in its folder, never its environments or subfolders, and the folder keeps following its parent's members. `init -p` keeps a folder's deployments.
+  - A deployment stops on a checkout missing a signed entry of its folder or its manifest, instead of running without them. `pazz deploy run` keeps the token out of the command's environment.
+  - Scope names, vault bindings and directory defaults are matched against the paths stored when you set them, never re-resolved: a project can't take over another scope by turning a directory into a symlink.
+  - Agents can't create, change or remove shared values that a protected environment inherits; they write environment values instead.
+  - `pazz claude` no longer hands Claude Code host-tagged tokens of a protected environment or a parent scope.
+  - `--allow-env` refuses protected environments.
+  - `pazz container` refuses ambiguous containers and mounts of a parent of the project, always locks again if it unlocked (even on garbage from the container or an early error), and tells a container nothing about host paths.
+  - More environment names are never exported: `NODE_TLS_REJECT_UNAUTHORIZED`, `SSLKEYLOGFILE`, `AWS_CA_BUNDLE`, `AWS_ENDPOINT_URL*`, `GLIBC_TUNABLES`, `LOCPATH`, `NLSPATH`.
+  - Recipients, signers and signature files from the remote are size-capped.
 - Signed vault manifest with per-device version clocks. It replaces per-entry signatures and adds rollback and deletion detection. `pazz verify` checks disk against the manifest.
 - `pazz broker`: run coding agents as a separate OS user. The agent account receives only the scopes of allowed directories, and peers are authenticated by the uid the kernel reports.
 - Fixes from AI-assisted adversarial review, round 1:

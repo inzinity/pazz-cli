@@ -100,9 +100,15 @@ fn config_path() -> PathBuf {
     config_root().join("config.toml")
 }
 
+/// Paths in the config are stored canonical and never resolved again: a project could swap one of
+/// its directories for a symlink, and following it would let the project choose which scope,
+/// vault or environment applies.
 pub fn expand(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir().unwrap().join(rest),
+        Some(rest) => {
+            let h = dirs::home_dir().unwrap();
+            h.canonicalize().unwrap_or(h).join(rest)
+        }
         None => PathBuf::from(p),
     }
 }
@@ -170,7 +176,6 @@ pub fn scope_alias(cfg: &Config, dir: &Path) -> Option<(PathBuf, String)> {
         .iter()
         .filter_map(|a| {
             let p = expand(&a.path);
-            let p = p.canonicalize().unwrap_or(p);
             dir.starts_with(&p).then(|| (p, a.name.clone()))
         })
         .max_by_key(|x| x.0.components().count())
@@ -195,7 +200,6 @@ pub fn bound(cfg: &Config, dir: &Path) -> Option<String> {
         .iter()
         .filter_map(|b| {
             let p = expand(&b.path);
-            let p = p.canonicalize().unwrap_or(p);
             dir.starts_with(&p).then(|| (p.components().count(), b.vault.clone()))
         })
         .max_by_key(|x| x.0)

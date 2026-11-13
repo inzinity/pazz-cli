@@ -190,6 +190,9 @@ pub fn insert(
     description: Option<String>,
 ) -> Result<()> {
     let t = scoped(store::target(name)?)?;
+    if guard::agent_session() {
+        crate::envs::check_shared_write(&t)?;
+    }
     if store::exists(&t) && !force && !confirm(&format!("{t} exists, overwrite?"))? {
         bail!("not overwritten (use -f)");
     }
@@ -200,6 +203,9 @@ pub fn insert(
 pub fn edit(name: &str) -> Result<()> {
     guard::require_reveal("edit")?;
     let t = scoped(store::resolve(name).or_else(|_| store::target(name))?)?;
+    if guard::agent_session() {
+        crate::envs::check_shared_write(&t)?;
+    }
     let old = if store::exists(&t) {
         store::read(&t)?
     } else {
@@ -281,6 +287,9 @@ pub fn generate(
         guard::require_reveal("generate -c")?;
     }
     let t = scoped(store::target(name)?)?;
+    if guard::agent_session() {
+        crate::envs::check_shared_write(&t)?;
+    }
     let exists = store::exists(&t);
     if exists && !force && !in_place && !confirm(&format!("{t} exists, overwrite?"))? {
         bail!("not overwritten (use -f)");
@@ -312,6 +321,9 @@ pub fn generate(
 
 pub fn rm(name: &str, recursive: bool, force: bool) -> Result<()> {
     let t = scoped(store::resolve(name).unwrap_or(store::target(name)?))?;
+    if guard::agent_session() {
+        crate::envs::check_shared_write(&t)?;
+    }
     if t.is_empty() {
         bail!("refusing to remove the whole vault");
     }
@@ -396,6 +408,12 @@ pub fn transfer(from: &str, to: &str, remove: bool) -> Result<()> {
 pub fn transfer_within(from: &str, to: &str, remove: bool) -> Result<()> {
     let src = scoped(store::resolve(from).unwrap_or(store::target(from)?))?;
     let dst = scoped(store::target(to)?)?;
+    if guard::agent_session() {
+        crate::envs::check_shared_write(&dst)?;
+        if remove {
+            crate::envs::check_shared_write(&src)?;
+        }
+    }
     let pairs: Vec<(String, String)> = if store::exists(&src) {
         let d = if store::is_dir(&dst) {
             format!("{dst}/{}", src.rsplit('/').next().unwrap())

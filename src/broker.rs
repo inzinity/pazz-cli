@@ -151,8 +151,12 @@ pub fn secure_dir(dir: &Path) -> Result<()> {
 }
 
 pub fn serve(o: Options) -> Result<()> {
+    let protected = crate::envs::protected(&vault::load()?);
     for e in &o.allow_env {
         crate::envs::validate(e)?;
+        if protected.contains(e) {
+            bail!("{e} is a protected environment; agents never get it (`pazz env unprotect {e}` to change that)");
+        }
     }
     guard::require_human("broker")?;
     if o.users.is_empty() || o.allow.is_empty() {
@@ -288,17 +292,26 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     };
     // resolve the path exactly once; everything after works on this string and never resolves the
     // path again, so swapping a directory for a symlink mid-request changes nothing
-    let cwd = requested
-        .canonicalize()
-        .context("directory not accessible to the broker")?;
+    // a container learns nothing about the host's directories: whether a path is missing or
+    // outside the project, it gets the same answer
+    let outside = || {
+        anyhow::anyhow!(
+            "{} is not inside the project this host serves",
+            guard::clean(&req.cwd.display().to_string())
+        )
+    };
+    let cwd = match requested.canonicalize() {
+        Ok(c) => c,
+        Err(e) if !policy.map.is_empty() => {
+            eprintln!("[pazz broker] refused {who}: {}: {e}", requested.display());
+            return Err(outside());
+        }
+        Err(e) => return Err(e).context("directory not accessible to the broker"),
+    };
     let Some(root) = policy.allow.iter().find(|a| cwd.starts_with(a)) else {
         eprintln!("[pazz broker] refused {who}: {} is not allowed", cwd.display());
         if !policy.map.is_empty() {
-            // a container learns nothing about the host's directories
-            bail!(
-                "{} is not inside the project this host serves",
-                guard::clean(&req.cwd.display().to_string())
-            );
+            return Err(outside());
         }
         bail!("{} is not a directory this broker serves", cwd.display());
     };
@@ -350,7 +363,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 "[pazz broker] {who} vault {} scope {scope:?} env {:?} run {:?}: released {}",
                 vault::current().name,
                 crate::envs::current().unwrap_or_default(),
-                req.argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>(),
+                log_argv(&req.argv),
                 names.join(", ")
             );
             Ok(Resp {
@@ -390,6 +403,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         }
         "generate" | "insert" => {
             let t = target(&scope, &req.name)?;
+            crate::envs::check_shared_write(&t)?;
             if store::exists(&t) && !req.force {
                 bail!("{} exists (use -f to overwrite)", guard::clean(&t));
             }
@@ -422,6 +436,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         }
         "rm" => {
             let p = existing(&scope, &req.name)?;
+            crate::envs::check_shared_write(&p)?;
             store::remove(&p)?;
             store::commit(&format!("remove {p}"));
             eprintln!("[pazz broker] {who} rm {}", guard::clean(&p));
@@ -448,7 +463,7 @@ fn answer_fixed(who: &str, req: &Req, folder: &str) -> Result<Resp> {
             let secrets = runner::folder_secrets(folder)?;
             eprintln!(
                 "[pazz deploy] {who} folder {folder:?} run {:?}: released {}",
-                req.argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>(),
+                log_argv(&req.argv),
                 secrets.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
             );
             Ok(Resp {
@@ -489,6 +504,12 @@ fn map_path(path: &Path, map: &[(PathBuf, PathBuf)]) -> Result<PathBuf> {
                 guard::clean(&path.display().to_string())
             )
         })
+}
+
+/// A command line as logged: each argument cleaned and shortened, and only the first 20, so a caller
+/// can't fill the host's disk through the log.
+fn log_argv(argv: &[String]) -> Vec<String> {
+    argv.iter().take(20).map(|a| guard::clean(a)).collect()
 }
 
 fn strip_env(p: &str) -> String {

@@ -51,7 +51,6 @@ pub fn default_for(cfg: &vault::Config, dir: &Path) -> Option<String> {
         .iter()
         .filter_map(|d| {
             let p = vault::expand(&d.path);
-            let p = p.canonicalize().unwrap_or(p);
             dir.starts_with(&p).then(|| (p.components().count(), d.env.clone()))
         })
         .max_by_key(|x| x.0)
@@ -77,6 +76,32 @@ pub fn select(explicit: Option<&str>, dir: &Path) -> Result<Option<String>> {
 /// The environment a store path belongs to, if any.
 pub fn of_path(path: &str) -> Option<&str> {
     path.split('/').find_map(|c| c.strip_prefix('@'))
+}
+
+/// Shared values reach every environment that doesn't override them, protected ones included. So an
+/// agent can't create, change or remove a shared entry that a protected environment would inherit:
+/// it could otherwise switch off TLS checks or redirect an API for prod runs.
+pub fn check_shared_write(path: &str) -> Result<()> {
+    if of_path(path).is_some() {
+        return Ok(());
+    }
+    let dir = path.rsplit_once('/').map_or("", |x| x.0);
+    let protected = protected(&vault::load()?);
+    // `a` is `b` or one of its parents
+    let covers = |a: &str, b: &str| a.is_empty() || a == b || b.starts_with(&format!("{a}/"));
+    for p in crate::store::all_secrets("") {
+        let Some((base, rest)) = p.split_once("/@").or_else(|| p.strip_prefix('@').map(|r| ("", r))) else {
+            continue;
+        };
+        let e = rest.split('/').next().unwrap_or_default();
+        if protected.iter().any(|x| x == e) && (covers(base, dir) || covers(dir, base)) {
+            bail!(
+                "{} is shared, so protected environment {e:?} would use it too; agents change only environment values here (e.g. --env dev), or ask the user",
+                guard::clean(path)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Agents may not touch entries of protected environments, by any path.

@@ -26,10 +26,16 @@ pub fn decrypt(identity: &x25519::Identity, ciphertext: &[u8]) -> Result<Zeroizi
 /// scrypt log2(N). age would calibrate to ~1s with no upper bound: on a fast CPU that exceeds the cap
 /// below (the key could never be unwrapped again) and needs more memory than a small machine has.
 /// 18 is 256 MiB, age's own default when it cannot measure.
+#[cfg(not(feature = "fast-kdf"))]
 const WORK_FACTOR: u8 = 18;
+#[cfg(feature = "fast-kdf")]
+const WORK_FACTOR: u8 = 10;
 const MAX_WORK_FACTOR: u8 = 20;
 
 pub fn wrap_identity(identity: &x25519::Identity, passphrase: SecretString) -> Result<Vec<u8>> {
+    if cfg!(feature = "fast-kdf") {
+        eprintln!("pazz: WARNING: test build (fast-kdf): this key is wrapped with a weak passphrase work factor");
+    }
     let mut r = age::scrypt::Recipient::new(passphrase);
     r.set_work_factor(WORK_FACTOR);
     let enc = age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient))?;
@@ -145,7 +151,14 @@ mod tests {
         ArmoredReader::new(&w[..]).read_to_end(&mut raw).unwrap();
         let header = String::from_utf8_lossy(&raw);
         let stanza = header.lines().find(|l| l.starts_with("-> scrypt ")).unwrap();
-        assert!(stanza.ends_with(" 18"), "{stanza}");
+        assert!(stanza.ends_with(&format!(" {WORK_FACTOR}")), "{stanza}");
+    }
+
+    /// The fast work factor exists for the test suite only; a normal build must never use it.
+    #[cfg(not(feature = "fast-kdf"))]
+    #[test]
+    fn release_builds_use_the_full_work_factor() {
+        assert_eq!(WORK_FACTOR, 18);
     }
 
     #[test]

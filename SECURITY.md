@@ -67,7 +67,7 @@ What the manifest guarantees:
 - Each connection gets its own thread, with a 16 MiB request cap.
 - **Sandboxed callers are refused.** Agent sandboxes can allow connections to sockets whose paths they cannot read. So the agent checks every caller:
   - on macOS, `sandbox_check_by_audit_token` on the connecting process's audit token, which unlike a pid cannot be reused;
-  - on Linux, `NoNewPrivs` and the mount, network and user namespaces of the peer pid.
+  - on Linux, whether the peer has gained `NoNewPrivs`, or is in other mount, network or user namespaces, compared with the unlock agent itself.
 
   If the caller is sandboxed, or it can't be identified, the request is refused.
 - The wrapped key uses scrypt work factor 18 (256 MiB). Unwrapping refuses anything above 20, so a remote-supplied key file cannot demand unbounded memory.

@@ -31,5 +31,10 @@ toml = "1.2.1"
 walkdir = "2.5.0"
 zeroize = { version = "1.9.1", features = ["serde"] }
 
+[features]
+# Tests only: a cheap scrypt work factor so the suite runs in minutes. Never enable it for a build
+# that holds real secrets; such a binary warns on every key it wraps.
+fast-kdf = []
+
 [dev-dependencies]
 tempfile = "3.27.0"

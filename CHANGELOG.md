@@ -9,6 +9,9 @@
 - `pazz codex` puts its overrides after `exec`/`review`/`resume`/`fork`. Codex drops every top-level `-c` once a subcommand has a `-c` of its own, which would leave the agent in Codex's default sandbox.
 - `docs/agents-and-credentials-2026.md`: the practices that have become the norm, a comparison with 1Password's and Infisical's agent integrations, and where pazz stands on each.
 - The launchers print exactly what a session can reach before the agent starts.
+- Local CI: `scripts/ci.sh` runs format, lint, `cargo deny` and every test natively and in a Linux container; `.githooks/pre-push` runs it before each push. GitHub CI now runs only on approved pull requests to `main` or by hand, and adds the Windows build.
+- Tests use `--features fast-kdf`, a test-only scrypt work factor: the suite takes minutes instead of hours. Normal builds never have it, and a test checks that.
+- The Linux sandbox check compares the caller with the unlock agent itself, so pazz works in containers that set `no-new-privileges` for every process.
 - Verified end to end against Claude Code 2.1.322 and Codex 0.159.1 (see `docs/sandboxed-agents.md`, "Last verified").
 - `tests/interop.rs`: the reference `age` tool decrypts the wrapped key and the entries, so a vault can always be recovered without pazz. The README documents the steps.
 - `cargo deny` in CI, configured in `deny.toml`, replaces `cargo audit`: it checks advisories, licences (permissive only) and sources (crates.io only).

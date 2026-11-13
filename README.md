@@ -1,6 +1,5 @@
 # pazz
 
-[![CI](https://github.com/stefanzvonar/pazz-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/stefanzvonar/pazz-cli/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 **A `pass`-style password manager for the terminal, built for people who work with AI coding agents.**
@@ -309,8 +308,8 @@ pazz lowers the risk of using AI agents around credentials. It does not remove i
 ## Development
 
 ```sh
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-cargo deny check             # advisories, licences, sources (deny.toml)
+scripts/ci.sh                # format, lint, cargo deny, all tests; macOS/your OS plus Linux in a container
+git config core.hooksPath .githooks   # run it before every push
 ```
 
 Tests never touch your real vaults. Each test gets its own HOME, sockets and git remotes.
@@ -327,7 +326,7 @@ Tests never touch your real vaults. Each test gets its own HOME, sockets and git
 | `pazz claude` / `pazz codex` | `launch` |
 | The reference `age` tool reads the vault | `interop` (needs `age` and `expect`) |
 
-CI runs everything on Linux and macOS, builds on Windows, and runs `cargo deny`. See [CONTRIBUTING.md](CONTRIBUTING.md) and, for how the pieces fit, [docs/architecture.md](docs/architecture.md).
+CI runs locally (`scripts/ci.sh`). GitHub CI adds the Windows build and runs when a pull request to `main` is approved, or by hand. See [CONTRIBUTING.md](CONTRIBUTING.md) and, for how the pieces fit, [docs/architecture.md](docs/architecture.md).
 
 ```
 src/

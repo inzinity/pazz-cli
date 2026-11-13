@@ -93,7 +93,8 @@ impl Env {
         let mut child = c.spawn().unwrap();
         let mut si = child.stdin.take().unwrap();
         if let Some(s) = stdin {
-            si.write_all(s.as_bytes()).unwrap();
+            // a command may exit (e.g. on a usage error) before reading its input
+            let _ = si.write_all(s.as_bytes());
         }
         drop(si);
         child.wait_with_output().unwrap()

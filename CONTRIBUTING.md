@@ -9,22 +9,39 @@ Thanks for helping. pazz handles secrets, so the bar for changes is correctness 
 
 ## Development
 
+CI runs on your machine. One command runs everything GitHub would run, apart from the Windows build:
+
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo deny check
+scripts/ci.sh            # this OS natively, then Linux in a podman/docker container
+scripts/ci.sh native     # this OS only: about 3 minutes
 ```
 
-Install `age` (and `expect`, which macOS already has) so the interop tests run instead of skipping: `brew install age` or `apt-get install age expect`.
+Run it before every push automatically (once per clone):
+
+```sh
+git config core.hooksPath .githooks       # pre-push runs scripts/ci.sh; skip once with --no-verify
+```
+
+You need:
+- `cargo-deny`;
+- `age` (and `expect`, which macOS already has), so the interop tests run instead of skipping;
+- podman or docker for the Linux leg.
+
+On macOS: `brew install cargo-deny age podman`.
+
+Tests are built with `--features fast-kdf`: a cheap scrypt work factor, so the suite runs in minutes rather than hours. A normal build never has it. `release_builds_use_the_full_work_factor` checks that, and a `fast-kdf` binary warns on every key it wraps.
 
 Tests create their own HOME, sockets, git remotes and vaults, and never touch your real ones. If `codex` is installed, `tests/launch.rs` also runs the generated config through Codex's real sandbox.
+
+GitHub CI (`.github/workflows/ci.yml`) runs only when a pull request to `main` is approved, or when started by hand. It adds the Windows build. Contributions are checked there before they merge.
 
 Changes to `pazz claude` or `pazz codex` also need the end-to-end check against the real agents. Run it from a normal terminal, not from inside an agent:
 
 ```sh
 cargo build && scripts/e2e-agents.sh       # throwaway vault; refuses if you already have one
-``` Add tests to the file that matches the area you changed:
+```
+
+Add tests to the file that matches the area you changed:
 
 | Area | File |
 |---|---|

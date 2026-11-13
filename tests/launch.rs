@@ -390,3 +390,36 @@ fn the_hook_still_blocks_inside_a_brokered_session() {
     let o = e.raw_env(&e.home, &["hook"], Some("not json"), &[]);
     assert_eq!(o.status.code(), Some(2));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_unlocked_key_is_refused_to_processes_that_gained_no_new_privs() {
+    let Ok(setpriv) = std::process::Command::new("sh")
+        .args(["-c", "command -v setpriv"])
+        .output()
+    else {
+        return;
+    };
+    let setpriv = String::from_utf8_lossy(&setpriv.stdout).trim().to_string();
+    if setpriv.is_empty() {
+        eprintln!("setpriv not installed; skipped");
+        return;
+    }
+    let e = seeded();
+    let mut c = std::process::Command::new(&setpriv);
+    c.args(["--no-new-privs", env!("CARGO_BIN_EXE_pazz"), "show", "db-url"]);
+    let base = e.command(&e.dir("proj/app"), &[], &[]);
+    for (k, v) in base.get_envs() {
+        match v {
+            Some(v) => c.env(k, v),
+            None => c.env_remove(k),
+        };
+    }
+    let o = c.current_dir(e.dir("proj/app")).output().unwrap();
+    assert!(
+        !o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("app-db"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(e.ok(&["show", "db-url"], None).trim(), "app-db");
+}

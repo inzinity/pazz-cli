@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs local CI before every push (enable once per clone: git config core.hooksPath .githooks).
+# Skip in an emergency with: git push --no-verify
+exec "$(git rev-parse --show-toplevel)/scripts/ci.sh"

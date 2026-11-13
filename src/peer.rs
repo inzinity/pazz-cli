@@ -67,19 +67,29 @@ pub fn sandboxed(s: &UnixStream) -> bool {
     rc != 0 || unsafe { sandbox_check_by_audit_token(token, std::ptr::null(), 0) } != 0
 }
 
+/// Linux has no direct "is sandboxed" query, so the peer is compared with this process: a peer that
+/// gained `no_new_privs` (landlock, seccomp, bubblewrap) or entered other namespaces than ours is in a
+/// sandbox we are not. A container that sets `no_new_privs` for everything is not a sandbox to us.
 #[cfg(target_os = "linux")]
 pub fn sandboxed(s: &UnixStream) -> bool {
     let Some(pid) = pid(s) else { return true };
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
-    let no_new_privs = status
-        .lines()
-        .find_map(|l| l.strip_prefix("NoNewPrivs:"))
-        .map(str::trim);
+    let no_new_privs = |p: &str| {
+        std::fs::read_to_string(format!("/proc/{p}/status"))
+            .ok()?
+            .lines()
+            .find_map(|l| l.strip_prefix("NoNewPrivs:"))
+            .map(|v| v.trim() == "1")
+    };
+    let peer = pid.to_string();
+    let gained_nnp = match (no_new_privs(&peer), no_new_privs("self")) {
+        (Some(p), Some(me)) => p && !me,
+        _ => true,
+    };
     let ns_differs = ["mnt", "net", "user"].iter().any(|ns| {
         std::fs::read_link(format!("/proc/{pid}/ns/{ns}")).ok()
             != std::fs::read_link(format!("/proc/self/ns/{ns}")).ok()
     });
-    no_new_privs != Some("0") || ns_differs
+    gained_nnp || ns_differs
 }
 
 #[cfg(target_os = "macos")]

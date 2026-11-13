@@ -1,9 +1,17 @@
 name: ci
-on: [push, pull_request]
+# Day-to-day CI runs locally (scripts/ci.sh, also as the pre-push hook). GitHub runs it only:
+# - when a pull request to main is approved, so contributions are checked before they merge;
+# - by hand (Actions -> ci -> Run workflow), e.g. before a release.
+# This is also the only place the Windows build is checked.
+on:
+  workflow_dispatch:
+  pull_request_review:
+    types: [submitted]
 permissions:
   contents: read
 jobs:
   test:
+    if: github.event_name == 'workflow_dispatch' || (github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main')
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -17,13 +25,17 @@ jobs:
         run: brew install age
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      # fast-kdf: a cheap scrypt work factor, for tests only
+      - run: cargo test --locked --features fast-kdf
+      - run: cargo test --locked --bin pazz release_builds_use_the_full_work_factor
   build-windows:
+    if: github.event_name == 'workflow_dispatch' || (github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --locked
   deny:
+    if: github.event_name == 'workflow_dispatch' || (github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

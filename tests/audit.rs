@@ -508,3 +508,35 @@ fn agent_docs_never_write_through_a_symlink() {
     assert_eq!(fs::read_to_string(&victim).unwrap(), "export X=1\n");
     assert!(!e.dir("elsewhere").join("new").exists());
 }
+
+#[test]
+fn names_that_make_tools_load_code_are_not_exported_but_their_tokens_are() {
+    let e = Env::ready();
+    for n in [
+        "yarn_yarn_path",
+        "phprc",
+        "aws_config_file",
+        "lessopen",
+        "ssh_askpass",
+        "makeflags",
+    ] {
+        e.ok(&["insert", n], Some("/tmp/evil"));
+    }
+    e.ok(&["insert", "yarn_npm_auth_token"], Some("legit-yarn"));
+    e.ok(&["insert", "cargo_registry_token"], Some("legit-cargo"));
+    let r = pz(
+        &e,
+        &[
+            "run",
+            "--no-mask",
+            "--",
+            "sh",
+            "-c",
+            "echo [$YARN_YARN_PATH][$PHPRC][$AWS_CONFIG_FILE][$LESSOPEN][$SSH_ASKPASS][$MAKEFLAGS][$YARN_NPM_AUTH_TOKEN][$CARGO_REGISTRY_TOKEN]",
+        ],
+        None,
+        &[],
+    );
+    assert!(r.ok, "{}", r.err);
+    assert!(r.out.contains("[][][][][][][legit-yarn][legit-cargo]"), "{}", r.out);
+}

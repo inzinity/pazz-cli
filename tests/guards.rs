@@ -507,7 +507,7 @@ fn hook_blocks_file_tools_touching_pazz_state() {
 }
 
 #[test]
-fn hook_tolerates_garbage_input() {
+fn hook_blocks_input_it_cannot_read() {
     let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"))
         .arg("hook")
         .stdin(Stdio::piped())
@@ -516,7 +516,8 @@ fn hook_tolerates_garbage_input() {
         .unwrap();
     use std::io::Write;
     c.stdin.take().unwrap().write_all(b"not json").unwrap();
-    assert_eq!(c.wait_with_output().unwrap().status.code(), Some(0));
+    // fail closed: agents treat any other hook failure as "allowed"
+    assert_eq!(c.wait_with_output().unwrap().status.code(), Some(2));
 }
 
 #[test]

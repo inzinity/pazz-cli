@@ -7,6 +7,8 @@
 - `pazz tag NAME --host HOST`: Claude Code sessions receive a host-tagged secret as a placeholder, which the sandbox proxy replaces only on requests to those hosts. The broker withholds such secrets (`--no-hosted`).
 - Through the broker, agents can now `find`, `info`, `generate`, `insert`, `tag` and `rm` within their directory and allowed environments, in addition to `run` and `ls`. No operation returns a value.
 - `pazz codex` puts its overrides after `exec`/`review`/`resume`/`fork`. Codex drops every top-level `-c` once a subcommand has a `-c` of its own, which would leave the agent in Codex's default sandbox.
+- `docs/agents-and-credentials-2026.md`: the practices that have become the norm, a comparison with 1Password's and Infisical's agent integrations, and where pazz stands on each.
+- The launchers print exactly what a session can reach before the agent starts.
 - Verified end to end against Claude Code 2.1.322 and Codex 0.159.1 (see `docs/sandboxed-agents.md`, "Last verified").
 - `tests/interop.rs`: the reference `age` tool decrypts the wrapped key and the entries, so a vault can always be recovered without pazz. The README documents the steps.
 - `cargo deny` in CI, configured in `deny.toml`, replaces `cargo audit`: it checks advisories, licences (permissive only) and sources (crates.io only).
@@ -47,6 +49,18 @@
   - agents cannot move or copy protected-environment entries by moving their parent directory;
   - `agent-docs` never writes through symlinks (a cloned project's `AGENTS.md` could point at a shell profile) and replaces files atomically;
   - the broker's `--confirm` prompt shows the environment.
+- Fixes from AI-assisted adversarial review, round 4 (sandboxed sessions):
+  - Every broker operation stays inside the served directory's scope. Previously:
+    - a directory named `@prod` let an agent write to and delete from prod;
+    - a project outside `$HOME` (or `$HOME` itself) exposed the whole vault.
+  - Each session's broker answers only processes of that session. A Codex agent could otherwise use, or replace the socket of, another session's broker. The socket directory is now denied to sandboxed writes.
+  - The PreToolUse hook works in brokered sessions and fails closed. It used to exit with a non-blocking error whenever `PAZZ_BROKER` was set.
+  - `pazz claude` requires Claude Code ≥ 2.1.221 when it would mask secrets, and denies the agent's file tools access to `/proc`.
+  - The launchers refuse flags and settings files that would open the sandbox: `excludedCommands`, `--dangerously-skip-permissions`, `--yolo`, sandbox `-c` overrides and others.
+  - The broker stops, cleans up and re-locks when its session ends, even if the launcher is killed.
+  - More variables that make tools load code (`YARN_YARN_PATH`, `PHPRC`, `AWS_CONFIG_FILE`, …) are never exported.
+  - On macOS, the unlock agent identifies callers by audit token instead of pid.
+- No standing access from sessions: if `pazz claude` or `pazz codex` had to unlock the vault, it locks it again when the session ends.
 - `pazz run` fails with "cannot read the vault" instead of running with no secrets when the store is unreadable, as it is inside an agent sandbox without the broker.
 - The unlock agent refuses sandboxed callers. An agent sandbox with networking enabled could otherwise reach the unlock socket, even inside a directory it may not read.
 - The scrypt work factor for the wrapped key is fixed at 18. age's calibration could choose more than pazz's unwrap limit of 20, which would make the key impossible to unlock, and its memory use killed init on a 2 GiB machine.

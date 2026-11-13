@@ -236,6 +236,12 @@ pub enum Cmd {
         /// Never release secrets tagged with --host (the agent's sandbox proxy injects those)
         #[arg(long)]
         no_hosted: bool,
+        /// Agent session: answer only this process and its descendants; stop when it exits
+        #[arg(long, hide = true)]
+        session: Option<i32>,
+        /// Lock the vault if the session ends without the launcher cleaning up
+        #[arg(long, hide = true)]
+        lock_on_exit: bool,
     },
     /// Start Claude Code sandboxed, with this directory's secrets available only through pazz
     Claude {

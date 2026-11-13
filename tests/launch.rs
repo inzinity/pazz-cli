@@ -29,7 +29,7 @@ fn fake(e: &Env, name: &str, script: &str) -> (PathBuf, PathBuf) {
     fs::write(
         &p,
         format!(
-            "#!/bin/sh\nOUT={}\nprintf '%s\\n' \"$@\" > $OUT/args\nenv > $OUT/env\n{script}\n",
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo \"${{FAKE_VERSION:-2.1.322}} (Claude Code)\"; exit 0; }}\nOUT={}\nprintf '%s\\n' \"$@\" > $OUT/args\nenv > $OUT/env\n{script}\n",
             out.display()
         ),
     )
@@ -276,4 +276,117 @@ env -u PAZZ_BROKER pazz run -- sh -c "[ -z \"\$DB_URL\" ] && echo nothing" > {o}
     let nb = read(out.join("nobroker"));
     assert!(nb.contains("cannot read the vault"), "{nb}");
     assert!(!nb.contains("app-db"), "{nb}");
+}
+
+#[test]
+fn flags_and_settings_that_would_open_the_sandbox_are_refused() {
+    let e = seeded();
+    let (bin, _) = fake(&e, "claude", "");
+    fake(&e, "codex", "");
+    for args in [
+        &["claude", "--", "--settings", "x.json"][..],
+        &["claude", "--", "--dangerously-skip-permissions"],
+        &["claude", "--", "--permission-mode", "bypassPermissions"],
+        &["codex", "--", "--yolo"],
+        &["codex", "--", "--sandbox", "danger-full-access"],
+        &["codex", "--", "exec", "-c", "sandbox_mode=\"danger-full-access\"", "hi"],
+        &["codex", "--", "-c", "permissions.pazz.network.enabled=false"],
+    ] {
+        let r = launch(&e, &bin, args);
+        assert!(!r.ok && r.err.contains("sandbox"), "{args:?}: {}", r.err);
+    }
+    fs::create_dir_all(e.dir("proj/app/.claude")).unwrap();
+    fs::write(
+        e.dir("proj/app/.claude/settings.json"),
+        r#"{"sandbox": {"excludedCommands": ["docker"]}}"#,
+    )
+    .unwrap();
+    let r = launch(&e, &bin, &["claude"]);
+    assert!(!r.ok && r.err.contains("excludedCommands"), "{}", r.err);
+    fs::write(
+        e.dir("proj/app/.claude/settings.json"),
+        format!(
+            r#"{{"sandbox": {{"filesystem": {{"allowRead": ["{}/proj"]}}}}}}"#,
+            e.store().display()
+        ),
+    )
+    .unwrap();
+    let r = launch(&e, &bin, &["claude"]);
+    assert!(!r.ok && r.err.contains("inside the vault"), "{}", r.err);
+}
+
+#[test]
+fn sessions_start_only_from_a_project_directory() {
+    let e = seeded();
+    let (bin, _) = fake(&e, "claude", "");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let o = e.raw_env(&e.home, &["claude"], None, &[("PATH", &path)]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("whole vault"));
+    fs::create_dir_all(e.dir("proj/app/@dev")).unwrap();
+    let o = e.raw_env(&e.dir("proj/app/@dev"), &["claude"], None, &[("PATH", &path)]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("@environment"));
+}
+
+#[test]
+fn masking_needs_a_claude_code_that_supports_it() {
+    let e = seeded();
+    let (bin, out) = fake(&e, "claude", "echo started > $OUT/started");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude"],
+        None,
+        &[("PATH", &path), ("FAKE_VERSION", "2.1.100")],
+    );
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("2.1.221"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!out.join("started").exists());
+}
+
+#[test]
+fn settings_also_protect_the_socket_directory_and_proc() {
+    let e = seeded();
+    let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
+    assert!(launch(&e, &bin, &["claude"]).ok);
+    let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
+    assert!(
+        s["sandbox"]["filesystem"]["denyWrite"][0]
+            .as_str()
+            .unwrap()
+            .contains("pazz-broker-")
+    );
+    assert!(s["permissions"]["deny"].to_string().contains("Read(//proc/**)"));
+    let (bin, out) = fake(&e, "codex", "");
+    assert!(launch(&e, &bin, &["codex"]).ok);
+    assert!(read(out.join("args")).contains("pazz-broker-"));
+}
+
+#[test]
+fn a_session_that_unlocked_the_vault_locks_it_again() {
+    let e = seeded();
+    e.ok(&["lock"], None);
+    let (bin, _) = fake(&e, "claude", "");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude"],
+        Some(&format!("{PASS}\n")),
+        &[("PATH", &path)],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("locked again"));
+    assert!(!e.ok(&["status"], None).contains("unlocked"));
+}
+
+#[test]
+fn the_hook_still_blocks_inside_a_brokered_session() {
+    let e = Env::new();
+    let input = r#"{"tool_name":"Bash","tool_input":{"command":"cat ~/.pazz-store/x"}}"#;
+    let o = e.raw_env(&e.home, &["hook"], Some(input), &[("PAZZ_BROKER", "/nonexistent")]);
+    assert_eq!(o.status.code(), Some(2));
+    let o = e.raw_env(&e.home, &["hook"], Some("not json"), &[]);
+    assert_eq!(o.status.code(), Some(2));
 }

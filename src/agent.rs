@@ -45,32 +45,6 @@ pub fn sock_dir() -> PathBuf {
     sock_path().parent().unwrap().to_path_buf()
 }
 
-/// Whether a peer process runs inside an OS sandbox (Claude Code, Codex, bubblewrap, landlock). The
-/// key is never used for sandboxed processes: an agent sandbox may allow socket connections even to
-/// paths it cannot read, so the unlock socket's file permissions alone don't keep it out. Unknown
-/// counts as sandboxed.
-#[cfg(target_os = "macos")]
-pub fn sandboxed(pid: libc::pid_t) -> bool {
-    unsafe extern "C" {
-        fn sandbox_check(pid: libc::pid_t, operation: *const libc::c_char, filter: libc::c_int, ...) -> libc::c_int;
-    }
-    unsafe { sandbox_check(pid, std::ptr::null(), 0) != 0 }
-}
-
-#[cfg(target_os = "linux")]
-pub fn sandboxed(pid: libc::pid_t) -> bool {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
-    let no_new_privs = status
-        .lines()
-        .find_map(|l| l.strip_prefix("NoNewPrivs:"))
-        .map(str::trim);
-    let ns_differs = ["mnt", "net", "user"].iter().any(|ns| {
-        std::fs::read_link(format!("/proc/{pid}/ns/{ns}")).ok()
-            != std::fs::read_link(format!("/proc/self/ns/{ns}")).ok()
-    });
-    no_new_privs != Some("0") || ns_differs
-}
-
 #[cfg(unix)]
 fn name() -> Result<interprocess::local_socket::Name<'static>> {
     use interprocess::local_socket::GenericFilePath;
@@ -291,48 +265,13 @@ pub fn serve(ttl: Duration) -> Result<()> {
 const MAX_REQUEST: u64 = 16 << 20;
 
 #[cfg(unix)]
-fn peer_pid(s: &std::os::unix::net::UnixStream) -> Option<libc::pid_t> {
-    use std::os::fd::AsRawFd;
-    #[cfg(target_os = "macos")]
-    {
-        let mut pid: libc::pid_t = 0;
-        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-        let rc = unsafe {
-            libc::getsockopt(
-                s.as_raw_fd(),
-                libc::SOL_LOCAL,
-                libc::LOCAL_PEERPID,
-                &mut pid as *mut _ as *mut libc::c_void,
-                &mut len,
-            )
-        };
-        (rc == 0 && pid > 0).then_some(pid)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        let rc = unsafe {
-            libc::getsockopt(
-                s.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                &mut cred as *mut _ as *mut libc::c_void,
-                &mut len,
-            )
-        };
-        (rc == 0 && cred.pid > 0).then_some(cred.pid)
-    }
-}
-
-#[cfg(unix)]
 type Conn = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 type Conn = Stream;
 
 fn handle(mut conn: Conn, identity: &x25519::Identity, deadline: SystemTime) -> Result<()> {
     #[cfg(unix)]
-    if peer_pid(&conn).is_none_or(sandboxed) {
+    if crate::peer::sandboxed(&conn) {
         conn.write_all(
             b"{\"ok\":false,\"err\":\"the unlocked key is not available inside a sandbox; start the agent with `pazz claude` or `pazz codex`\"}\n",
         )?;

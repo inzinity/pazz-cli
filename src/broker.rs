@@ -111,51 +111,84 @@ pub struct Policy {
     pub envs: Vec<String>,
     /// Withhold secrets tagged with hosts: the agent's sandbox proxy injects them instead.
     pub no_hosted: bool,
+    /// Agent session (`pazz claude`/`pazz codex`): only processes descending from this pid are
+    /// answered, so one session cannot use another session's broker.
+    pub session: Option<libc::pid_t>,
 }
 
-pub fn serve(
-    users: &[String],
-    allow: &[PathBuf],
-    confirm: bool,
-    include_parents: bool,
-    allow_env: &[String],
-    socket: Option<PathBuf>,
-    no_hosted: bool,
-) -> Result<()> {
-    for e in allow_env {
+pub struct Options {
+    pub users: Vec<String>,
+    pub allow: Vec<PathBuf>,
+    pub confirm: bool,
+    pub include_parents: bool,
+    pub allow_env: Vec<String>,
+    pub socket: Option<PathBuf>,
+    pub no_hosted: bool,
+    pub session: Option<libc::pid_t>,
+    pub lock_on_exit: bool,
+}
+
+/// Creates (if missing) and checks a directory the broker's socket lives in: ours, and not
+/// writable by anyone else, so nobody can swap the socket.
+pub fn secure_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    if !dir.exists() {
+        std::fs::DirBuilder::new().mode(0o711).create(dir)?;
+    }
+    let m = std::fs::symlink_metadata(dir)?;
+    if !m.is_dir() || m.uid() != unsafe { libc::getuid() } || m.mode() & 0o022 != 0 {
+        bail!(
+            "{} must be a directory owned by you and not writable by others",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+pub fn serve(o: Options) -> Result<()> {
+    for e in &o.allow_env {
         crate::envs::validate(e)?;
     }
     guard::require_human("broker")?;
-    if users.is_empty() || allow.is_empty() {
+    if o.users.is_empty() || o.allow.is_empty() {
         bail!("give the agent's account with --for and at least one directory with --allow");
     }
     let policy = Policy {
-        uids: users.iter().map(|u| uid_of(u)).collect::<Result<_>>()?,
-        allow: allow
+        uids: o.users.iter().map(|u| uid_of(u)).collect::<Result<_>>()?,
+        allow: o
+            .allow
             .iter()
             .map(|d| d.canonicalize().with_context(|| format!("{}", d.display())))
             .collect::<Result<_>>()?,
-        confirm,
-        include_parents,
-        envs: allow_env.to_vec(),
-        no_hosted,
+        confirm: o.confirm,
+        include_parents: o.include_parents,
+        envs: o.allow_env.clone(),
+        no_hosted: o.no_hosted,
+        session: o.session,
     };
     // the broker must never block on a passphrase prompt: vaults it serves must already be unlocked
     store::forbid_prompts();
-    let sock = socket.unwrap_or_else(default_socket);
+    let sock = o.socket.clone().unwrap_or_else(default_socket);
     let dir = sock.parent().context("bad socket path")?;
+    secure_dir(dir)?;
+    if let Some(pid) = o.session {
+        // a session broker must not outlive its session, even if the launcher is killed
+        let (sock, lock) = (sock.clone(), o.lock_on_exit);
+        std::thread::spawn(move || {
+            while unsafe { libc::kill(pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+            {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let _ = std::fs::remove_file(&sock);
+            if lock {
+                let _ = crate::agent::lock();
+            }
+            std::process::exit(0);
+        });
+    }
     {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-        if !dir.exists() {
-            std::fs::DirBuilder::new().mode(0o711).create(dir)?;
-        }
-        let m = std::fs::symlink_metadata(dir)?;
-        if !m.is_dir() || m.uid() != unsafe { libc::getuid() } || m.mode() & 0o022 != 0 {
-            bail!(
-                "{} must be a directory owned by you and not writable by others",
-                dir.display()
-            );
-        }
+        use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock)?;
         // anyone may connect; the kernel-reported uid decides who gets an answer
@@ -209,7 +242,13 @@ fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     conn.set_write_timeout(Some(Duration::from_secs(5)))?;
     // decide on the kernel-reported uid before reading anything from the peer
     let uid = peer_uid(&conn)?;
-    let result = if policy.uids.contains(&uid) {
+    let in_session = policy
+        .session
+        .is_none_or(|s| crate::peer::pid(&conn).is_some_and(|p| crate::peer::descends_from(p, s)));
+    let result = if !in_session {
+        eprintln!("[pazz broker] refused uid {uid}: not part of this agent session");
+        Err(anyhow::anyhow!("this broker serves another agent session"))
+    } else if policy.uids.contains(&uid) {
         read_request(&mut conn, Instant::now() + Duration::from_secs(5)).and_then(|line| answer(uid, &line, policy))
     } else {
         eprintln!("[pazz broker] refused uid {uid}: not allowed");
@@ -244,11 +283,32 @@ fn answer(uid: u32, line: &str, policy: &Policy) -> Result<Resp> {
         Some(e) if !policy.envs.contains(e) => bail!("environment {e:?} is not allowed by this broker"),
         e => crate::envs::set(e.clone()),
     }
+    // every operation stays inside the served directory's scope, in the requested environment
+    let served = store::scope_prefix_at(root);
+    if served.is_empty() {
+        bail!(
+            "{} maps to the whole vault (it is $HOME, or outside $HOME without a scope name); run `pazz scope set <name>` there first",
+            root.display()
+        );
+    }
     let scope = store::scope_prefix_at(&cwd);
+    if crate::envs::of_path(&scope).is_some() {
+        bail!(
+            "scope {} contains an @environment level; work from the project directory and choose the environment with --env",
+            guard::clean(&scope)
+        );
+    }
+    if scope != served && !scope.starts_with(&format!("{served}/")) {
+        bail!(
+            "scope {} is outside the served scope {}",
+            guard::clean(&scope),
+            guard::clean(&served)
+        );
+    }
     let floor = if policy.include_parents {
         String::new()
     } else {
-        store::scope_prefix_at(root)
+        served.clone()
     };
     match req.op.as_str() {
         "env" => {

@@ -49,7 +49,16 @@ flowchart LR
 - **In use:** `pazz run` decrypts through an in-memory unlock agent and hands values to the command as environment variables, masking them in its output.
 - **With agents:** `pazz claude` / `pazz codex` start the agent in its vendor's OS sandbox, configured so that a per-session broker is the only way to secrets. The broker serves one project and its allowed environments, and never returns a value.
 
-This follows Anthropic's and OpenAI's own guidance for agents and credentials: OS sandboxing, deny-read on credential files, least privilege, and credentials kept outside the agent's boundary with proxy injection. [docs/architecture.md](docs/architecture.md) has the diagrams, data flows, trust boundaries, and a table of each practice, its source, and what pazz does about it.
+This follows Anthropic's and OpenAI's own guidance for agents and credentials:
+- OS sandboxing;
+- deny-read on credential files;
+- least privilege;
+- no standing access;
+- credentials kept outside the agent's boundary, with proxy injection.
+
+Further reading:
+- [docs/architecture.md](docs/architecture.md): diagrams, data flows and trust boundaries.
+- [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md): the practices that have become the norm, and how pazz compares with 1Password's and Infisical's agent integrations.
 
 ## Install
 
@@ -156,7 +165,11 @@ The agent runs inside its OS sandbox. Without prompting you, it can:
 - find, use, create, store, tag and remove this project's secrets (`pazz find`, `info`, `run`, `generate -q`, `insert`, `tag`, `rm`);
 - do all of that only for this directory's scope and unprotected environments.
 
-It never gets a stored value back. A private broker is its only way to secrets. The sandbox denies the vault, the key and the config, and the unlock agent refuses sandboxed callers.
+It never gets a stored value back.
+- A private broker is its only way to secrets. It answers only this session's processes.
+- The sandbox denies the vault, the key and the config, and the unlock agent refuses sandboxed callers.
+- If the session had to unlock the vault, it locks it again at the end.
+- pazz refuses to start a session it can't keep sandboxed: unsafe agent flags, or settings files that would open the sandbox.
 
 To keep an API token out of the sandbox entirely, tag the hosts it is meant for:
 
@@ -287,6 +300,7 @@ pazz lowers the risk of using AI agents around credentials. It does not remove i
 ## Security
 
 - [docs/architecture.md](docs/architecture.md): components, data flows, trust boundaries, and the best practices pazz follows, with sources.
+- [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md): the 2026 norm for agents and credentials, and how pazz compares.
 - [SECURITY.md](SECURITY.md): threat model, trust boundaries, controls, known limitations, and how to report a vulnerability.
 - [docs/AUDIT.md](docs/AUDIT.md): material for external reviewers.
 - [docs/sandboxed-agents.md](docs/sandboxed-agents.md): `pazz claude` / `pazz codex`, how they work, examples, limitations.
@@ -323,7 +337,8 @@ src/
   manifest.rs  signed manifest        crypto.rs    age + Ed25519
   agent.rs     unlock agent           broker.rs    broker (agent sessions, separate users)
   vault.rs     config, bindings       envs.rs      environments
-  launch.rs    pazz claude / codex    guard.rs     agent detection, hook, agent docs
+  launch.rs    pazz claude / codex    peer.rs      socket peer: sandboxed?, which session
+  guard.rs     agent detection, hook, agent docs
 ```
 
 ## License

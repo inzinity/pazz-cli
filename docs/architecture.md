@@ -10,7 +10,7 @@ How pazz is put together, how secrets move, and where each security decision com
 - [Agent sessions](#agent-sessions)
 - [Sync](#sync)
 - [Trust boundaries](#trust-boundaries)
-- [Best practice, and where it comes from](#best-practice-and-where-it-comes-from)
+- [Best practice, and where it comes from](#best-practice-and-where-it-comes-from) (and [the 2026 norm](agents-and-credentials-2026.md))
 - [References](#references)
 
 ## Goals
@@ -57,7 +57,8 @@ flowchart LR
 | Unlock agent | `agent.rs` | holds the decrypted key for a TTL; decrypts and signs over a unix socket; refuses sandboxed callers |
 | Runner | `runner.rs` | `pazz run`: secrets as environment variables, output masking |
 | Broker | `broker.rs` | serves an agent that must not touch the vault: releases and stores secrets by policy |
-| Launchers | `launch.rs` | `pazz claude` / `pazz codex`: sandbox configuration and a per-session broker |
+| Launchers | `launch.rs` | `pazz claude` / `pazz codex`: sandbox configuration, a per-session broker, refusal of unsafe flags and settings |
+| Peer checks | `peer.rs` | whether a socket peer is sandboxed (audit token, namespaces) and which session it belongs to |
 | Guards | `guard.rs`, `envs.rs` | agent detection, protected environments, the PreToolUse hook (best effort) |
 | Vaults | `vault.rs` | config, directory bindings, scope names |
 
@@ -146,7 +147,9 @@ sequenceDiagram
     L->>B: stop, then remove socket and settings
 ```
 
-What the agent can do through the broker: `run`, `ls`, `find`, `info`, `generate`, `insert`, `tag` (keywords and description) and `rm` (single entries). These work only for its directory's scope and allowed environments. No operation returns a value.
+What the agent can do through the broker: `run`, `ls`, `find`, `info`, `generate`, `insert`, `tag` (keywords and description) and `rm` (single entries). These work only for its directory's scope and allowed environments, and only for processes of its own session. No operation returns a value.
+
+When the session ends, the broker stops. If the session unlocked the vault, the vault is locked again, so no access is left standing.
 
 For agents without a sandbox, or for kernel-level separation, the same broker can serve an agent running as a separate OS user ([agent-isolation.md](agent-isolation.md)). If you start an agent directly, pazz still detects the session and applies best-effort guards: a reveal gate, scope confinement, protected environments and a PreToolUse hook. Those are guards against accidents and prompt injection, not a boundary.
 
@@ -195,6 +198,7 @@ The same secret changed differently on two machines is reported, never merged si
 | Keep secrets out of the agent's subprocess environment | Anthropic, Sandboxing (`credentials.envVars`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`); OpenAI, config reference (`shell_environment_policy`) | Secrets are injected per command by `pazz run`, never into the agent's session. Codex sessions set `ignore_default_excludes = false`. | |
 | Least privilege: only what the task needs | Anthropic, Securely deploying AI agents ("least privilege"); [OWASP Top 10 for LLM applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/) (excessive agency) | Scope by directory; environments with `prod` protected; the broker serves one directory. | Within its scope, an agent can overwrite and remove unprotected secrets (git history keeps them). |
 | Assume prompt injection; don't rely on the model to refuse | Anthropic, Securely deploying AI agents (threat model); Simon Willison, [The lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/) | The boundaries are enforced by the OS and by pazz's broker, not by instructions. The guards and `AGENTS.md` text are a convenience on top. | An agent with network access can still send the values its commands use to allowed hosts. |
+| No standing access: access ends with the session | 1Password's per-session approval; the [2026 norm](agents-and-credentials-2026.md) | A session that unlocked the vault locks it again. Its broker stops when the session ends, even if the launcher is killed. | No biometric approval per session yet. |
 | Log access without logging secrets | Anthropic, Securely deploying AI agents (proxy logging) | The broker logs every release and change, by name only. | |
 | Never print secrets into the conversation | Both vendors' guidance on transcripts and telemetry ("treat tool arguments and outputs as sensitive") | No broker operation returns a value. `run` output is masked, including common encodings. | Masking can't catch arbitrary transformations; the sandbox, not masking, is the boundary. |
 | Use a standard, reviewed encryption format; don't invent crypto | [age specification](https://age-encryption.org/v1) | Every entry is an age file. `tests/interop.rs` proves the reference tool decrypts the vault. | The Rust `age` crate is 0.x and brings in a large dependency tree (see SECURITY.md). |

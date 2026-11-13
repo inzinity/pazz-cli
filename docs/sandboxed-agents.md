@@ -1,6 +1,8 @@
 # Sandboxed agent sessions: `pazz claude` and `pazz codex`
 
-> Sandboxed sessions narrow what an agent can reach. They don't make agents trustworthy. Read [Use with care](../README.md#use-with-care) first. [architecture.md](architecture.md) shows how these sessions fit into the rest of pazz, and which Anthropic and OpenAI recommendations they follow.
+> Sandboxed sessions narrow what an agent can reach. They don't make agents trustworthy. Read [Use with care](../README.md#use-with-care) first.
+> - [architecture.md](architecture.md): how these sessions fit into the rest of pazz.
+> - [agents-and-credentials-2026.md](agents-and-credentials-2026.md): the industry practices they follow.
 
 Start your agent through pazz and it runs inside its own OS sandbox, with pazz as the only way to this project's secrets. You keep using Claude Code or Codex as usual. Without asking you, the agent can:
 
@@ -19,17 +21,30 @@ pazz codex                      # instead of: codex
 pazz claude -- --model opus     # anything after -- goes to the agent
 ```
 
+Before the agent starts, pazz shows exactly what the session can reach:
+
+```
+[pazz] starting claude in its sandbox
+  project       ~/Projects/myapp  (scope Projects/myapp, vault default)
+  agent can     find, use, create, store, tag and remove this project's secrets; never read a value
+  environments  shared + dev, test  (never: prod, production, live)
+  masked        $STRIPE_KEY → api.stripe.com
+  vault         unlocked for this session only
+  log           ~/Library/Application Support/pazz/broker.log
+```
+
 ## What you get
 
 | | Without pazz | `pazz guard` (best effort) | `pazz claude` / `pazz codex` |
 |---|---|---|---|
 | Agent reads `~/.pazz-store`, your key or config | possible | blocked by text matching, bypassable | **blocked by the OS sandbox** |
 | Agent asks the unlocked key to decrypt anything | possible | possible | **refused: the unlock agent ignores sandboxed processes** |
-| Secrets of other projects | readable | refused by pazz, bypassable | **not released by the broker** |
+| Secrets of other projects | readable | refused by pazz, bypassable | **not served: the broker serves one project, and only to its own session** |
 | Protected environments (`prod`) | readable | refused by pazz, bypassable | **not released by the broker** |
 | API tokens tagged with `--host` (Claude Code) | in the agent's environment | in the environment | **never in the sandbox; swapped in by the proxy on the way out** |
 | Agent creates, stores, tags, removes secrets | yes, anywhere in scope | yes, best effort | **yes, only here and in allowed environments** |
 | A stored value comes back into the chat | possible | refused, bypassable | **never: no broker operation returns a value** |
+| Vault left unlocked after the session | — | — | **no: if the session unlocked it, it is locked again at the end** |
 | Prompts for any of the above | — | — | none |
 
 The agent still sees the values of this project's own secrets in the processes it starts with `pazz run`. Code has to use them to do its job; the sandbox only controls where they can go. Use host tags for HTTP tokens so that even that doesn't happen.
@@ -49,12 +64,24 @@ The agent still sees the values of this project's own secrets in the processes i
                                  └──────────────────────────────────────────────────────┘
 ```
 
-1. pazz unlocks the vault if needed (it asks for your passphrase once, before the agent starts).
-2. It starts a private broker on `/tmp/pazz-broker-<uid>/agent-<pid>.sock`. The broker serves only the directory you started in and its subdirectories. It releases the shared values and every environment that isn't protected, or only the ones you name with `--allow-env`.
-3. It starts the agent with a sandbox configuration and `PAZZ_BROKER` set, so `pazz` inside the sandbox talks to the broker.
-4. When the agent exits, pazz stops the broker and removes its socket and the generated settings.
+1. **Checks.** pazz refuses to start a session it can't keep sandboxed:
+   - from `$HOME` itself, or from a directory outside `$HOME` without a scope name, either of which would expose the whole vault;
+   - from inside an `@env` directory;
+   - with agent flags that replace or switch off the sandbox (below);
+   - when another Claude settings file opens the sandbox (below).
+2. **Unlock.** If the vault is locked, pazz asks for your passphrase once, before the agent starts. It locks the vault again when the session ends.
+3. **Broker.** It starts a private broker on `/tmp/pazz-broker-<uid>/agent-<pid>.sock`:
+   - It serves only the directory you started in and below. Every operation must stay in that scope.
+   - It releases the shared values and every environment that isn't protected, or only the ones you name with `--allow-env`.
+   - It answers only processes descending from this session. Another session's agent can reach the socket, but gets nothing.
+4. **Agent.** It starts the agent with a sandbox configuration and `PAZZ_BROKER` set, so `pazz` inside the sandbox talks to the broker.
+5. **Cleanup.** When the agent exits, pazz stops the broker and removes its socket and the generated settings. If pazz itself is killed, the broker notices within a second and cleans up the same way.
 
-The unlock agent (`pazz unlock`) checks every caller. It refuses any process inside an OS sandbox: `sandbox_check` on macOS; on Linux, `no_new_privs` or a different mount, network or user namespace. The broker runs outside the sandbox, so it is allowed. Anything the agent starts is not. This matters because agent sandboxes can allow socket connections to paths they cannot read.
+The unlock agent (`pazz unlock`) checks every caller. It refuses any process inside an OS sandbox:
+- on macOS, `sandbox_check_by_audit_token` on the exact connecting process;
+- on Linux, `no_new_privs` or a different mount, network or user namespace.
+
+The broker runs outside the sandbox, so it is allowed; anything the agent starts is not. This matters because agent sandboxes can allow socket connections to paths they cannot read.
 
 ### Claude Code
 
@@ -65,14 +92,28 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.enabled`, `failIfUnavailable` | `true`: no sandbox means no session |
 | `sandbox.allowUnsandboxedCommands` | `false`: no escape hatch |
 | `sandbox.filesystem.denyRead` | every vault's store, the pazz config directory, the unlock socket directory |
+| `sandbox.filesystem.denyWrite` | the broker socket directory, so no session can replace another's socket |
 | `sandbox.network.allowUnixSockets` | the session's broker socket |
 | `sandbox.credentials.envVars` | one `mask` entry per host-tagged secret, with its hosts as `injectHosts` |
 | `sandbox.network.tlsTerminate`, `allowedDomains` | set when there are host-tagged secrets |
-| `permissions.deny` | `Read`/`Edit` of the same paths: Claude's file tools run outside the sandbox |
+| `permissions.deny` | `Read`/`Edit` of the same paths and of `/proc`: Claude's file tools run outside the sandbox |
 | `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `tag`, `rm`, `--env …` |
 | `hooks.PreToolUse` | `pazz hook` |
 
-Your own settings still apply. Settings merge, and a `deny` from any scope wins.
+Your own settings still apply: settings merge, and a `deny` from any scope wins. pazz reads the other settings files that would merge with its own:
+- `~/.claude/settings*.json`;
+- `.claude/settings*.json` in the project and its parents;
+- managed settings.
+
+It refuses to start if any of them:
+- runs commands outside the sandbox (`excludedCommands`);
+- opens every unix socket;
+- allows reads or writes inside the vault or pazz's config;
+- (managed settings only) disables the sandbox.
+
+It also refuses `--settings`, `--setting-sources`, `--dangerously-skip-permissions` and `--permission-mode bypassPermissions` after `--`.
+
+With host-tagged secrets, pazz checks that Claude Code is at least 2.1.221, the version that introduced credential masking. Otherwise it refuses to start rather than give the real values to an agent that might not mask them.
 
 ### Codex
 
@@ -81,11 +122,13 @@ pazz passes `-c` overrides:
 | Override | Value |
 |---|---|
 | `default_permissions` | a `pazz` permission profile |
-| `permissions.pazz.filesystem` | read everywhere, write in the workspace and temp dirs, `deny` on the store, config and unlock sockets |
+| `permissions.pazz.filesystem` | read everywhere, write in the workspace and temp dirs, `deny` on the store, config, unlock sockets and broker socket directory |
 | `permissions.pazz.network.enabled` | `true` (see the limitations below) |
 | `shell_environment_policy.set` | `PAZZ_BROKER` (and `PAZZ_ENV` if the directory has an allowed default) |
 | `shell_environment_policy.ignore_default_excludes` | `false`: variables named like `*KEY*`, `*SECRET*`, `*TOKEN*` don't reach commands |
 | `hooks.PreToolUse` | `pazz hook` |
+
+pazz refuses `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`, `--profile`, and `-c` overrides of `sandbox*`, `default_permissions`, `permissions.*`, `shell_environment_policy` and `hooks` after `--`.
 
 For `exec`, `review`, `resume` and `fork`, pazz puts the overrides after the subcommand. Codex 0.159 silently drops every top-level `-c` as soon as the subcommand has a `-c` of its own, which would leave the agent in Codex's default sandbox. Check the `sandbox:` line Codex prints at startup: it should say `(network access enabled)`, not `[workdir, /tmp, $TMPDIR]`.
 
@@ -140,6 +183,12 @@ tail -f "$HOME/Library/Application Support/pazz/broker.log"   # Linux: ~/.config
 
 - **Print a stored value.** `show`, `grep`, `edit`, `-c` and `run --no-mask` don't exist through the broker. A value read into the chat goes to the model provider and into transcripts, so "reading" a secret only ever happens inside a command, via `pazz run`.
 - **Touch protected environments** (`prod`, `production`, `live` by default), another project's scope, or vault-wide settings: `trust`, `init`, `env protect`, `tag --host`, `sync`.
+- **Escape its project with directory tricks.** These are refused for every operation:
+  - a directory named `@prod`;
+  - a scope name on a subdirectory that points elsewhere;
+  - a symlink to another project;
+  - a project at `$HOME` or outside it.
+- **Use another session's broker.** Each broker answers only its own session's processes.
 
 ## Verify it yourself
 
@@ -174,9 +223,11 @@ Re-run it after upgrading either agent. Sandbox settings are vendor configuratio
 ## Limitations
 
 - **Codex needs networking on in its sandbox to reach the broker socket.** As of Codex 0.159, a sandboxed command can connect to a unix socket only when the permission profile enables networking, and that opens the network too. Restrict it with Codex's own `features.network_proxy` domain rules if you need to. The unlock socket stays closed either way, because the unlock agent refuses sandboxed callers.
-- **Masking needs Claude Code ≥ 2.1.221 with TLS termination.** Without it, the placeholder reaches the server and authentication fails; nothing leaks. Codex has no masking, so host-tagged secrets are released to Codex like any other secret.
+- **Masking needs Claude Code ≥ 2.1.221 with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks. Codex has no masking, so host-tagged secrets are released to Codex like any other secret.
+- **Claude Code holds the real values of host-tagged secrets.** That is how its proxy can inject them. Anything Claude Code starts *outside* the sandbox inherits them: your hooks, MCP servers and status line. Keep those trustworthy.
 - **A server can reflect a masked token.** An endpoint that echoes request headers back, such as httpbin's `/headers`, returns the real value into the sandbox. Tag only hosts you trust not to do that.
 - **Agents can change and delete this project's secrets.** That's what lets them work without asking. They can't touch protected environments or other directories. Overwriting needs `-f`, and removing works on single entries only, not directories. Every change is a signed git commit, so `pazz git log` shows it and git history can restore it. Setting `--host` (where a masked secret may go) is reserved for you.
 - **A value the agent stores was already in its context.** `pazz insert` keeps it out of later sessions, but not out of the one in which you pasted it. Prefer `pazz insert` in your own terminal for anything you can type yourself.
 - **Values used by a command are visible to that command.** That is true of any tool that lets code use a secret. The sandbox's network rules are what limit where it can go.
 - **Linux sandbox detection is a heuristic** (`no_new_privs` or a separate namespace). A pazz unlock agent started inside such an environment refuses everything except other processes in the same environment.
+- **The session check follows the process tree.** A process the agent detaches from its session (double fork, `setsid` plus reparenting) is refused by the broker. That is safe, but a background job started that way can't use `pazz run`.

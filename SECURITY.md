@@ -65,14 +65,32 @@ What the manifest guarantees:
 - Core dumps are disabled (`RLIMIT_CORE=0`). Debugger attach is blocked with `PR_SET_DUMPABLE=0` on Linux and `PT_DENY_ATTACH` on macOS.
 - The TTL uses wall-clock time, so sleep doesn't extend it.
 - Each connection gets its own thread, with a 16 MiB request cap.
-- **Sandboxed callers are refused.** Agent sandboxes can allow connections to sockets whose paths they cannot read. So the agent checks the caller's pid: `sandbox_check` on macOS; on Linux, `NoNewPrivs` and the mount, network and user namespaces. If the caller is sandboxed, or its pid is unknown, the request is refused.
+- **Sandboxed callers are refused.** Agent sandboxes can allow connections to sockets whose paths they cannot read. So the agent checks every caller:
+  - on macOS, `sandbox_check_by_audit_token` on the connecting process's audit token, which unlike a pid cannot be reused;
+  - on Linux, `NoNewPrivs` and the mount, network and user namespaces of the peer pid.
+
+  If the caller is sandboxed, or it can't be identified, the request is refused.
 - The wrapped key uses scrypt work factor 18 (256 MiB). Unwrapping refuses anything above 20, so a remote-supplied key file cannot demand unbounded memory.
 
 ### Sandboxed sessions (`pazz claude`, `pazz codex`)
 - The agent's own OS sandbox is the boundary.
-- **Claude Code:** pazz passes the sandbox config with `--settings`. It sets `failIfUnavailable`, disables unsandboxed retries, denies reads of every store, the config and the unlock sockets, and allows only this session's broker socket. Claude's file tools run outside the sandbox, so `permissions.deny` also covers them.
+- **Claude Code:** pazz passes the sandbox config with `--settings`. It:
+  - sets `failIfUnavailable` and disables unsandboxed retries;
+  - denies reads of every store, the config and the unlock sockets, and writes to the broker socket directory;
+  - allows only this session's broker socket.
+
+  Claude's file tools run outside the sandbox, so `permissions.deny` also covers them, and `/proc`.
+- **Refusing to start a session that couldn't stay sandboxed.** The launcher refuses:
+  - any starting directory whose scope is the whole vault (`$HOME`, or outside it without a scope name), or an `@env` directory;
+  - agent flags that replace or disable the sandbox: Claude `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--permission-mode bypassPermissions`; Codex `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`, `--profile`, and `-c` overrides of sandbox, permission, environment-policy or hook keys;
+  - any Claude settings file (user, project or ancestor, managed) that sets `excludedCommands` or `allowAllUnixSockets`, allows access inside the vault or config, or, for managed settings, disables the sandbox;
+  - host-tagged secrets with a Claude Code older than 2.1.221, which would not mask them.
 - **Codex:** pazz passes a permission profile that denies the same paths.
-- **The broker** is started per session, for the user's own uid, with `--allow` set to the starting directory. It releases unprotected environments only, or only those given with `--allow-env`.
+- **The broker** is started per session, for the user's own uid, with `--allow` set to the starting directory. It:
+  - releases unprotected environments only, or only those given with `--allow-env`;
+  - answers only processes descending from the launcher (`--session`), so a session can't use another session's broker;
+  - stops, removes its socket and (if the session unlocked the vault) locks it again, as soon as the launcher is gone.
+- **No standing access.** If the vault was locked when the session started, it is locked again when the session ends.
 - **Host-tagged secrets (Claude Code):** the broker withholds them (`--no-hosted`). They are passed to Claude Code itself as `mask` credentials whose `injectHosts` are the tagged hosts. Setting a host requires a human.
 - **What the agent can do through the broker:** `find`, `info`, `ls`, `generate`, `insert`, `tag` (keywords and description only) and `rm` (single entries).
   - Names are relative to the session's directory and may not carry an `@env` part.
@@ -84,10 +102,11 @@ What the manifest guarantees:
 - **Who can ask:**
   - The peer is identified by the uid the kernel reports, checked before anything is read.
   - Only uids given with `--for` are answered.
-- **What can be released:**
+- **What can be released or changed:**
   - The requested directory is canonicalised once. Every later decision (vault, scope) is made lexically from that one path, so swapping a directory for a symlink mid-request cannot redirect it.
   - It must lie under an `--allow` directory.
-  - Only scopes at or below the allowed directory are released; `--include-parents` adds the scopes above it.
+  - **Every operation stays inside the allowed directory's scope.** That holds for release, listing, search and every write. A directory whose scope is the whole vault (`$HOME`, or outside it without a scope name) is never served. A scope containing an `@env` level, or one that leaves the served scope through a scope name, is refused.
+  - Only scopes at or below the allowed directory are released; `--include-parents` adds the scopes above it for `run` only.
   - Only shared values are released unless `--allow-env` lists the requested environment; the user's directory default environment is ignored.
   - Release happens after manifest verification and the env-name denylist.
 - **Hardening:**
@@ -101,8 +120,8 @@ What the manifest guarantees:
 - **Protected environments.** Agents cannot select, read, run with or modify entries of protected environments (default `prod`, `production`, `live`), whether they come from `--env`, `PAZZ_ENV`, a directory default or an `@env` path. Only a human can change the list.
 - **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /` and removing directories are refused. Changing access rules is refused: `bind`, `scope`, `init`, `trust`, `resign`, `vault add` and `vault rm`.
 - **Masked `run`.** The command's output is rewritten byte for byte, hiding each value, each line of a multi-line value, and their reversed, base64, URL-encoded, hex and JSON-escaped forms.
-- **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV`, or proxy, CA-bundle and toolchain variables, are never exported.
-- **Claude Code hook and Codex rules.** The hook:
+- **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV` are never exported. Nor are proxy, CA-bundle and toolchain variables, or variables that make a tool load and run code: `YARN_YARN_PATH`, `PHPRC`, `AWS_CONFIG_FILE`, `LESSOPEN`, `SSH_ASKPASS`, `MAKEFLAGS` and others.
+- **Claude Code hook and Codex rules.** The hook runs for every tool call, also in brokered sessions, and blocks anything it can't read or parse. It:
   - removes quoting before matching;
   - refuses indirection: `$VAR` as the command, `eval`, `xargs`, `source`;
   - refuses environment stripping: `env -i`, `env -u`, `unset` of a marker variable;

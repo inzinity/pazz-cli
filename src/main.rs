@@ -10,6 +10,8 @@ mod guard;
 mod launch;
 mod manifest;
 mod ops;
+#[cfg(unix)]
+mod peer;
 mod runner;
 mod store;
 mod vault;
@@ -48,6 +50,10 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    // the hook runs outside any sandbox for every tool call, including in brokered sessions
+    if matches!(cli.cmd, Some(Cmd::Hook)) {
+        return guard::hook();
+    }
     // the agent's own OS account has no vaults: everything goes through the user's broker
     #[cfg(unix)]
     if let Some(sock) = std::env::var_os("PAZZ_BROKER") {
@@ -390,7 +396,19 @@ fn run() -> Result<()> {
             allow_env,
             socket,
             no_hosted,
-        }) => broker::serve(&users, &allow, confirm, include_parents, &allow_env, socket, no_hosted),
+            session,
+            lock_on_exit,
+        }) => broker::serve(broker::Options {
+            users,
+            allow,
+            confirm,
+            include_parents,
+            allow_env,
+            socket,
+            no_hosted,
+            session,
+            lock_on_exit,
+        }),
         #[cfg(unix)]
         Some(Cmd::Claude { allow_env, args }) => launch::run(launch::Kind::Claude, &allow_env, &args),
         #[cfg(unix)]

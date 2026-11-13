@@ -336,3 +336,82 @@ fn a_directory_named_like_an_environment_does_not_widen_the_broker() {
     );
     assert!(!r.ok && !r.out.contains("prod-db"), "{} {}", r.out, r.err);
 }
+
+#[test]
+fn a_directory_named_like_an_environment_cannot_write_to_it_either() {
+    let e = seeded();
+    e.ok(&["--env", "prod", "insert", "db-url"], Some("prod-db"));
+    std::fs::create_dir_all(e.dir("proj/app/@prod")).unwrap();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let d = e.dir("proj/app/@prod");
+    for args in [
+        &["insert", "-f", "db-url"][..],
+        &["generate", "-q", "-f", "db-url"],
+        &["rm", "-f", "db-url"],
+        &["info", "db-url"],
+        &["ls"],
+    ] {
+        let r = agent(&e, &b, &d, args);
+        assert!(!r.ok && r.err.contains("@environment"), "{args:?}: {}", r.err);
+    }
+    assert_eq!(e.ok(&["--env", "prod", "show", "db-url"], None), "prod-db");
+}
+
+#[test]
+fn a_directory_that_maps_to_the_whole_vault_is_never_served() {
+    let e = seeded();
+    // $HOME itself; a directory outside $HOME behaves the same way (empty scope)
+    let b = Broker::start(&e, &me(), &[&e.home]);
+    for args in [&["ls"][..], &["find", "secret"], &["rm", "-f", "proj/other/other-key"]] {
+        let r = agent(&e, &b, &e.home, args);
+        assert!(!r.ok && r.err.contains("whole vault"), "{args:?}: {}", r.err);
+    }
+    let outside = tempfile::tempdir().unwrap();
+    let b = Broker::start(&e, &me(), &[outside.path()]);
+    let r = agent(&e, &b, outside.path(), &["ls"]);
+    assert!(!r.ok && r.err.contains("whole vault"), "{}", r.err);
+    assert!(e.store().join("proj/other/other-key.age").is_file());
+}
+
+#[test]
+fn a_scope_name_on_a_subdirectory_cannot_leave_the_served_scope() {
+    let e = seeded();
+    e.run(&e.dir("proj/app/api"), &["scope", "set", "elsewhere"], None);
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let r = agent(&e, &b, &e.dir("proj/app/api"), &["insert", "x"]);
+    assert!(!r.ok && r.err.contains("outside the served scope"), "{}", r.err);
+    assert!(!e.store().join("elsewhere/x.age").exists());
+}
+
+#[test]
+fn a_session_broker_answers_only_its_own_process_tree() {
+    let e = seeded();
+    // this test process is the session: the agent helper runs as its child
+    let mine = std::process::id().to_string();
+    let b = Broker::start_with(&e, &me(), &[&e.dir("proj/app")], &["--session", &mine]);
+    assert!(agent(&e, &b, &e.dir("proj/app"), &["ls"]).ok);
+    // another session's broker: we are not its descendant
+    let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let theirs = other.id().to_string();
+    let b = Broker::start_with(&e, &me(), &[&e.dir("proj/app")], &["--session", &theirs]);
+    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "true"]);
+    assert!(!r.ok && r.err.contains("another agent session"), "{}", r.err);
+    let _ = other.kill();
+    let _ = other.wait();
+}
+
+#[test]
+fn a_session_broker_stops_and_removes_its_socket_when_the_session_ends() {
+    let e = seeded();
+    let mut session = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = session.id().to_string();
+    let mut b = Broker::start_with(&e, &me(), &[&e.dir("proj/app")], &["--session", &pid]);
+    let _ = session.kill();
+    let _ = session.wait();
+    let t = Instant::now();
+    while b.child.try_wait().unwrap().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(5), "broker outlived its session");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!b.sock.exists());
+}

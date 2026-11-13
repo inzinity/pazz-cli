@@ -315,6 +315,39 @@ pub fn env_allowed(name: &str) -> bool {
         "PIP_EXTRA_INDEX_URL",
         "PIP_CONFIG_FILE",
         "AI_AGENT",
+        // configuration files or helpers that a tool loads and runs
+        "PHPRC",
+        "PHP_INI_SCAN_DIR",
+        "AWS_CONFIG_FILE",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "JAVA_HOME",
+        "TF_CLI_CONFIG_FILE",
+        "VIMINIT",
+        "EXINIT",
+        "MYVIMRC",
+        "LESSOPEN",
+        "LESSCLOSE",
+        "SSH_ASKPASS",
+        "SUDO_ASKPASS",
+        "GIT_ASKPASS",
+        "GNUPGHOME",
+        "R_PROFILE",
+        "R_PROFILE_USER",
+        "R_ENVIRON",
+        "R_ENVIRON_USER",
+        "GEMRC",
+        "IRBRC",
+        "NODE_REPL_EXTERNAL_MODULE",
+        "DENO_DIR",
+        // exact names only: their prefixes also carry legitimate tokens (YARN_NPM_AUTH_TOKEN, …)
+        "YARN_YARN_PATH",
+        "YARN_RC_FILENAME",
+        "YARN_PLUGINS",
+        "MAKEFLAGS",
+        "MFLAGS",
+        "RUSTUP_TOOLCHAIN",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC",
     ];
     const PREFIX: &[&str] = &[
         "LUA_INIT",
@@ -346,10 +379,20 @@ pub fn env_allowed(name: &str) -> bool {
 }
 
 /// PreToolUse hook entry: reads the tool call as JSON on stdin; exit 2 blocks it and tells the agent why.
+/// Anything it can't read or parse is blocked too: agents treat other failures as "allowed".
 pub fn hook() -> Result<()> {
     let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input)?;
-    let v: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+    let v: Value = match std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(anyhow::Error::from)
+        .and_then(|_| Ok(serde_json::from_str(&input)?))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("pazz guard: could not read the tool call ({e}); blocked");
+            std::process::exit(2);
+        }
+    };
     let mut texts = Vec::new();
     collect_strings(&v["tool_input"], &mut texts);
     for t in texts {

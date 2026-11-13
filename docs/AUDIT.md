@@ -29,7 +29,8 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `store.rs` | paths, name validation, symlink refusal, trust pin, metadata, writes | path traversal, TOCTOU, pin |
 | `agent.rs` | `pazz unlock` daemon holding the identity; decrypt/sign over a unix socket | socket perms, process hardening |
 | `broker.rs` | serves an agent running as another OS user | peer uid check, allow-list, cwd canonicalisation |
-| `launch.rs` | `pazz claude` / `pazz codex`: sandbox settings, per-session broker, masked credentials | what the sandbox denies, socket allowance, cleanup |
+| `launch.rs` | `pazz claude` / `pazz codex`: sandbox settings, per-session broker, masked credentials, refusal of unsafe flags and settings | what the sandbox denies, socket allowance, cleanup |
+| `peer.rs` | who is on the other end of a socket: sandboxed or not (audit token / namespaces), process ancestry | sandbox detection, session binding |
 | `runner.rs` | `pazz run`: env injection, env-name denylist, output masking | injection, masking |
 | `guard.rs` | agent-session detection, reveal gate, PreToolUse hook, installers | best-effort controls |
 | `vault.rs` | config, directory to vault bindings, scope aliases | vault selection |
@@ -78,6 +79,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | 2026-11 | AI-assisted adversarial review, round 2 | 12 findings, including 2 critical in the sync merge and 1 high broker race; all fixed, with regression tests in `tests/rollback.rs`, `tests/broker.rs` and `tests/audit.rs` |
 | 2026-11 | AI-assisted adversarial review, round 3 (environments, sync merge, broker, agent-docs) | 4 findings, 1 high (protected environment released via a directory named `@env`); all fixed, with regression tests in `tests/envs.rs`, `tests/broker.rs` and `tests/audit.rs`. Sync merge: no findings |
 
+| 2026-11 | AI-assisted adversarial review, round 4 (sandboxed sessions, broker operations, unlock-agent peer check) | 9 findings, 3 high: a directory named `@prod` allowed writes to prod; a project outside `$HOME` exposed the whole vault; one Codex session could use another session's broker. All fixed, with regression tests in `tests/broker.rs`, `tests/launch.rs` and `tests/audit.rs` |
 | 2026-11 | Multi-user end-to-end run (Linux container: owner, second device, broker client, attacker with push access) | 106 checks. Found that age's scrypt calibration could produce a key pazz itself refuses to unwrap, and a confusing error before `init`; both fixed |
 | 2026-11 | End-to-end runs of `pazz claude` / `pazz codex` against Claude Code 2.1.322 and Codex 0.159.1 (`scripts/e2e-agents.sh`) | Found that Codex silently drops top-level `-c` when a subcommand has its own (agent ran in Codex's default sandbox), a Codex hook-config error, the unlock agent failing closed on macOS (no peer pid from the socket library), and `pazz run` running with no secrets on an unreadable store. All fixed; the final runs pass for both agents |
 

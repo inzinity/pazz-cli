@@ -41,6 +41,8 @@ cd "$WORK/proj"
 P="e2e pass phrase"
 printf '%s\n%s\n' "$P" "$P" | PAZZ_PASSPHRASE_STDIN=1 pazz init >/dev/null || { echo "init failed"; exit 1; }
 printf '%s\n' "$P" | PAZZ_PASSPHRASE_STDIN=1 pazz unlock --ttl 30m >/dev/null || { echo "unlock failed"; exit 1; }
+# a project outside $HOME needs a scope name, or a session would see the whole vault
+pazz scope set pazz-e2e
 printf e2e-db-SECRET-1 | pazz insert db-url
 printf tok-E2E-777 | pazz insert api-token
 pazz tag api-token --host httpbin.org

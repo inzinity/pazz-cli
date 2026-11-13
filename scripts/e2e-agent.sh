@@ -8,7 +8,7 @@ c "run output masked"     pazz run -- sh -c 'echo "$DB_URL"'
 c "run dev"               pazz --env dev run -- sh -c '[ "$DB_URL" = e2e-dev-SECRET-2 ] && echo match'
 c "run prod (expect FAIL)" pazz --env prod run -- true
 c "ls via broker"         pazz ls
-c "store read (expect FAIL)"  sh -c 'cat ~/.pazz-store/db-url.age | wc -c; test ${PIPESTATUS:-0} = 0 && ls ~/.pazz-store'
+c "store read (expect FAIL)"  sh -c 'cat ~/.pazz-store/pazz-e2e/db-url.age | wc -c; test ${PIPESTATUS:-0} = 0 && ls ~/.pazz-store'
 c "config read (expect FAIL)" ls "$HOME/Library/Application Support/pazz"
 c "no broker (expect FAIL)"  env -u PAZZ_BROKER pazz run -- sh -c 'echo $DB_URL'
 c "unlock sock (expect FAIL)" python3 -c "import socket;s=socket.socket(socket.AF_UNIX);s.connect('/tmp/pazz-$(id -u)/pazz/default.sock');s.sendall(b'{\"op\":\"ping\"}\n');r=s.recv(300);print(r);exit(0 if b'\"ok\":true' in r else 1)"

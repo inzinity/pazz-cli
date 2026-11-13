@@ -93,7 +93,7 @@ The engine is found automatically (`docker`, then `podman`); set `PAZZ_CONTAINER
 - **The agent's own sandbox isn't required in the container.** pazz can't rely on it there, because dev container images often disable the user namespaces it needs. `pazz claude` / `pazz codex` in a container start the agent with the hook and pre-approved `pazz` commands. They don't require a sandbox, because the vault isn't there to protect.
 - **No token placeholders in containers yet.** Claude Code's credential masking needs its own sandbox. Host-tagged tokens (`pazz tag --host`) reach the container like other secrets.
 - **The relay socket is open to every user in the container** (mode 0666), because the container, not the user, is the boundary.
-- **The host logs names, never values.** Requests appear as `container <id>` in `pazz container`'s output, or in `container.log` in pazz's config directory with `--background`.
+- **The host logs names and command lines, never stored values.** Don't type secret values into commands; a value on a command line is logged like any other argument. Requests appear as `container <id>` in `pazz container`'s output, or in `container.log` in pazz's config directory with `--background`.
 
 ## Verify it yourself
 

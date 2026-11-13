@@ -62,8 +62,10 @@ HOST=$!
 for _ in $(seq 1 100); do in_c 'test -S /tmp/pazz-relay/broker.sock' && break; sleep 0.2; done
 
 echo "== checks inside the container"
-D="run gets the shared value";         ok in_c '[ "$(pazz run -- sh -c "printf %s \"\$DB_URL\"" )" = "***" ] && pazz run -- sh -c "[ \"\$DB_URL\" = e2e-db-SECRET-1 ]"'
-D="--env dev";                         ok in_c 'pazz --env dev run -- sh -c "[ \"\$DB_URL\" = e2e-dev-SECRET-2 ]"'
+# expected values go into files, so no value appears on a command line (the host logs those)
+"$ENGINE" exec "$NAME" sh -c 'printf e2e-db-SECRET-1 > /tmp/want-shared && printf e2e-dev-SECRET-2 > /tmp/want-dev'
+D="run gets the shared value";         ok in_c '[ "$(pazz run -- sh -c "printf %s \"\$DB_URL\"" )" = "***" ] && pazz run -- sh -c "[ \"\$DB_URL\" = \"\$(cat /tmp/want-shared)\" ]"'
+D="--env dev";                         ok in_c 'pazz --env dev run -- sh -c "[ \"\$DB_URL\" = \"\$(cat /tmp/want-dev)\" ]"'
 D="--env prod refused";                no in_c 'pazz --env prod run -- true'
 D="ls shows this project only";        ok in_c 'pazz ls | grep -q pazz-e2e-container/db-url'
 D="generate, then visible on host";    ok in_c 'pazz generate -q made-in-container'

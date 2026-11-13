@@ -120,7 +120,7 @@ What the manifest guarantees:
 - **Hardening:**
   - The broker never prompts for passphrases.
   - Requests are capped at 64 KiB, with a 5-second total deadline and a write timeout.
-  - Every release is logged with names only, never values.
+  - Every release is logged with the secret names and the command line it was for, never a stored value. A value someone types into a command line does appear there, as it would in shell history.
   - `--confirm` requires approval on the broker's terminal.
 
 ### Leak guards for agents running as you (best effort)

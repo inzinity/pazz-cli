@@ -58,6 +58,21 @@ Most tools for secrets and agents fall into one of three groups. pazz takes the 
 
 Where others are ahead, honestly: established managers are audited, have teams, SSO and short-lived credentials, and Infisical's proxy keeps tokens away from any agent, not only Claude Code. pazz is young and unaudited. If you need those things today, use them. If you want agents to work with real secrets on your own machines, with nothing to sign up for and boundaries the agent can't talk its way past, that's what pazz is for. More detail in [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md).
 
+## Where pazz fits
+
+The same vault and the same rules wherever the agent runs:
+
+| Where | How | What the agent gets |
+|---|---|---|
+| **Your laptop** | `pazz claude`, `pazz codex` | Its OS sandbox; this project's secrets through a per-session broker, never the vault or key |
+| **A dev container** | `pazz container` | This project's secrets over the container engine; the vault and key stay on your machine |
+| **CI** | `pazz deploy run -- ./deploy.sh` | One folder's values for one job, from an expiring, read-only token |
+| **Servers and Kubernetes** | `pazz deploy serve` as a sidecar | One folder through a socket; the sidecar holds the token, the agent never does |
+| **A team** | one git vault, keys per person | Readers chosen per folder or environment; every change signed; sync catches tampering |
+| **Many agents** | one session or token each | Each limited to its own project or folder, and revocable on its own |
+
+Guides: [sandboxed agents](docs/sandboxed-agents.md), [dev containers](docs/dev-containers.md), [deployed agents and CI](docs/deployed-agents.md).
+
 ## Goals
 
 1. **An agent can use a secret without seeing it.** Values reach the commands that need them, never the conversation, which goes to the model provider.

@@ -81,7 +81,7 @@ Where others are ahead, honestly: established managers are audited, have teams, 
 | ✅ | A developer's own machines (macOS, Linux) | Built for this. |
 | ✅ | Claude Code and Codex on your machine | Sandboxed sessions, verified end to end with both agents. |
 | ✅ | Dev containers on your machine | Verified with podman on macOS; same code on Linux; Windows through WSL2. |
-| ✅ | Deployed agents, CI, cloud dev environments | Verified with real containers (sidecar + agent); not yet in a Kubernetes cluster. |
+| ✅ | Deployed agents, CI, cloud dev environments | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. |
 | ✅ | Small teams sharing a vault | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
 | ⚠️ | Enterprise teams | No SSO, central policy, central audit log, offboarding workflow or independent audit yet. Use an enterprise secrets manager; pazz may later front one for agents. |
 | ❌ | Native Windows (outside WSL2) | Builds, but isn't tested or reviewed. |

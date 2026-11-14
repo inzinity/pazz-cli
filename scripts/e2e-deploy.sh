@@ -22,11 +22,12 @@ case "$(uname)" in Darwin) CFG="$HOME/Library/Application Support/pazz";; *) CFG
 
 WORK=$(mktemp -d "$HOME/pazz-e2e-deploy.XXXXXX")
 PROJ="$WORK/proj"; mkdir -p "$PROJ" "$WORK/bin" "$WORK/secret"
-SIDE="pazz-e2e-side-$$"; AGENT="pazz-e2e-agent-$$"; VOL="pazz-e2e-sock-$$"
+SIDE="pazz-e2e-side-$$"; AGENT="pazz-e2e-agent-$$"; VOL="pazz-e2e-sock-$$"; KPOD="pazz-e2e-kube-$$"
 FAILS=0
 cleanup() {
   "$ENGINE" rm -f "$SIDE" "$AGENT" >/dev/null 2>&1
   "$ENGINE" volume rm -f "$VOL" >/dev/null 2>&1
+  [ -f "$WORK/kube.yaml" ] && "$ENGINE" kube down "$WORK/kube.yaml" >/dev/null 2>&1
   "$PAZZ" lock --all >/dev/null 2>&1
   rm -rf ~/.pazz-store "$CFG" "/tmp/pazz-$(id -u)" "/tmp/pazz-broker-$(id -u)" "$WORK"
   echo "cleaned up"
@@ -76,6 +77,65 @@ D="rm refused (read-only)";            no agent 'pazz rm -f db-url'
 D="show refused";                      no agent 'pazz show db-url'
 D="agent has no token or vault";       no agent 'ls /vault /secrets; env | grep -q PAZZ_DEPLOY'
 D="sidecar log has no values";         no sh -c "\"$ENGINE\" logs \"$SIDE\" 2>&1 | grep -q SECRET"
+
+if "$ENGINE" kube --help >/dev/null 2>&1 && [[ $ENGINE == *podman* ]]; then
+  echo "== the Kubernetes example from docs/deployed-agents.md, with podman kube play"
+  # as documented, except: local images and binary, and the vault cloned from this machine
+  cat > "$WORK/kube.yaml" <<YAML
+apiVersion: v1
+kind: Secret
+metadata: { name: $KPOD-token }
+type: Opaque
+data: { token: $(base64 < "$WORK/secret/token" | tr -d '\n') }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: $KPOD }
+spec:
+  volumes:
+    - { name: vault, emptyDir: {} }
+    - { name: pazz-socket, emptyDir: {} }
+    - name: pazz-token
+      secret: { secretName: $KPOD-token }
+    - { name: vault-src, hostPath: { path: $HOME/.pazz-store, type: Directory } }
+    - { name: pazz-bin, hostPath: { path: $WORK/bin, type: Directory } }
+  initContainers:
+    - name: vault-checkout
+      image: docker.io/alpine/git
+      args: ["-c", "safe.directory=*", "clone", "--depth=1", "file:///src", "/vault"]
+      volumeMounts: [{ name: vault, mountPath: /vault }, { name: vault-src, mountPath: /src, readOnly: true }]
+  containers:
+    - name: pazz
+      image: $IMAGE
+      command: ["/opt/pazz/pazz"]
+      args: ["deploy", "serve", "--socket", "/run/pazz/broker.sock"]
+      env:
+        - { name: PAZZ_DIR, value: /vault }
+        - { name: PAZZ_DEPLOY_FILE, value: /secrets/token }
+      volumeMounts:
+        - { name: vault, mountPath: /vault, readOnly: true }
+        - { name: pazz-socket, mountPath: /run/pazz }
+        - { name: pazz-token, mountPath: /secrets, readOnly: true }
+        - { name: pazz-bin, mountPath: /opt/pazz, readOnly: true }
+    - name: agent
+      image: $IMAGE
+      command: ["sleep", "infinity"]
+      securityContext: { runAsUser: 1000, runAsGroup: 1000 }
+      env:
+        - { name: PAZZ_BROKER, value: /run/pazz/broker.sock }
+        - { name: PATH, value: "/opt/pazz:/usr/bin:/bin" }
+      volumeMounts:
+        - { name: pazz-socket, mountPath: /run/pazz }
+        - { name: pazz-bin, mountPath: /opt/pazz, readOnly: true }
+YAML
+  "$ENGINE" kube play "$WORK/kube.yaml" >/dev/null 2>"$WORK/kube.err" || { echo "  FAIL kube play: $(tail -2 "$WORK/kube.err")"; FAILS=$((FAILS+1)); }
+  kagent() { "$ENGINE" exec "$KPOD-agent" sh -c "$1"; }
+  for _ in $(seq 1 50); do kagent 'test -S /run/pazz/broker.sock' 2>/dev/null && break; sleep 0.2; done
+  D="kube: agent runs with the folder's values"; ok kagent 'pazz run -- sh -c "[ \"\$DB_URL\" = e2e-prod-SECRET-1 ]"'
+  D="kube: agent has no token or vault";        no kagent 'ls /vault /secrets'
+  D="kube: writes refused";                     no kagent 'pazz generate -q x'
+  "$ENGINE" kube down "$WORK/kube.yaml" >/dev/null 2>&1
+fi
 
 echo "== revoking"
 "$PAZZ" deploy rm e2e-prod >/dev/null 2>&1

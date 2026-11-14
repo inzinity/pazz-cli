@@ -1,26 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="300" height="120" viewBox="0 0 300 120" role="img" aria-label="pazz">
+<svg xmlns="http://www.w3.org/2000/svg" width="290" height="120" viewBox="0 0 290 120" role="img" aria-label="pazz">
   <title>pazz</title>
-  <defs>
-    <filter id="glow" x="-20%" y="-50%" width="140%" height="200%">
-      <feGaussianBlur stdDeviation="2.2" result="b"/>
-      <feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-    </filter>
-  </defs>
-  <!-- dark panel: the glow reads on light and dark pages alike -->
-  <rect width="300" height="120" rx="16" fill="#070B16"/>
-  <g fill="none" stroke="#2EE6FF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)">
-    <!-- a key-hole inside a bracket: secrets used by code, never shown -->
-    <path d="M36 26 H24 V94 H36 M66 26 H78 V94 H66"/>
-    <circle cx="51" cy="50" r="9"/>
-    <path d="M47 58 L44 78 H58 L55 58"/>
+  <!-- a password field showing only ***: secrets used, never shown -->
+  <rect x="10" y="44" width="72" height="44" rx="12" fill="none" stroke="#6D5CF6" stroke-width="6"/>
+  <path d="M29 60 V72 M23.8 63 L34.2 69 M23.8 69 L34.2 63 M46 60 V72 M40.8 63 L51.2 69 M40.8 69 L51.2 63 M63 60 V72 M57.8 63 L68.2 69 M57.8 69 L68.2 63" fill="none" stroke="#6D5CF6" stroke-width="3.5" stroke-linecap="round"/>
+  <g fill="none" stroke="#6D5CF6" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
     <path d="M100 104 V54 Q100 46 108 46 H122 Q130 46 130 54 V78 Q130 86 122 86 H100"/>
     <path d="M144 46 H164 Q172 46 172 54 V86 M172 66 H152 Q144 66 144 74 V78 Q144 86 152 86 H172"/>
     <!-- zz: one top line and one bottom line shared by both letters -->
     <path d="M188 46 H272 M228 46 L188 86 M272 46 L232 86 M188 86 H272"/>
   </g>
   <!-- data out along the top, back along the bottom -->
-  <g fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-dasharray="10 94" filter="url(#glow)">
-    <path d="M188 46 H272"><animate attributeName="stroke-dashoffset" values="10;-84" dur="1.4s" repeatCount="indefinite"/></path>
-    <path d="M272 86 H188"><animate attributeName="stroke-dashoffset" values="10;-84" dur="1.4s" begin="-0.7s" repeatCount="indefinite"/></path>
+  <g fill="none" stroke="#22D3EE" stroke-width="6" stroke-linecap="round" stroke-dasharray="8 96">
+    <path d="M188 46 H272"><animate attributeName="stroke-dashoffset" values="8;-84" dur="1.6s" repeatCount="indefinite"/></path>
+    <path d="M272 86 H188"><animate attributeName="stroke-dashoffset" values="8;-84" dur="1.6s" begin="-0.8s" repeatCount="indefinite"/></path>
   </g>
 </svg>

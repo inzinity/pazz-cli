@@ -426,3 +426,88 @@ fn needs_is_looked_up_within_the_project_only() {
     let r = app(&e, &["needs"], None, &[]);
     assert!(!r.ok && r.err.contains("no .pazz-needs"), "{}", r.err);
 }
+
+#[test]
+fn mv_and_cp_never_destroy_what_they_land_on() {
+    let e = Env::ready();
+    e.ok(&["insert", "foo"], Some("one"));
+    e.ok(&["insert", "bar"], Some("two"));
+    assert!(e.fail(&["mv", "foo", "foo"], None).contains("already there"));
+    assert_eq!(e.ok(&["show", "foo"], None).trim(), "one");
+    assert!(e.fail(&["cp", "foo", "bar"], None).contains("use -f"));
+    assert_eq!(e.ok(&["show", "bar"], None).trim(), "two");
+    e.ok(&["cp", "-f", "foo", "bar"], None);
+    assert_eq!(e.ok(&["show", "bar"], None).trim(), "one");
+}
+
+#[test]
+fn rm_never_reaches_into_a_parent_scope_by_accident() {
+    let e = Env::ready();
+    e.ok(&["insert", "/proj/shared1"], Some("everyone's"));
+    let err = e.fail(&["rm", "-f", "shared1"], None);
+    assert!(
+        err.contains("isn't in this scope") && err.contains("/proj/shared1"),
+        "{err}"
+    );
+    assert!(e.fail(&["mv", "shared1", "mine"], None).contains("isn't in this scope"));
+    e.ok(&["cp", "shared1", "mine"], None);
+    e.ok(&["rm", "-f", "/proj/shared1"], None);
+    assert_eq!(e.ok(&["show", "mine"], None).trim(), "everyone's");
+}
+
+#[test]
+fn an_empty_insert_stores_nothing() {
+    let e = Env::ready();
+    assert!(e.fail(&["insert", "x"], Some("")).contains("no value"));
+    assert!(!e.store().join("proj/app/x.age").exists());
+}
+
+#[test]
+fn a_vault_that_fails_verification_never_lists_as_empty() {
+    let e = Env::ready();
+    e.ok(&["insert", "x"], Some("v"));
+    let f = e.store().join(".age-recipients");
+    let t = fs::read_to_string(&f).unwrap();
+    fs::write(
+        &f,
+        t + "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq\n",
+    )
+    .unwrap();
+    assert!(e.fail(&["ls"], None).contains("trust"));
+    assert!(e.fail(&["find", "x"], None).contains("trust"));
+}
+
+#[test]
+fn a_dotenv_file_holds_shared_values_whatever_the_default_environment() {
+    let e = Env::ready();
+    e.ok(&["env", "set", "dev"], None);
+    fs::write(e.dir("proj/app/.env"), "DB_URL=shared\n").unwrap();
+    e.ok(&["import"], None);
+    assert!(e.store().join("proj/app/db-url.age").exists());
+    assert!(!e.store().join("proj/app/@dev/db-url.age").exists());
+}
+
+#[test]
+fn a_change_git_couldnt_commit_survives_sync() {
+    let e = Env::ready();
+    let remote = e.dir("remote.git");
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    git(&e.home, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    git(&e.store(), &["remote", "add", "origin", remote.to_str().unwrap()]);
+    e.ok(&["insert", "x"], Some("v1"));
+    e.ok(&["sync"], None);
+    // commits start failing (say, signing that can't run): the change is kept and reported
+    git(&e.store(), &["config", "commit.gpgsign", "true"]);
+    git(&e.store(), &["config", "gpg.program", "false"]);
+    let r = app(&e, &["insert", "-f", "x"], Some("v2"), &[]);
+    assert!(r.ok && r.err.contains("could not commit"), "{}", r.err);
+    let r = app(&e, &["sync"], None, &[]);
+    assert!(!r.ok && r.err.contains("couldn't commit"), "{}", r.err);
+    assert_eq!(e.ok(&["show", "x"], None).trim(), "v2");
+}

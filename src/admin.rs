@@ -220,7 +220,7 @@ pub fn init(
         if recipients.is_empty() {
             bail!("-p requires --recipient");
         }
-        let sub = store::target(&sub)?;
+        let sub = store::target_without_env(&sub)?;
         store::check_pin()?;
         // always keep our own key so re-encrypting can't lock us out
         let own = std::fs::read_to_string(store::pubkey_path()).context("no identity; run `pazz init`")?;
@@ -302,6 +302,10 @@ pub fn sync(all: bool, prefer: Option<Side>) -> Result<()> {
         let name = t.name.clone();
         vault::use_vault(t);
         if !store::store_dir().join(".git").exists() {
+            eprintln!("{name}: not a git repository; nothing to sync");
+            if !all {
+                failed.push(name);
+            }
             continue;
         }
         if let Err(e) = sync_one(prefer) {
@@ -437,6 +441,13 @@ pub fn sync_one(prefer: Option<Side>) -> Result<()> {
     }
     store::git_setup()?;
     let local = manifest::load()?;
+    // a change whose commit failed earlier would block the rebase and then be reset away
+    if store::pending_changes() {
+        store::commit("changes not committed earlier");
+        if store::pending_changes() {
+            bail!("the vault has changes git couldn't commit; see `pazz git status`, commit them, then sync");
+        }
+    }
     git_out(&["fetch", "-q"])?;
     if git_out(&["rev-parse", "--verify", "-q", "@{u}"]).is_err() {
         // first push of this vault

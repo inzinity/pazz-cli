@@ -94,7 +94,7 @@ pub fn add(name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()
     if list().iter().any(|(n, _, _)| n == name) {
         bail!("deployment {name} exists; remove it first with `pazz deploy rm {name}`");
     }
-    let folder = store::target(path)?;
+    let folder = store::target_without_env(path)?;
     if folder.is_empty() {
         bail!("a deployment gets one folder, never the whole vault");
     }
@@ -102,56 +102,70 @@ pub fn add(name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()
     if out.is_none() && !std::io::stdout().is_terminal() {
         bail!("give --out <file> for the token (it is printed only to a terminal)");
     }
-    if let Some(o) = &out
-        && o.exists()
-    {
-        bail!("{} exists; choose another file for the token", o.display());
-    }
-    let id = age::x25519::Identity::generate();
-    // its own file, if it has one; otherwise a file with just this key, so the folder keeps
-    // following its parent's members (see store::recipient_lines)
-    let (file, text) = store::folder_recipients(&folder)?;
-    let text = if file == store::store_dir().join(&folder).join(store::RECIPIENTS) {
-        text.trim_end().to_string() + "\n"
-    } else {
-        String::new()
-    };
-    let text = format!("{text}{MARK}{name}\n{}\n", id.to_public());
-    store::set_folder_recipients(&folder, &text)?;
-    store::commit(&format!("deploy {name}: may read {folder}"));
-    let signers = std::fs::read_to_string(store::store_dir().join(store::SIGNERS))?
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(String::from)
-        .collect();
-    let token = Zeroizing::new(format!(
-        "{TOKEN_PREFIX}{}",
-        B64.encode(serde_json::to_vec(&Token {
-            name: name.into(),
-            folder: folder.clone(),
-            key: id.to_string().expose_secret().to_string(),
-            signers,
-            floor: crate::manifest::load()?.clock,
-            until: (days > 0).then(|| store::today() + i64::from(days)),
-        })?)
-    ));
-    match &out {
-        Some(o) => {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut f = std::fs::OpenOptions::new()
+    // the token file is created before the vault changes: a deployment whose token couldn't be
+    // written would exist with no way to use it
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut token_file = match &out {
+        Some(o) => Some(
+            std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
-                .open(o)?;
+                .open(o)
+                .with_context(|| format!("can't create {} for the token (it must not exist yet)", o.display()))?,
+        ),
+        None => None,
+    };
+    let made = (|| -> Result<Zeroizing<String>> {
+        let id = age::x25519::Identity::generate();
+        // its own file, if it has one; otherwise a file with just this key, so the folder keeps
+        // following its parent's members (see store::recipient_lines)
+        let (file, text) = store::folder_recipients(&folder)?;
+        let text = if file == store::store_dir().join(&folder).join(store::RECIPIENTS) {
+            text.trim_end().to_string() + "\n"
+        } else {
+            String::new()
+        };
+        let text = format!("{text}{MARK}{name}\n{}\n", id.to_public());
+        store::set_folder_recipients(&folder, &text)?;
+        store::commit(&format!("deploy {name}: may read {folder}"));
+        let signers = std::fs::read_to_string(store::store_dir().join(store::SIGNERS))?
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(String::from)
+            .collect();
+        Ok(Zeroizing::new(format!(
+            "{TOKEN_PREFIX}{}",
+            B64.encode(serde_json::to_vec(&Token {
+                name: name.into(),
+                folder: folder.clone(),
+                key: id.to_string().expose_secret().to_string(),
+                signers,
+                floor: crate::manifest::load()?.clock,
+                until: (days > 0).then(|| store::today() + i64::from(days)),
+            })?)
+        )))
+    })();
+    let token = match made {
+        Ok(t) => t,
+        Err(e) => {
+            if let Some(o) = &out {
+                let _ = std::fs::remove_file(o);
+            }
+            return Err(e);
+        }
+    };
+    match (&mut token_file, &out) {
+        (Some(f), Some(o)) => {
             f.write_all(token.as_bytes())?;
             eprintln!(
                 "[pazz] token for {name} written to {} (shown nowhere else)",
                 o.display()
             );
         }
-        None => println!("{}", token.as_str()),
+        _ => println!("{}", token.as_str()),
     }
     eprintln!(
         "[pazz] deployment {name} may read {folder}, and nothing else{}. Next:",
@@ -299,6 +313,7 @@ pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
         session: None,
         map: Vec::new(),
         fixed: Some(t.folder.clone()),
+        vault: None,
     };
     let dir = socket.parent().context("bad socket path")?;
     std::fs::create_dir_all(dir)?;

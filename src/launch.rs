@@ -296,7 +296,8 @@ fn start_broker(
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(std::env::current_exe()?);
-    c.args(["broker", "--for", &unsafe { libc::getuid() }.to_string(), "--allow"])
+    c.args(["--vault", &vault::current().name])
+        .args(["broker", "--for", &unsafe { libc::getuid() }.to_string(), "--allow"])
         .arg(project)
         .arg("--socket")
         .arg(sock)

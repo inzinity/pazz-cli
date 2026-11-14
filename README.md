@@ -32,15 +32,13 @@ pazz claude                      # Claude Code in its sandbox; pazz is its only 
 pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out as ***
 ```
 
-- **Encrypted and signed.** Every secret is an [age](https://age-encryption.org) file, listed in an Ed25519-signed manifest that catches tampering, rollback and silent deletion. It all lives in a git repo you own.
-- **Scoped by directory.** Secrets belong to the project that uses them. Child directories inherit them; sibling projects never see each other's.
-- **Environments.** `dev`, `test` and `prod` values live side by side, and `prod` can be kept away from agents entirely.
-- **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can find, use, create and store this project's secrets without being shown a value, and never reaches the vault or the key.
-- **The whole lifecycle without a value in the chat.** The agent moves `.env` files into the vault (`pazz import`), asks you for a key it needs in a dialog it can't read (`pazz request`), and uses only what a command needs (`pazz run --only`). A prompt guard stops you pasting a credential into the chat by mistake.
-- **Finds leaks for real.** `pazz scan` looks for your actual stored values, not patterns, in project files, staged commits and agent transcripts.
-- **Dev containers.** `pazz container` serves a project's secrets to its dev container; the vault and key never enter it.
-- **Deployed agents and CI.** `pazz deploy` gives a server, pod or CI job a read-only machine key for exactly one folder.
-- **Synced with git** across your machines, with conflicts detected rather than silently merged, and recoverable without pazz.
+- **Agents use secrets without being shown them, enforced rather than requested.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where the vault, the key and the unlock socket are out of reach and a per-session broker is the only way to secrets. Commands get values; the conversation doesn't.
+- **Production stays yours.** `dev`, `test` and `prod` live side by side, and protected environments (`prod` by default) are refused to agents, including the shared values `prod` would inherit.
+- **The whole lifecycle, no value in the chat.** The agent finds, uses, generates and stores secrets, moves `.env` files into the vault (`pazz import`), and asks you for a key it needs in a dialog it can't read (`pazz request`). A prompt guard stops you pasting a credential by mistake, and `--confirm` lets you approve each release.
+- **Finds real leaks.** `pazz scan` looks for your actual stored values, and their encodings, in project files, staged commits and agent transcripts, not for patterns that merely look secret.
+- **Nothing to sign up for.** Your secrets are plain [age](https://age-encryption.org) files in a git repo you own, recoverable without pazz. An Ed25519-signed manifest catches tampering, rollback and silent deletion on every sync.
+- **Organised like your code.** Secrets belong to the directory (project) that uses them, with environments and separate vaults per client; sibling projects never see each other's.
+- **One model everywhere.** The same rules on your laptop, in dev containers (`pazz container`, the key stays on the host) and in deployments, CI and Kubernetes (`pazz deploy`: a read-only, expiring key for one folder).
 
 ## Why pazz
 

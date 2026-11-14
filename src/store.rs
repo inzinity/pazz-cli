@@ -85,6 +85,16 @@ pub fn target(name: &str) -> Result<String> {
     Ok(n)
 }
 
+/// Like `target`, but never puts the entry under the directory's default environment: for folders
+/// (`deploy add --path`, `init -p`), where an environment must be explicit.
+pub fn target_without_env(name: &str) -> Result<String> {
+    let saved = crate::envs::current();
+    crate::envs::set(None);
+    let t = target(name);
+    crate::envs::set(saved);
+    t
+}
+
 /// Read lookup: nearest scope wins, falling back through parent scopes to the store root.
 pub fn resolve(name: &str) -> Result<String> {
     if name.starts_with('/') {
@@ -735,19 +745,34 @@ pub fn git(args: &[&str]) -> Result<bool> {
         .success())
 }
 
+/// Commits whatever changed. The change itself is already on disk and signed; a failed commit
+/// (e.g. a git hook or commit signing that can't run) is reported, and `sync` commits it later.
 pub fn commit(msg: &str) {
-    if store_dir().join(".git").exists() {
-        let q = |a: &[&str]| {
-            let _ = Command::new("git")
-                .arg("-C")
-                .arg(store_dir())
-                .args(a)
-                .stdout(std::process::Stdio::null())
-                .status();
-        };
-        q(&["add", "-A"]);
-        q(&["commit", "-q", "-m", msg]);
+    if !store_dir().join(".git").exists() {
+        return;
     }
+    let git = |a: &[&str]| Command::new("git").arg("-C").arg(store_dir()).args(a).output();
+    let _ = git(&["add", "-A"]);
+    if pending_changes() {
+        match git(&["commit", "-q", "-m", msg]) {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => eprintln!(
+                "pazz: the change is saved but git could not commit it ({}); `pazz sync` will commit it, or see `pazz git status`",
+                crate::guard::clean(String::from_utf8_lossy(&o.stderr).trim())
+            ),
+            Err(e) => eprintln!("pazz: the change is saved but git could not commit it ({e})"),
+        }
+    }
+}
+
+/// Changes in the vault's working tree that aren't committed yet.
+pub fn pending_changes() -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(store_dir())
+        .args(["status", "--porcelain"])
+        .output()
+        .is_ok_and(|o| !o.stdout.is_empty())
 }
 
 /// Plaintext sidecar (`<name>.meta`) so agents can discover secrets without decrypting.

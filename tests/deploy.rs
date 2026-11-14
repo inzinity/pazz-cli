@@ -410,3 +410,23 @@ fn a_checkout_older_than_the_token_is_refused() {
     let r = on(&m, &token, &["deploy", "run", "--", "true"], &[]);
     assert!(!r.ok && r.err.contains("rolled back"), "{}", r.err);
 }
+
+#[test]
+fn a_token_file_that_cant_be_written_leaves_no_deployment_behind() {
+    let e = seeded();
+    let bad = e.dir("missing-dir/app.token");
+    let err = e.fail(
+        &[
+            "deploy",
+            "add",
+            "app-prod",
+            "--path",
+            "@prod",
+            "--out",
+            bad.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert!(err.contains("can't create"), "{err}");
+    assert!(!e.ok(&["deploy", "ls"], None).contains("app-prod"));
+}

@@ -124,15 +124,10 @@ fn read(file: &Path) -> Result<(Option<String>, Pairs)> {
 fn report(file: &Path, env: &Option<String>, done: &[String], skipped: &[String], dry: bool) {
     let verb = if dry { "would import" } else { "imported" };
     eprintln!(
-        "[pazz] {} {verb} {} into {}{}",
+        "[pazz] {} {verb} {}{}:",
         file.display(),
         done.len(),
-        if store::scope_prefix().is_empty() {
-            "/"
-        } else {
-            "this scope"
-        },
-        env.as_ref().map(|e| format!(" (@{e})")).unwrap_or_default()
+        env.as_ref().map(|e| format!(" into @{e}")).unwrap_or_default()
     );
     for n in done {
         eprintln!("  {}", guard::clean(n));
@@ -156,10 +151,12 @@ pub fn import(files: &[std::path::PathBuf], force: bool, dry: bool) -> Result<()
         let mut writes = Vec::new();
         for (k, v) in &pairs {
             let n = secret_name(k);
-            let t = ops::scoped(store::target(&match &env {
-                Some(e) => format!("@{e}/{n}"),
-                None => n.clone(),
-            })?)?;
+            // `.env` holds shared values and `.env.<env>` that environment, whatever this
+            // directory's default environment is (as through the broker)
+            let t = ops::scoped(match &env {
+                Some(e) => store::target(&format!("@{e}/{n}"))?,
+                None => store::target_without_env(&n)?,
+            })?;
             if guard::agent_session() {
                 envs::check_shared_write(&t)?;
             }
@@ -199,19 +196,28 @@ pub fn import_via(sock: &Path, files: &[std::path::PathBuf], force: bool, dry: b
             report(file, &env, &names, &[], true);
             continue;
         }
+        let (mut done, mut skipped) = (Vec::new(), Vec::new());
         for (k, v) in pairs {
-            crate::broker::client(
+            let r = crate::broker::call(
                 sock,
-                crate::broker::Req {
+                &crate::broker::Req {
                     op: "insert".into(),
+                    cwd: std::env::current_dir()?,
                     name: secret_name(&k),
                     value: Some(v),
                     force,
                     env: env.clone(),
                     ..Default::default()
                 },
-            )?;
+            );
+            match r {
+                Ok(r) => done.extend(r.names.iter().map(|n| n.trim_start_matches("stored ").to_string())),
+                // like a local import: keep what's there, carry on with the rest
+                Err(e) if !force && format!("{e:#}").contains("exists") => skipped.push(secret_name(&k)),
+                Err(e) => return Err(e),
+            }
         }
+        report(file, &env, &done, &skipped, false);
     }
     if !dry {
         hint(files);

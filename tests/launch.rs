@@ -669,3 +669,23 @@ exit 0"#,
     }
     assert!(shown.contains("The agent says it's for"), "{shown}");
 }
+
+#[test]
+fn session_import_keeps_going_and_only_reports_withheld_secrets() {
+    let e = seeded();
+    e.ok(&["--env", "dev", "insert", "existing"], Some("keep"));
+    fs::write(e.dir("proj/app/.env.dev"), "EXISTING=new\nFRESH=yes\n").unwrap();
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"pazz import .env.dev > $OUT/import 2>&1
+pazz run --only api-token -- true 2> $OUT/only
+exit 0"#,
+    );
+    assert!(launch(&e, &bin, &["claude"]).ok);
+    let imp = read(out.join("import"));
+    assert!(imp.contains("exists; kept") && imp.contains("@dev/fresh"), "{imp}");
+    assert_eq!(e.ok(&["--env", "dev", "show", "existing"], None).trim(), "keep");
+    // api-token is host-tagged: Claude Code gets it, the broker doesn't release it
+    assert!(read(out.join("only")).contains("no secret API_TOKEN"));
+}

@@ -14,6 +14,8 @@ pub fn ls(path: Option<String>) -> Result<()> {
     if guard::agent_session() && !store::within_scope(&prefix) {
         bail!("agents can only list this scope and below; run `pazz ls` without a path");
     }
+    // a vault that can't be verified must say so, not list as empty
+    crate::manifest::load()?;
     store::print_tree(&prefix);
     Ok(())
 }
@@ -64,6 +66,9 @@ pub fn read_value(multiline: bool, echo: bool) -> Result<Zeroizing<String>> {
             bail!("values differ");
         }
         s.push_str(&a);
+    }
+    if s.is_empty() {
+        bail!("no value given; nothing stored");
     }
     Ok(s)
 }
@@ -520,8 +525,26 @@ pub fn generate(
     Ok(())
 }
 
+/// The entry a destructive command acts on: exactly this scope's, never a parent's that `show` or
+/// `run` would fall back to (other projects inherit it). A parent's needs its /absolute path.
+fn here(name: &str) -> Result<String> {
+    let t = store::target(name)?;
+    if !store::exists(&t)
+        && !store::is_dir(&t)
+        && let Ok(found) = store::resolve(name)
+    {
+        bail!(
+            "{} isn't in this scope; the one in use here is {}, which other directories may share. To change it, name it: /{}",
+            guard::clean(name),
+            guard::clean(&found),
+            guard::clean(&found)
+        );
+    }
+    Ok(t)
+}
+
 pub fn rm(name: &str, recursive: bool, force: bool) -> Result<()> {
-    let t = scoped(store::resolve(name).unwrap_or(store::target(name)?))?;
+    let t = scoped(here(name)?)?;
     if guard::agent_session() {
         crate::envs::check_shared_write(&t)?;
     }
@@ -557,14 +580,28 @@ pub fn split_spec(s: &str) -> (Option<vault::Vault>, String) {
     (None, s.to_string())
 }
 
-pub fn transfer(from: &str, to: &str, remove: bool) -> Result<()> {
+/// A move onto itself would write and then delete the same entry; an existing destination is
+/// only replaced with `-f`, like `insert`.
+fn check_destinations<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>, force: bool) -> Result<()> {
+    for (s, d) in pairs {
+        if s == d {
+            bail!("{} is already there", guard::clean(d));
+        }
+        if !force && store::exists(d) {
+            bail!("{} exists (use -f to replace it)", guard::clean(d));
+        }
+    }
+    Ok(())
+}
+
+pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
     let (sv, from_p) = split_spec(from);
     let (dv, to_p) = split_spec(to);
     let cur = vault::current();
     let (sv, dv) = (sv.unwrap_or(cur.clone()), dv.unwrap_or(cur));
     if sv.name == dv.name {
         vault::use_vault(sv);
-        return transfer_within(&from_p, &to_p, remove);
+        return transfer_within(&from_p, &to_p, remove, force);
     }
     let verb = if remove { "move" } else { "copy" };
     if !confirm(&format!("{verb} from vault {} to vault {}?", sv.name, dv.name))? {
@@ -584,14 +621,19 @@ pub fn transfer(from: &str, to: &str, remove: bool) -> Result<()> {
     }
     vault::use_vault(dv);
     let dst = store::target(&to_p)?;
-    for (suffix, pt, meta) in &items {
-        let d = match (suffix.is_empty(), store::is_dir(&dst)) {
+    let dests: Vec<String> = items
+        .iter()
+        .map(|(suffix, _, _)| match (suffix.is_empty(), store::is_dir(&dst)) {
             (true, true) => format!("{dst}/{}", src.rsplit('/').next().unwrap()),
             (true, false) => dst.clone(),
             _ => format!("{dst}/{suffix}"),
-        };
-        store::write(&d, pt)?;
-        store::write_meta(&d, meta)?;
+        })
+        .collect();
+    // different vaults: the same path is a different entry, so only existence matters
+    check_destinations(dests.iter().map(|d| ("", d.as_str())), force)?;
+    for ((_, pt, meta), d) in items.iter().zip(&dests) {
+        store::write(d, pt)?;
+        store::write_meta(d, meta)?;
     }
     store::commit(&format!("import from vault {}", sv.name));
     if remove {
@@ -606,8 +648,13 @@ pub fn transfer(from: &str, to: &str, remove: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn transfer_within(from: &str, to: &str, remove: bool) -> Result<()> {
-    let src = scoped(store::resolve(from).unwrap_or(store::target(from)?))?;
+pub fn transfer_within(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
+    // copying from a parent scope is fine; moving one away would take it from everyone
+    let src = scoped(if remove {
+        here(from)?
+    } else {
+        store::resolve(from).unwrap_or(store::target(from)?)
+    })?;
     let dst = scoped(store::target(to)?)?;
     if guard::agent_session() {
         crate::envs::check_shared_write(&dst)?;
@@ -630,6 +677,7 @@ pub fn transfer_within(from: &str, to: &str, remove: bool) -> Result<()> {
     } else {
         bail!("{from} not found");
     };
+    check_destinations(pairs.iter().map(|(s, d)| (s.as_str(), d.as_str())), force)?;
     // a directory move or copy carries the environment levels inside it
     for (s, d) in &pairs {
         crate::envs::check_agent_path(s)?;

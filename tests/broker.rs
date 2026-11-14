@@ -78,10 +78,11 @@ unsafe extern "C" {
 /// The agent's side: no vaults of its own, only PAZZ_BROKER.
 fn agent(e: &Env, b: &Broker, cwd: &Path, args: &[&str]) -> Out {
     let agent_home = tempfile::tempdir().unwrap();
+    // a value for `insert`; other commands don't read it
     let o = e.raw_env(
         cwd,
         args,
-        None,
+        Some("agent-value"),
         &[
             ("PAZZ_BROKER", b.sock.to_str().unwrap()),
             ("HOME", agent_home.path().to_str().unwrap()),

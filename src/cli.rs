@@ -220,15 +220,22 @@ pub enum Cmd {
         #[arg(short, long)]
         force: bool,
     },
+    /// Move or rename a secret or directory (metadata follows)
     #[command(alias = "rename")]
     Mv {
         from: String,
         to: String,
+        /// Replace secrets that already exist at the destination
+        #[arg(short, long)]
+        force: bool,
     },
+    /// Copy a secret or directory (metadata follows)
     #[command(alias = "copy")]
     Cp {
         from: String,
         to: String,
+        #[arg(short, long)]
+        force: bool,
     },
     /// Run git in the store
     Git {

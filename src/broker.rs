@@ -140,6 +140,9 @@ pub struct Policy {
     pub map: Vec<(PathBuf, PathBuf)>,
     /// A deployment: serve exactly this folder, read-only, wherever the caller is.
     pub fixed: Option<String>,
+    /// The vault chosen when the broker started (`pazz --vault work claude`); otherwise each
+    /// request uses the vault bound to its directory.
+    pub vault: Option<String>,
 }
 
 pub struct Options {
@@ -152,6 +155,7 @@ pub struct Options {
     pub no_hosted: bool,
     pub session: Option<libc::pid_t>,
     pub lock_on_exit: bool,
+    pub vault: Option<String>,
 }
 
 /// Creates (if missing) and checks a directory the broker's socket lives in: ours, and not
@@ -199,7 +203,12 @@ pub fn serve(o: Options) -> Result<()> {
         session: o.session,
         map: Vec::new(),
         fixed: None,
+        vault: o.vault.clone(),
     };
+    // the watchdog below may lock the vault before any request has selected it
+    if let Ok(v) = vault::resolve(o.vault.as_deref(), false) {
+        vault::use_vault(v);
+    }
     // the broker must never block on a passphrase prompt: vaults it serves must already be unlocked
     store::forbid_prompts();
     let sock = o.socket.clone().unwrap_or_else(default_socket);
@@ -338,7 +347,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         }
         bail!("{} is not a directory this broker serves", cwd.display());
     };
-    vault::use_vault(vault::resolve_at(None, false, &cwd)?);
+    vault::use_vault(vault::resolve_at(policy.vault.as_deref(), false, &cwd)?);
     // only environments explicitly allowed on the broker; directory defaults are ignored here
     match &req.env {
         Some(e) if !policy.envs.contains(e) => bail!("environment {e:?} is not allowed by this broker"),
@@ -373,10 +382,12 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     };
     match req.op.as_str() {
         "env" => {
-            let entries: Vec<(String, String)> = runner::select(runner::scope_entries(&scope, &floor)?, &req.only)?
+            // withheld secrets go first, so `--only` one of them is reported missing, not dropped
+            let releasable: Vec<(String, String)> = runner::scope_entries(&scope, &floor)?
                 .into_iter()
                 .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
                 .collect();
+            let entries = runner::select(releasable, &req.only)?;
             let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
             let paths: Vec<&str> = entries.iter().map(|(_, p)| p.as_str()).collect();
             // decided before anything is decrypted

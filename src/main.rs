@@ -97,6 +97,7 @@ fn run() -> Result<()> {
                     &sock,
                     &broker::Req {
                         cwd: std::env::current_dir()?,
+                        env: cli.environment.clone().filter(|e| e != "none"),
                         ..req("names")
                     },
                 )?
@@ -192,7 +193,7 @@ fn run() -> Result<()> {
             Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
             Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
             _ => anyhow::bail!(
-                "with PAZZ_BROKER set, pazz can run, ls, find, info, generate, insert, request, import, needs, tag (keywords and description) and rm (single entries); values are never shown"
+                "with PAZZ_BROKER set, pazz can run, ls, find, info, generate (not -c or -i), insert, request, import, needs, tag (keywords and description only) and rm (single entries, not -r); values are never shown"
             ),
         };
     }
@@ -295,6 +296,7 @@ fn run() -> Result<()> {
         Some(Cmd::Show { name, clip }) => show(&name, clip),
         Some(Cmd::External(a)) => show(&a[0], false),
         Some(Cmd::Find { pattern }) => {
+            manifest::load()?;
             for s in store::all_secrets("")
                 .into_iter()
                 .filter(|s| !guard::agent_session() || store::is_visible(s))
@@ -392,8 +394,8 @@ fn run() -> Result<()> {
             description,
         ),
         Some(Cmd::Rm { name, recursive, force }) => rm(&name, recursive, force),
-        Some(Cmd::Mv { from, to }) => transfer(&from, &to, true),
-        Some(Cmd::Cp { from, to }) => transfer(&from, &to, false),
+        Some(Cmd::Mv { from, to, force }) => transfer(&from, &to, true, force),
+        Some(Cmd::Cp { from, to, force }) => transfer(&from, &to, false, force),
         Some(Cmd::Git { args }) => {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             if !store::git(&a)? {
@@ -479,6 +481,7 @@ fn run() -> Result<()> {
             session,
             lock_on_exit,
         }) => broker::serve(broker::Options {
+            vault: cli.vault.clone(),
             users,
             allow,
             confirm: match (confirm, confirm_dialog) {

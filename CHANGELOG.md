@@ -37,6 +37,18 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 - `cargo deny` in CI, configured in `deny.toml`, replaces `cargo audit`: it checks advisories, licences (permissive only) and sources (crates.io only).
 - `scripts/e2e-agents.sh`: an end-to-end check against the real agents, including a scan of their transcripts for secret values.
 
+### Fixed
+- `mv` onto itself deleted the secret; `mv` and `cp` silently replaced an existing destination (now needs `-f`).
+- `rm` and `mv` from a project could remove a parent scope's secret that other projects inherit; they now act on this scope only, and name the parent's path to use instead.
+- `sync` could discard a change whose git commit had failed (e.g. commit signing that couldn't run); failed commits are reported and committed at the next sync.
+- `deploy add --out` to an unwritable path left a deployment with no token; the file is now created first.
+- `ls` and `find` showed an untrusted or tampered vault as empty instead of saying why.
+- `import`, `init -p` and `deploy add --path` put entries under the directory's default environment without saying so; `.env` files now hold shared values.
+- Imports through a session stopped at the first existing secret; they now keep it and carry on, like local imports.
+- `run --only` a host-tagged secret in a Claude Code session ran without it instead of failing.
+- `pazz --vault NAME claude` served the directory's bound vault; a session broker whose launcher was killed early could keep running.
+- `.pazz-needs` accepts variable names (`DB_URL`); `needs` works with `PAZZ_ENV=none` in sessions; an empty `insert` stores nothing; `sync` says when a vault isn't a git repository.
+
 ### Security
 - Hardening of the new features:
   - Changing an entry's metadata (`tag`, including by an agent) or storing a new value no longer re-signs content the vault never signed: a planted value or planted `hosts` stays rejected.

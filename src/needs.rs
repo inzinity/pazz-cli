@@ -48,10 +48,8 @@ fn parse(text: &str) -> Result<Vec<Need>> {
         if name.is_empty() {
             continue;
         }
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-        {
+        // a secret name (db-url) or the variable it becomes (DB_URL)
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             bail!(
                 "{FILE} line {}: {:?} is not a secret name (lowercase, digits, - and _)",
                 i + 1,
@@ -59,7 +57,7 @@ fn parse(text: &str) -> Result<Vec<Need>> {
             );
         }
         out.push(Need {
-            name: name.to_string(),
+            name: crate::dotenv::secret_name(name),
             var: runner::env_name(name),
             description: description.trim().to_string(),
         });
@@ -142,6 +140,7 @@ mod tests {
         assert_eq!(n.len(), 2);
         assert_eq!((n[0].var.as_str(), n[0].description.as_str()), ("DB_URL", "postgres"));
         assert_eq!(n[1].var, "STRIPE_KEY");
+        assert_eq!(parse("DB_URL\n").unwrap()[0].name, "db-url");
         assert!(parse("../etc/passwd\n").is_err());
         assert!(parse("@prod/x\n").is_err());
     }

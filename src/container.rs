@@ -209,6 +209,7 @@ pub fn connect(o: Options) -> Result<()> {
         no_hosted: false,
         session: None,
         map: map.clone(),
+        vault: Some(vault::current().name),
         fixed: None,
     };
     store::forbid_prompts();

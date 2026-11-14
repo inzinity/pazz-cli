@@ -1,26 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="330" height="120" viewBox="0 0 330 120" role="img" aria-label="pazz">
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="120" viewBox="0 0 300 120" role="img" aria-label="pazz">
   <title>pazz</title>
-  <!-- a key-hole inside a bracket: secrets used by code, never shown -->
-  <g fill="none" stroke="#7C5CFA" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M38 22 H24 V98 H38"/>
-    <path d="M98 22 H112 V98 H98"/>
+  <defs>
+    <filter id="glow" x="-20%" y="-50%" width="140%" height="200%">
+      <feGaussianBlur stdDeviation="2.2" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <!-- dark panel: the glow reads on light and dark pages alike -->
+  <rect width="300" height="120" rx="16" fill="#070B16"/>
+  <g fill="none" stroke="#2EE6FF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)">
+    <!-- a key-hole inside a bracket: secrets used by code, never shown -->
+    <path d="M36 26 H24 V94 H36 M66 26 H78 V94 H66"/>
+    <circle cx="51" cy="50" r="9"/>
+    <path d="M47 58 L44 78 H58 L55 58"/>
+    <path d="M100 104 V54 Q100 46 108 46 H122 Q130 46 130 54 V78 Q130 86 122 86 H100"/>
+    <path d="M144 46 H164 Q172 46 172 54 V86 M172 66 H152 Q144 66 144 74 V78 Q144 86 152 86 H172"/>
+    <!-- zz: one top line and one bottom line shared by both letters -->
+    <path d="M188 46 H272 M228 46 L188 86 M272 46 L232 86 M188 86 H272"/>
   </g>
-  <circle cx="68" cy="50" r="13" fill="#7C5CFA"/>
-  <path d="M61 58 L57 84 H79 L75 58 Z" fill="#7C5CFA"/>
-  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="70" font-weight="700" fill="#8B8B9A">
-    <text x="134" y="84">pa</text>
-    <text x="220" y="84">z</text>
-    <text x="270" y="84">z</text>
-  </g>
-  <!-- the two z's trade data: over the top one way, under the bottom the other -->
-  <g fill="none" stroke="#7C5CFA" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 6" opacity="0.55">
-    <path id="out" d="M241 38 C251 12, 281 12, 291 38"/>
-    <path id="back" d="M291 94 C281 120, 251 120, 241 94"/>
-  </g>
-  <g fill="#7C5CFA">
-    <circle r="4"><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#out"/></animateMotion></circle>
-    <circle r="4"><animateMotion dur="1.6s" begin="-0.8s" repeatCount="indefinite"><mpath href="#out"/></animateMotion></circle>
-    <circle r="4"><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#back"/></animateMotion></circle>
-    <circle r="4"><animateMotion dur="1.6s" begin="-0.8s" repeatCount="indefinite"><mpath href="#back"/></animateMotion></circle>
+  <!-- data out along the top, back along the bottom -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-dasharray="10 94" filter="url(#glow)">
+    <path d="M188 46 H272"><animate attributeName="stroke-dashoffset" values="10;-84" dur="1.4s" repeatCount="indefinite"/></path>
+    <path d="M272 86 H188"><animate attributeName="stroke-dashoffset" values="10;-84" dur="1.4s" begin="-0.7s" repeatCount="indefinite"/></path>
   </g>
 </svg>

@@ -37,6 +37,13 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 - `scripts/e2e-agents.sh`: an end-to-end check against the real agents, including a scan of their transcripts for secret values.
 
 ### Security
+- Review of the new features:
+  - Changing an entry's metadata (`tag`, including by an agent) or storing a new value no longer re-signs content the vault never signed: a planted value or planted `hosts` stays rejected.
+  - `pazz scan` runs git with the scanned repository's command hooks (`core.fsmonitor`) disabled, and keeps going past a damaged entry.
+  - `pazz import` never echoes a malformed line, refuses base64-looking lines, and no longer panics on a multi-byte character after a quoted value.
+  - Dialogs: "Allow for session" covers exact entries (environment and scope), not names; no new dialog for a minute after a "no"; agent-supplied text is shown without markup or invisible formatting and labelled as the agent's; `request` checks its metadata before asking and never answers based on the value.
+  - `.pazz-needs` is looked up only up to the git root or $HOME, and only if you own it.
+  - The prompt guard catches tokens after `:` or inside markdown, JWTs, webhook secrets and Slack webhooks, and no longer blocks identifiers such as `npm_config_x` or local development URLs.
 - Deployments, dev containers and agent sessions:
   - A deployment's key reads only the entries directly in its folder, never its environments or subfolders, and the folder keeps following its parent's members. `init -p` keeps a folder's deployments.
   - A deployment stops on a checkout missing a signed entry of its folder or its manifest, instead of running without them. `pazz deploy run` keeps the token out of the command's environment.

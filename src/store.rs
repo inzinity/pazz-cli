@@ -473,9 +473,16 @@ pub fn write(path: &str, plaintext: &[u8]) -> Result<()> {
     let ct = crypto::encrypt(&recipients_for(path)?, plaintext)?;
     let f = file(path);
     reject_symlinks(&f)?;
+    // signing the new value also signs its metadata: only metadata the vault already vouched for
+    // carries over. Anything else (e.g. `hosts` pushed by someone else) is dropped, not adopted.
+    let meta = if verify_entry(path).is_ok() {
+        meta_bytes(path)?
+    } else {
+        let _ = fs::remove_file(meta_file(path));
+        Vec::new()
+    };
     let mut m = manifest::load()?;
-    m.entries
-        .insert(path.to_string(), manifest::entry_hash(&ct, &meta_bytes(path)?));
+    m.entries.insert(path.to_string(), manifest::entry_hash(&ct, &meta));
     let sealed = manifest::seal(m)?;
     fs::create_dir_all(f.parent().context("bad path")?)?;
     reject_symlinks(&f)?;
@@ -855,7 +862,9 @@ pub fn write_meta(path: &str, meta: &Meta) -> Result<()> {
     } else {
         serde_json::to_vec_pretty(meta)?
     };
-    let ct = read_capped(&file(path), MAX_SECRET_FILE)?;
+    // re-signing must never vouch for a ciphertext the vault didn't sign: a planted value would
+    // become trusted through a metadata change
+    let ct = verify_entry(path)?;
     let mut m = manifest::load()?;
     m.entries.insert(path.to_string(), manifest::entry_hash(&ct, &bytes));
     let sealed = manifest::seal(m)?;

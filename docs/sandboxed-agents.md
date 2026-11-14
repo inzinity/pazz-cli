@@ -29,7 +29,7 @@ Before the agent starts, pazz shows exactly what the session can reach:
 ```
 [pazz] starting claude in its sandbox
   project       ~/Projects/myapp  (scope Projects/myapp, vault default)
-  agent can     find, use, create, store, tag and remove this project's secrets; never read a value
+  agent can     find, use, create, store, tag and remove this project's secrets; never shown a value
   environments  shared + dev, test  (never: prod, production, live)
   masked        $STRIPE_KEY → api.stripe.com
   vault         unlocked for this session only

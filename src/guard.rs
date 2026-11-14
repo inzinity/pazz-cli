@@ -44,14 +44,16 @@ pub fn require_reveal(what: &str) -> Result<()> {
     Ok(())
 }
 
-/// A credential pasted into a prompt: a token with a well-known prefix, a private key, or a URL with
-/// a password. Stricter than `looks_secret`, because prompts are full of code, paths and URLs.
+/// A credential pasted into a prompt: a token in a well-known format, a private key, or a URL with a
+/// password for a real host. Stricter than `looks_secret`, because prompts are full of code, paths
+/// and URLs; a false alarm blocks the message, so identifiers like `npm_config_x` must pass.
 pub fn pasted_credential(text: &str) -> bool {
     const TOKENS: &[&str] = &[
         "sk-",
         "sk_live_",
         "sk_test_",
         "rk_live_",
+        "whsec_",
         "ghp_",
         "gho_",
         "ghs_",
@@ -71,24 +73,58 @@ pub fn pasted_credential(text: &str) -> bool {
         "dop_v1_",
         "SG.",
     ];
-    let token = text
-        .split(|c: char| c.is_whitespace() || "\"'`<>()[]{},;=".contains(c))
-        .any(|w| {
-            w.len() >= 20
-                && TOKENS.iter().any(|p| w.starts_with(p))
-                && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-        });
-    let key = text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----");
-    let url_password = text.split_whitespace().any(|w| {
-        w.split_once("://")
-            .and_then(|(_, r)| r.split('/').next())
-            .and_then(|auth| auth.rsplit_once('@'))
-            .is_some_and(|(cred, _)| {
-                cred.split_once(':')
-                    .is_some_and(|(_, p)| !p.is_empty() && !p.starts_with('$'))
-            })
+    let words = text
+        .split(|c: char| c.is_whitespace() || "\"'`<>()[]{},;=:*|".contains(c))
+        .map(|w| w.trim_matches(|c: char| ".!?".contains(c)));
+    let token = words.clone().any(|w| {
+        let Some(p) = TOKENS.iter().find(|p| w.starts_with(**p)) else {
+            return false;
+        };
+        let body = &w[p.len()..];
+        // generated tokens are long, unbroken and carry digits; identifiers are words joined by _ or -
+        w.len() >= 20
+            && body.chars().any(|c| c.is_ascii_digit())
+            && body.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+            && body.split(['_', '-']).filter(|part| !part.is_empty()).count() <= 3
     });
-    token || key || url_password
+    let jwt = words.clone().any(|w| {
+        let parts: Vec<&str> = w.split('.').collect();
+        w.starts_with("eyJ")
+            && w.len() >= 40
+            && parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| p.len() >= 4 && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)))
+    });
+    let key = text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----");
+    let webhook = text.contains("hooks.slack.com/services/T");
+    let url_password = text.split_whitespace().any(|w| {
+        let Some((_, rest)) = w.split_once("://") else {
+            return false;
+        };
+        let Some((cred, host)) = rest.split('/').next().and_then(|a| a.rsplit_once('@')) else {
+            return false;
+        };
+        let Some((user, pass)) = cred.split_once(':') else {
+            return false;
+        };
+        let host = host.split(':').next().unwrap_or(host);
+        // local development defaults (postgres:postgres@localhost) aren't worth blocking a message
+        let local = [
+            "localhost",
+            "127.0.0.1",
+            "0.0.0.0",
+            "[",
+            "db",
+            "postgres",
+            "mysql",
+            "redis",
+        ]
+        .iter()
+        .any(|l| host == *l || (*l == "[" && host.starts_with('[')));
+        !pass.is_empty() && !pass.starts_with('$') && pass != user && !local
+    });
+    token || jwt || key || webhook || url_password
 }
 
 /// Descriptions and keywords are stored in plaintext, so refuse anything that looks like a credential.

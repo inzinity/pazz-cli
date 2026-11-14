@@ -264,6 +264,7 @@ pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
         allow: Vec::new(),
         confirm: broker::Confirm::Off,
         approved: Default::default(),
+        quiet_until: Default::default(),
         include_parents: false,
         envs: Vec::new(),
         no_hosted: false,

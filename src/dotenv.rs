@@ -21,15 +21,19 @@ pub fn parse(text: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
             continue;
         }
         let t = t.strip_prefix("export ").map(str::trim_start).unwrap_or(t);
-        let Some((key, _)) = t.split_once('=') else {
+        // never echo the line: a malformed one is often part of a value (a PEM body, a bare URL)
+        let Some((key, rest_of_line)) = t.split_once('=') else {
             bail!("line {line}: expected KEY=value");
         };
         let key = key.trim();
         if key.is_empty()
+            || key.len() > 128
             || key.starts_with(|c: char| c.is_ascii_digit())
             || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            // `abc==`: base64 padding, not a variable
+            || rest_of_line.starts_with('=')
         {
-            bail!("line {line}: {:?} is not a variable name", guard::clean(key));
+            bail!("line {line}: not a KEY=value line");
         }
         // the value starts after the first '=' of this line and may run over several lines
         let v = rest[l.find('=').unwrap() + 1..].trim_start_matches([' ', '\t']);
@@ -56,11 +60,12 @@ pub fn parse(text: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
                 }
                 let end = end.with_context(|| format!("line {line}: unclosed quote"))?;
                 let after_quote = &v[1 + end..];
-                let tail = after_quote.split_once('\n').map_or(after_quote, |x| x.0).trim();
+                let rest = after_quote.split_once('\n').map_or(after_quote, |x| x.0);
+                let tail = rest.trim();
                 if !(tail.is_empty() || tail.starts_with('#')) {
                     bail!("line {line}: unexpected text after the closing quote");
                 }
-                (val, v.len() - after_quote.len() + tail.len())
+                (val, v.len() - after_quote.len() + rest.len())
             }
             _ => {
                 let raw = v.split_once('\n').map_or(v, |x| x.0);
@@ -262,6 +267,26 @@ mod tests {
         assert!(e.contains("line 2") && !e.contains("s3cret"), "{e}");
         let e = parse("1X=v\n").unwrap_err().to_string();
         assert!(e.contains("line 1"), "{e}");
+        // a stray value line, a URL, base64: rejected without echoing them
+        for bad in [
+            "MIIEvQIBADANBgkqhkiG9w0+BAQEFAASC=x\n",
+            "postgres://admin:hunter2@db/x?ssl=1\n",
+            "c2VjcmV0dmFsdWU==\n",
+        ] {
+            let e = parse(bad).unwrap_err().to_string();
+            assert!(
+                !e.contains("hunter2") && !e.contains("MIIE") && !e.contains("c2Vj"),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn multibyte_after_a_closing_quote_does_not_panic() {
+        assert_eq!(
+            kv("A=\"x\" #é\nB=y\n"),
+            vec![("A".into(), "x".into()), ("B".into(), "y".into())]
+        );
     }
 
     #[test]

@@ -625,7 +625,7 @@ pub fn run(kind: Kind, allow_env: &[String], confirm: bool, args: &[String]) -> 
         guard::clean(&scope),
         vault::current().name
     );
-    eprintln!("  agent can     find, use, create, store, tag and remove this project's secrets; never read a value");
+    eprintln!("  agent can     find, use, create, store, tag and remove this project's secrets; never shown a value");
     if confirm {
         eprintln!("  approval      you approve each release in a dialog (once, or for the session)");
     }

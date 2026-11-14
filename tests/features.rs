@@ -205,6 +205,11 @@ fn the_prompt_guard_stops_pasted_credentials_but_not_ordinary_text() {
     for bad in [
         "use this key sk-proj-abcdefghijklmnopqrstuv1234",
         "token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        "token:ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        "**ghp_abcdefghijklmnopqrstuvwxyz0123456789**!",
+        "aws AKIAIOSFODNN7EXAMPLE",
+        "webhook secret whsec_a1b2c3d4e5f6g7h8i9j0k1l2",
+        "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
         "connect to postgres://admin:hunter2@db.example.com/app",
         "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
     ] {
@@ -216,6 +221,9 @@ fn the_prompt_guard_stops_pasted_credentials_but_not_ordinary_text() {
         "refactor src/main.rs and run the tests",
         "the URL is https://example.com/a?x=1 and postgres://user:${DB_PASSWORD}@db/app",
         "sk-learn is a library",
+        "sk-learn-compatible-estimator and hf_hub_download_with_retries",
+        "set npm_config_registry_url and ASIA_PACIFIC_REGION_CODES",
+        "DATABASE_URL=postgres://postgres:postgres@localhost:5432/app",
         "commit 3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
     ] {
         assert!(prompt(fine).status.success(), "{fine}");
@@ -407,4 +415,14 @@ fn needs_lists_what_the_project_names_and_run_says_what_is_missing() {
     assert!(app(&e, &["needs"], None, &[]).ok);
     fs::write(e.dir("proj/.pazz-needs"), "../../etc\n").unwrap();
     assert!(app(&e, &["needs"], None, &[]).err.contains("not a secret name"));
+}
+
+#[test]
+fn needs_is_looked_up_within_the_project_only() {
+    let e = Env::ready();
+    fs::write(e.dir("proj/.pazz-needs"), "from-above\n").unwrap();
+    fs::create_dir_all(e.dir("proj/app/.git")).unwrap();
+    // proj/app is its own repository: a file above its root doesn't apply
+    let r = app(&e, &["needs"], None, &[]);
+    assert!(!r.ok && r.err.contains("no .pazz-needs"), "{}", r.err);
 }

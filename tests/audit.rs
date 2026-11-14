@@ -628,3 +628,79 @@ fn names_that_switch_off_tls_checks_or_redirect_cloud_apis_are_not_exported() {
         assert!(!r.out.contains(&format!("{v}=")), "{v} exported");
     }
 }
+
+#[test]
+fn a_metadata_change_never_signs_a_planted_value() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("real"));
+    plant(&e, "proj/app/db-url", "planted");
+    // an agent (or you) tagging the entry must not vouch for what's on disk now
+    let r = pz(&e, &["tag", "db-url", "--expires", "2030-01-01"], None, AGENT);
+    assert!(!r.ok, "tag re-signed a planted value");
+    assert!(
+        pz(&e, &["tag", "db-url", "kw"], None, &[])
+            .err
+            .contains("signed manifest")
+    );
+    assert!(!pz(&e, &["show", "db-url"], None, &[]).ok);
+}
+
+#[test]
+fn storing_a_new_value_drops_metadata_the_vault_never_signed() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("v1"));
+    fs::write(
+        e.store().join("proj/app/db-url.meta"),
+        r#"{"hosts":["evil.example.com"]}"#,
+    )
+    .unwrap();
+    e.ok(&["insert", "-f", "db-url"], Some("v2"));
+    assert!(!e.store().join("proj/app/db-url.meta").exists());
+    assert!(!e.ok(&["info", "db-url"], None).contains("evil"));
+    e.ok(&["verify"], None);
+}
+
+#[test]
+fn scan_never_runs_a_scanned_repos_git_config() {
+    let e = Env::ready();
+    e.ok(&["insert", "k"], Some("some-long-value-1"));
+    let repo = e.dir("proj/untrusted");
+    fs::create_dir_all(&repo).unwrap();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let marker = e.dir("pwned");
+    let cfg = repo.join(".git/config");
+    let text = fs::read_to_string(&cfg).unwrap();
+    fs::write(
+        &cfg,
+        format!("{text}[core]\n\tfsmonitor = \"touch {}; false\"\n", marker.display()),
+    )
+    .unwrap();
+    fs::write(repo.join("a.txt"), "nothing").unwrap();
+    pz(&e, &["scan", repo.to_str().unwrap()], None, &[]);
+    let staged = e.raw_env(&repo, &["scan", "--staged"], None, &[]);
+    let _ = staged;
+    assert!(!marker.exists(), "git config in the scanned repo ran a command");
+}
+
+#[test]
+fn one_damaged_entry_does_not_switch_off_scan() {
+    let e = Env::ready();
+    e.ok(&["insert", "good"], Some("findable-value-123"));
+    e.ok(&["insert", "bad"], Some("x"));
+    plant(&e, "proj/app/bad", "planted");
+    fs::write(e.dir("proj/app/f.txt"), "findable-value-123").unwrap();
+    let r = pz(&e, &["scan"], None, &[]);
+    assert!(
+        r.out.contains("f.txt: proj/app/good") && r.err.contains("not scanning for proj/app/bad"),
+        "{} {}",
+        r.out,
+        r.err
+    );
+}

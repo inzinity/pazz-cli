@@ -203,6 +203,7 @@ pub fn connect(o: Options) -> Result<()> {
             broker::Confirm::Off
         },
         approved: Default::default(),
+        quiet_until: Default::default(),
         include_parents: false,
         envs: envs.clone(),
         no_hosted: false,

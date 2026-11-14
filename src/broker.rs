@@ -120,8 +120,12 @@ pub struct Policy {
     pub uids: Vec<u32>,
     pub allow: Vec<PathBuf>,
     pub confirm: Confirm,
-    /// Names approved "for this session" in the dialog; a release of only these needs no new answer.
+    /// Entries (store paths, so environment and scope included) approved "for this session" in the
+    /// dialog; a release of only these needs no new answer.
     pub approved: std::sync::Mutex<Vec<String>>,
+    /// After a "no" (denied, cancelled, timed out), no new dialog until then: an agent can't wear the
+    /// person down with repeated prompts.
+    pub quiet_until: std::sync::Mutex<Option<Instant>>,
     /// Also release secrets from scopes above the allowed directories (e.g. shared parent credentials).
     pub include_parents: bool,
     /// Environments the agent may ask for; none means shared values only.
@@ -188,6 +192,7 @@ pub fn serve(o: Options) -> Result<()> {
             .collect::<Result<_>>()?,
         confirm: o.confirm,
         approved: Default::default(),
+        quiet_until: Default::default(),
         include_parents: o.include_parents,
         envs: o.allow_env.clone(),
         no_hosted: o.no_hosted,
@@ -373,8 +378,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
                 .collect();
             let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
-            // decided on names, before anything is decrypted
-            if !approved(policy, who, &scope, &req.argv, &names)? {
+            let paths: Vec<&str> = entries.iter().map(|(_, p)| p.as_str()).collect();
+            // decided before anything is decrypted
+            if !approved(policy, who, &scope, &req.argv, &names, &paths)? {
                 bail!("the user declined");
             }
             let notes: Vec<String> = entries.iter().flat_map(|(k, p)| store::warnings(p, k)).collect();
@@ -441,9 +447,12 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             if store::exists(&t) && !req.force {
                 bail!("{} exists (use -f to ask for a new value)", guard::clean(&t));
             }
+            check_quiet(policy)?;
             eprintln!("[pazz broker] {who} asks the user for {}", guard::clean(&t));
-            let value = ops::ask_human(&t, req.description.as_deref())?;
-            ops::store_value(&t, &value, &req.keywords, req.description.clone(), "add")?;
+            if let Err(e) = ops::request_into(&t, &req.keywords, req.description.clone()) {
+                set_quiet(policy);
+                return Err(e);
+            }
             eprintln!("[pazz broker] {who} request {}: stored", guard::clean(&t));
             Ok(Resp {
                 ok: true,
@@ -616,28 +625,55 @@ fn existing(scope: &str, name: &str) -> Result<String> {
     bail!("{} not found in this directory's scope", guard::clean(name))
 }
 
-fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
+/// Refuses a new dialog while the person's last "no" is recent.
+fn check_quiet(policy: &Policy) -> Result<()> {
+    if policy
+        .quiet_until
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| Instant::now() < t)
+    {
+        bail!("the user declined a moment ago; wait a minute before asking again");
+    }
+    Ok(())
+}
+
+fn set_quiet(policy: &Policy) {
+    *policy.quiet_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(60));
+}
+
+/// `paths` are what would be released (their names shown as `names`).
+fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&str], paths: &[&str]) -> Result<bool> {
     match policy.confirm {
         Confirm::Off => Ok(true),
         Confirm::Terminal => ask(who, scope, argv, names),
         Confirm::Dialog => {
             let mut ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
-            if names.iter().all(|n| ok.iter().any(|a| a == n)) {
+            if paths.iter().all(|p| ok.iter().any(|a| a == p)) {
                 return Ok(true);
             }
+            check_quiet(policy)?;
+            // names first: they're what's at stake; the command is only what the agent says
             let msg = format!(
-                "{who} wants to run:\n  {}\n\nwith {}\n(scope {scope}, environment {})",
-                argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>().join(" "),
-                names.join(", "),
-                crate::envs::current().unwrap_or_else(|| "shared only".into())
+                "{who} asks for these secrets:\n  {}\n\nEnvironment: {}\nScope: {}\n\nIt says they are for (not verified):\n  {}\n\nAllowing releases the values to the agent's process.",
+                ops::dialog_text(&names.join(", "), 400),
+                crate::envs::current().unwrap_or_else(|| "shared values only".into()),
+                ops::dialog_text(scope, 120),
+                ops::dialog_text(
+                    &argv.iter().take(12).map(String::as_str).collect::<Vec<_>>().join(" "),
+                    160
+                ),
             );
             Ok(match ops::ask_approval(&msg) {
                 ops::Approval::Session => {
-                    ok.extend(names.iter().map(|n| n.to_string()));
+                    ok.extend(paths.iter().map(|p| p.to_string()));
                     true
                 }
                 ops::Approval::Once => true,
-                ops::Approval::Deny => false,
+                ops::Approval::Deny => {
+                    set_quiet(policy);
+                    false
+                }
             })
         }
     }

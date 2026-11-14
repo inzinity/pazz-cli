@@ -20,8 +20,25 @@ pub struct Opts {
     pub agents: bool,
 }
 
+/// git in a directory pazz doesn't trust, while every value is decrypted in memory: a repo's own
+/// config could otherwise run commands (`core.fsmonitor` runs on `ls-files` and `diff`).
 fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let o = Command::new("git").arg("-C").arg(dir).args(args).output().ok()?;
+    let o = Command::new("git")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.untrackedCache=false",
+        ])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
     o.status.success().then_some(o.stdout)
 }
 
@@ -57,7 +74,14 @@ pub fn scan(o: Opts) -> Result<()> {
     }
     let mut secrets: Vec<(String, Vec<Finder<'static>>)> = Vec::new();
     for s in store::all_secrets("") {
-        let v = runner::value(&s)?;
+        // one damaged entry must not switch off the scan for all the others
+        let v = match runner::value(&s) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[pazz] not scanning for {}: {e:#}", guard::clean(&s));
+                continue;
+            }
+        };
         let finders: Vec<Finder<'static>> = runner::mask_needles(std::iter::once(v.as_str()))
             .into_iter()
             .filter(|n| n.len() >= MIN_LEN)
@@ -78,7 +102,7 @@ pub fn scan(o: Opts) -> Result<()> {
             let n = String::from_utf8_lossy(n).into_owned();
             let here = here.clone();
             let spec = format!(":{n}");
-            sources.push((n, Box::new(move || git(&here, &["show", &spec])), false));
+            sources.push((n, Box::new(move || git(&here, &["cat-file", "blob", &spec])), false));
         }
     }
     let mut paths = o.paths;
@@ -103,6 +127,9 @@ pub fn scan(o: Opts) -> Result<()> {
             label,
             Box::new(move || {
                 let m = std::fs::symlink_metadata(&f).ok()?;
+                if m.is_file() && m.len() > MAX_FILE {
+                    eprintln!("[pazz] skipped {} (larger than 64 MiB)", f.display());
+                }
                 (m.is_file() && m.len() <= MAX_FILE).then(|| std::fs::read(&f).ok())?
             }),
             transcript,

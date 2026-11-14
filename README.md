@@ -35,7 +35,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 - **Encrypted and signed.** Every secret is an [age](https://age-encryption.org) file, listed in an Ed25519-signed manifest that catches tampering, rollback and silent deletion. It all lives in a git repo you own.
 - **Scoped by directory.** Secrets belong to the project that uses them. Child directories inherit them; sibling projects never see each other's.
 - **Environments.** `dev`, `test` and `prod` values live side by side, and `prod` can be kept away from agents entirely.
-- **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can find, use, create and store this project's secrets but never read a value, the vault or the key.
+- **Built for agents.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where it can find, use, create and store this project's secrets without being shown a value, and never reaches the vault or the key.
 - **The whole lifecycle without a value in the chat.** The agent moves `.env` files into the vault (`pazz import`), asks you for a key it needs in a dialog it can't read (`pazz request`), and uses only what a command needs (`pazz run --only`). A prompt guard stops you pasting a credential into the chat by mistake.
 - **Finds leaks for real.** `pazz scan` looks for your actual stored values, not patterns, in project files, staged commits and agent transcripts.
 - **Dev containers.** `pazz container` serves a project's secrets to its dev container; the vault and key never enter it.

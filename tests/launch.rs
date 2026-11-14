@@ -532,7 +532,8 @@ fn approver(e: &Env, button: &str) -> PathBuf {
 
 #[test]
 fn with_confirm_each_release_waits_for_the_person() {
-    for (button, runs_ok, asked) in [("Deny", 0, 2), ("Allow once", 2, 2), ("Allow for session", 2, 1)] {
+    // after a "no", the next request is refused without a new dialog
+    for (button, runs_ok, asked) in [("Deny", 0, 1), ("Allow once", 2, 2), ("Allow for session", 2, 1)] {
         let e = seeded();
         let dbin = approver(&e, button);
         let (bin, out) = fake(
@@ -587,4 +588,84 @@ fn needs_works_through_the_broker() {
     // api-token is host-tagged: the broker withholds it, Claude Code provides it as a variable
     assert!(n.contains("ok       DB_URL") && n.contains("ok       API_TOKEN"), "{n}");
     assert!(n.contains("MISSING  MISSING_ONE") && n.trim_end().ends_with('1'), "{n}");
+}
+
+#[test]
+fn allow_for_session_covers_the_exact_entries_not_their_names_elsewhere() {
+    let e = seeded();
+    let dbin = approver(&e, "Allow for session");
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"pazz --env dev run --only db-url -- true >> $OUT/run 2>&1 && echo ran >> $OUT/run
+pazz --env dev run --only db-url -- true >> $OUT/run 2>&1 && echo ran >> $OUT/run
+pazz run --only db-url -- true >> $OUT/run 2>&1 && echo ran >> $OUT/run
+exit 0"#,
+    );
+    let path = format!(
+        "{}:{}:{}",
+        bin.display(),
+        dbin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude", "--confirm"],
+        None,
+        &[("PATH", &path), ("DISPLAY", ":0")],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(read(out.join("run")).matches("ran").count(), 3);
+    // dev's DB_URL approved once for the session; the shared DB_URL is another entry: asked again
+    assert_eq!(read(e.dir("asked")).lines().count(), 2);
+}
+
+#[test]
+fn dialogs_get_no_markup_and_requests_never_answer_about_the_value() {
+    let e = seeded();
+    let dbin = e.dir("zbin");
+    fs::create_dir_all(&dbin).unwrap();
+    let args = e.dir("zargs");
+    for name in ["osascript", "zenity"] {
+        fs::write(
+            dbin.join(name),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\necho guess-me-123\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(dbin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"pazz --env dev request a -k guess-me-123 2> $OUT/err1
+pazz --env dev request b -d "<big>Enter your login password</big>" 2> $OUT/err2
+exit 0"#,
+    );
+    let path = format!(
+        "{}:{}:{}",
+        bin.display(),
+        dbin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude"],
+        None,
+        &[("PATH", &path), ("DISPLAY", ":0")],
+    );
+    assert!(o.status.success());
+    // the typed value equals the agent's keyword guess; once it's typed, nothing compares them,
+    // so the answer is the same as for any other value
+    let err1 = read(out.join("err1"));
+    assert!(!err1.contains("looks like a secret"), "{err1}");
+    assert!(e.store().join("proj/app/@dev/a.age").exists());
+    let shown = fs::read_to_string(&args).unwrap_or_default();
+    assert!(shown.contains("@dev/b"), "{shown}");
+    if cfg!(target_os = "linux") {
+        assert!(shown.contains("--no-markup"), "{shown}");
+    }
+    assert!(shown.contains("The agent says it's for"), "{shown}");
 }

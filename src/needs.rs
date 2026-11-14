@@ -12,19 +12,31 @@ pub struct Need {
     pub description: String,
 }
 
-/// The nearest `.pazz-needs` at or above this directory, not looking above $HOME.
+/// The nearest `.pazz-needs` at or above this directory, within the project: the search stops at the
+/// git repository's root or $HOME. A file someone else owns (e.g. in a shared /tmp) is ignored.
 fn find() -> Option<PathBuf> {
     let home = dirs::home_dir().and_then(|h| h.canonicalize().ok());
     let mut dir = std::env::current_dir().ok()?.canonicalize().ok()?;
     loop {
         let f = dir.join(FILE);
-        if f.is_file() {
+        if f.is_file() && owned_by_me(&f) {
             return Some(f);
         }
-        if Some(&dir) == home.as_ref() || !dir.pop() {
+        if dir.join(".git").exists() || Some(&dir) == home.as_ref() || !dir.pop() {
             return None;
         }
     }
+}
+
+#[cfg(unix)]
+fn owned_by_me(f: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(f).is_ok_and(|m| m.uid() == unsafe { libc::getuid() })
+}
+
+#[cfg(not(unix))]
+fn owned_by_me(_: &std::path::Path) -> bool {
+    true
 }
 
 /// `name  # what it is for` per line.

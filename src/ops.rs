@@ -293,10 +293,10 @@ pub fn random_value(len: usize, no_symbols: bool) -> Zeroizing<String> {
 /// through the agent. Errors when there is no desktop to show it on.
 pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<String>> {
     let msg = format!(
-        "A coding agent asks you for a secret.\n\nName: {}{}\n\nWhat you type is stored under that name for the agent's commands to use; the agent never sees it. Never enter your pazz passphrase or any password you wouldn't let the agent use. Cancel if you didn't expect this.",
-        guard::clean(path),
+        "A coding agent asks you for a secret.\n\nName: {}{}\n\nWhat you type is stored under that name, and the agent's commands can use it. Never enter your pazz passphrase or any password you wouldn't give the agent. Cancel if you didn't expect this.",
+        dialog_text(path, 120),
         description
-            .map(|d| format!("\nFor: {}", guard::clean(d)))
+            .map(|d| format!("\nThe agent says it's for: {}", dialog_text(d, 120)))
             .unwrap_or_default()
     );
     let unavailable = || {
@@ -324,7 +324,8 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
         c
     } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
         let mut c = Command::new("zenity");
-        c.args(["--entry", "--hide-text", "--title=pazz", "--timeout=300"])
+        // no Pango markup: the text includes what the agent wrote
+        c.args(["--entry", "--hide-text", "--no-markup", "--title=pazz", "--timeout=300"])
             .arg(format!("--text={msg}"));
         c
     } else {
@@ -352,6 +353,26 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
         }
     }
     Ok(value)
+}
+
+/// Text an agent influenced, made safe to show in a dialog: no control characters, line or
+/// paragraph separators, or invisible formatting (bidi overrides, zero-width), and at most `max`
+/// characters, so it can't rearrange or push away what pazz itself says.
+pub fn dialog_text(s: &str, max: usize) -> String {
+    let invisible = |c: char| {
+        matches!(c,
+            '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    };
+    let mut out: String = s
+        .chars()
+        .map(|c| if c.is_control() || invisible(c) { ' ' } else { c })
+        .take(max)
+        .collect();
+    if s.chars().count() > max {
+        out.push('…');
+    }
+    out
 }
 
 pub enum Approval {
@@ -382,10 +403,16 @@ pub fn ask_approval(msg: &str) -> Approval {
         c
     } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
         let mut c = Command::new("zenity");
-        c.args(["--question", "--title=pazz", "--timeout=120", "--cancel-label=Deny"])
-            .arg(format!("--ok-label={once}"))
-            .arg(format!("--extra-button={session}"))
-            .arg(format!("--text={msg}"));
+        c.args([
+            "--question",
+            "--no-markup",
+            "--title=pazz",
+            "--timeout=120",
+            "--cancel-label=Deny",
+        ])
+        .arg(format!("--ok-label={once}"))
+        .arg(format!("--extra-button={session}"))
+        .arg(format!("--text={msg}"));
         c
     } else {
         return Approval::Deny;
@@ -404,6 +431,19 @@ pub fn ask_approval(msg: &str) -> Approval {
     }
 }
 
+/// Asks the person for `t` and stores what they type. The agent chose the keywords and description,
+/// so they are checked before the dialog and never compared with the value: an answer that depended
+/// on the value would let the agent test guesses of it.
+pub fn request_into(t: &str, keywords: &[String], description: Option<String>) -> Result<()> {
+    check_meta(keywords, description.as_deref(), None)?;
+    let v = ask_human(t, description.as_deref())?;
+    store::write(t, v.as_bytes())?;
+    store::rotated(t)?;
+    apply_meta(t, keywords, description, None)?;
+    store::commit(&format!("add {t}"));
+    Ok(())
+}
+
 /// `pazz request`: an agent asks for a value it needs; the person types it into a dialog.
 pub fn request(name: &str, force: bool, keywords: &[String], description: Option<String>) -> Result<()> {
     let t = scoped(store::target(name)?)?;
@@ -413,8 +453,7 @@ pub fn request(name: &str, force: bool, keywords: &[String], description: Option
     if store::exists(&t) && !force {
         bail!("{t} exists (use -f to ask for a new value)");
     }
-    let v = ask_human(&t, description.as_deref())?;
-    store_value(&t, &v, keywords, description, "add")?;
+    request_into(&t, keywords, description)?;
     eprintln!("stored {t}");
     Ok(())
 }

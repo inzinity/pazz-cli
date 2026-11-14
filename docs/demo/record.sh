@@ -31,6 +31,7 @@ echo "connecting to $DATABASE_URL"
 echo "applied 3 migrations"
 SH
 chmod +x migrate.sh
+printf 'database-url\nstripe-key\n' > .pazz-needs
 # a debug log that captured a connection string: what `pazz scan` is for
 echo "2026-11-14 09:12:03 connect postgres://shop:s3cr3t-pw@db.internal:5432/shop ok" > logs/debug.log
 

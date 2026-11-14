@@ -180,7 +180,9 @@ fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
         .filter(|e| {
             e.file_name() == RECIPIENTS
                 || e.file_name() == SIGNERS
-                || (e.depth() == 1 && e.file_name() == ".gitattributes")
+                // the vault's own public key: `init -p` keeps it as a reader, so swapping it
+                // would add a reader
+                || (e.depth() == 1 && (e.file_name() == ".gitattributes" || e.file_name() == STORE_PUBKEY))
         })
         .map(|e| {
             let size = e.metadata().map(|m| m.len()).unwrap_or(0);
@@ -190,7 +192,9 @@ fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
                 // never loaded; its size alone is enough to change the pin
                 format!("<{size} bytes>").into_bytes()
             } else {
-                fs::read(e.path()).unwrap_or_default()
+                // the same on every machine, whatever line endings a checkout uses
+                let b = fs::read(e.path()).unwrap_or_default();
+                String::from_utf8_lossy(&b).replace("\r\n", "\n").into_bytes()
             };
             (slash(e.path().strip_prefix(&root).unwrap_or(e.path())), content)
         })
@@ -499,7 +503,60 @@ pub fn verify_entry(path: &str) -> Result<Vec<u8>> {
     }
 }
 
+/// One change at a time per vault, across processes: a scheduled sync and a write by you or an
+/// agent would otherwise interleave, and the sync would reset away the write as "unexpected".
+/// Held for each write and commit, and for a whole sync; nested calls in one process share it.
+pub struct VaultLock(bool);
+
+static VAULT_LOCK: std::sync::Mutex<Option<(PathBuf, fs::File, usize)>> = std::sync::Mutex::new(None);
+
+pub fn vault_lock() -> VaultLock {
+    let path = crate::vault::current().identity.with_file_name("vault.lock");
+    let mut g = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_mut() {
+        Some((p, _, depth)) if *p == path => {
+            *depth += 1;
+            return VaultLock(true);
+        }
+        Some(_) => return VaultLock(false),
+        None => {}
+    }
+    let _ = fs::create_dir_all(path.parent().unwrap_or(Path::new("/")));
+    let Ok(f) = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+    else {
+        return VaultLock(false);
+    };
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
+    }
+    *g = Some((path, f, 1));
+    VaultLock(true)
+}
+
+impl Drop for VaultLock {
+    fn drop(&mut self) {
+        if !self.0 {
+            return;
+        }
+        let mut g = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, depth)) = g.as_mut() {
+            *depth -= 1;
+            if *depth == 0 {
+                // closing the file releases the lock
+                *g = None;
+            }
+        }
+    }
+}
+
 pub fn write(path: &str, plaintext: &[u8]) -> Result<()> {
+    let _lock = vault_lock();
     let ct = crypto::encrypt(&recipients_for(path)?, plaintext)?;
     let f = file(path);
     reject_symlinks(&f)?;
@@ -521,11 +578,13 @@ pub fn write(path: &str, plaintext: &[u8]) -> Result<()> {
 }
 
 pub fn remove(path: &str) -> Result<()> {
+    let _lock = vault_lock();
     remove_many(&[path.to_string()])
 }
 
 /// Removes every entry below `prefix` (never the vault root).
 pub fn remove_dir(prefix: &str) -> Result<()> {
+    let _lock = vault_lock();
     if prefix.is_empty() {
         bail!("refusing to remove the whole vault");
     }
@@ -751,6 +810,7 @@ pub fn git_setup() -> Result<()> {
                 .status()
         };
         set("merge.pazz-manifest.name", "pazz manifest (rebuilt by pazz sync)")?;
+        ensure_git_identity();
         set("merge.pazz-manifest.driver", "true")?;
     }
     Ok(())
@@ -771,24 +831,29 @@ pub fn commit(msg: &str) {
     if !store_dir().join(".git").exists() {
         return;
     }
+    let _lock = vault_lock();
     let git = |a: &[&str]| Command::new("git").arg("-C").arg(store_dir()).args(a).output();
     let _ = git(&["add", "-A"]);
     if pending_changes() {
-        // a machine with no git identity (a fresh server or container) still commits, as "pazz"
-        let named = git(&["config", "user.email"]).is_ok_and(|o| !o.stdout.is_empty());
-        let mut args = if named {
-            vec![]
-        } else {
-            vec!["-c", "user.name=pazz", "-c", "user.email=pazz@localhost"]
-        };
-        args.extend(["commit", "-q", "-m", msg]);
-        match git(&args) {
+        ensure_git_identity();
+        match git(&["commit", "-q", "-m", msg]) {
             Ok(o) if o.status.success() => {}
             Ok(o) => eprintln!(
                 "pazz: the change is saved but git could not commit it ({}); `pazz sync` will commit it, or see `pazz git status`",
                 crate::guard::clean(String::from_utf8_lossy(&o.stderr).trim())
             ),
             Err(e) => eprintln!("pazz: the change is saved but git could not commit it ({e})"),
+        }
+    }
+}
+
+/// A machine with no git identity (a fresh server or container) commits and rebases as "pazz":
+/// set in the vault repository only, and only for what isn't set already.
+pub fn ensure_git_identity() {
+    let git = |a: &[&str]| Command::new("git").arg("-C").arg(store_dir()).args(a).output();
+    for (key, fallback) in [("user.name", "pazz"), ("user.email", "pazz@localhost")] {
+        if git(&["config", key]).is_ok_and(|o| o.stdout.is_empty()) {
+            let _ = git(&["config", key, fallback]);
         }
     }
 }
@@ -904,6 +969,7 @@ pub fn read_meta(path: &str) -> Meta {
 }
 
 pub fn write_meta(path: &str, meta: &Meta) -> Result<()> {
+    let _lock = vault_lock();
     reject_symlinks(&meta_file(path))?;
     let bytes = if meta.keywords.is_empty()
         && meta.description.is_empty()

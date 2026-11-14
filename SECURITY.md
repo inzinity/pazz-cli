@@ -107,7 +107,7 @@ What the manifest guarantees:
 
 ### Background sync (`pazz autosync`)
 - A launchd job or systemd user timer runs `pazz sync --all --unattended`, as you, outside any agent session; only a human can turn it on or off.
-- An unattended run never prompts (`GIT_TERMINAL_PROMPT=0`, no passphrase), never takes a side in a conflict and never accepts a trust change. It runs the same verification as a manual sync and stops where that would need you. The log holds names and errors only.
+- An unattended run never prompts (it sets `GIT_TERMINAL_PROMPT=0` itself, and asks for no passphrase), never takes a side in a conflict and never accepts a trust change. Each vault has a lock, held by a sync for its whole run and by every write, so a scheduled sync can't undo a change made at the same moment. It runs the same verification as a manual sync and stops where that would need you. The log holds names and errors only.
 
 ### Finding and undoing exposure
 - **`pazz scan`** decrypts every secret of the vault to search files, staged changes or agent transcripts for their values and encodings (8+ characters). It prints names and file paths only, skips the vault itself, and refuses to run in an agent session.
@@ -172,7 +172,7 @@ What the manifest guarantees:
 - **External programs:** `git clone -- <url>` prevents option injection. All external programs run with argument vectors, never through a shell.
 
 ## Known limitations
-- **Trust on first use, unless you give a fingerprint.** `init --remote` trusts the recipients, signers and manifest it clones. With `--fingerprint` (from `pazz fingerprint` on a machine you trust) it refuses a vault whose readers or signers differ, so someone who can push to the remote can't add their own first. Without it, compare the fingerprint it prints yourself.
+- **Trust on first use, unless you give a fingerprint.** The fingerprint covers every `.age-recipients` and `.pazz-signers` file, the root `.gitattributes` and the vault's public key, with line endings normalised. `init --remote` trusts the recipients, signers and manifest it clones. With `--fingerprint` (from `pazz fingerprint` on a machine you trust) it refuses a vault whose readers or signers differ, so someone who can push to the remote can't add their own first. Without it, compare the fingerprint it prints yourself.
 - **Rollback detection needs history.** A machine detects only replays older than the state it last synced. A machine that was offline while the attacker acted has nothing to compare against.
 - **Metadata is visible to anyone with the repo.** Names, directory structure, keywords, descriptions, file sizes and commit times are plaintext.
 - **Revoking a recipient doesn't hide old secrets** from them. Rotate the values. Until every writer has synced the revocation, a writer with a stale copy can still encrypt a new value to the removed key, and sync accepts it: have writers sync before writing after a revocation, and rotate after.

@@ -82,7 +82,9 @@ pub fn doctor() -> Result<()> {
     }
     #[cfg(unix)]
     match (crate::autosync::installed(), crate::autosync::last_problem()) {
-        (true, Some(p)) => r.warn(&format!("autosync's last run needs you: {p} (run `pazz sync`)")),
+        (true, Some(p)) => r.warn(&format!(
+            "autosync needs a look: {p} (`pazz autosync status`, then `pazz sync`)"
+        )),
         (true, None) => r.ok("autosync on"),
         _ => {}
     }

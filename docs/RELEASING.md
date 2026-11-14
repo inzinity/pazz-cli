@@ -11,11 +11,12 @@ pazz follows [semantic versioning](https://semver.org). Before 1.0, a minor vers
    cargo build && scripts/e2e-agents.sh && scripts/e2e-container.sh && scripts/e2e-deploy.sh && scripts/e2e-sync.sh
    ```
 3. **Windows build.** Run the `ci` workflow by hand (Actions → ci → Run workflow).
-4. **Tag and push:**
+4. **Release pull request.** Open a pull request with the version and notes (`chore: release vX.Y.Z`) and squash-merge it.
+5. **Tag the merged commit:**
    ```sh
-   git commit -am "chore: release vX.Y.Z"
+   git switch main && git pull
    git tag -s vX.Y.Z -m "pazz vX.Y.Z"
-   git push && git push origin vX.Y.Z
+   git push origin vX.Y.Z
    ```
 
 The `release` workflow then:
@@ -26,6 +27,16 @@ The `release` workflow then:
 - publishes the dev container Feature to `ghcr.io/<owner>/pazz-cli/pazz`.
 
 Releases are marked as pre-releases. While pazz is a research project it is not published on crates.io, where a release can never be deleted; `Cargo.toml` sets `publish = false`. The Homebrew tap is your own repository, so it can be changed or removed at any time.
+
+## Going public
+
+When the repository becomes public, switch on the rule for `main` (GitHub enforces it free on public repositories). It requires a pull request with one approval, squash merges only, no force pushes and no deletion; organisation owners may merge their own pull request without a second approval, but still only through a pull request:
+
+```sh
+gh api -X POST repos/inzinity/pazz-cli/rulesets --input .github/rulesets/main.json
+```
+
+Repository settings already allow squash merges only and delete merged branches. Also turn on private vulnerability reporting (Settings → Code security), which SECURITY.md points to.
 
 ## Homebrew
 

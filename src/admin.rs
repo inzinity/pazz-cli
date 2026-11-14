@@ -196,38 +196,48 @@ pub fn init(
         if !ok {
             bail!("clone failed");
         }
-        // whoever can push to the remote could add their own signer before this machine ever saw
-        // the vault; the fingerprint from a machine you trust settles who is meant to be there
-        let found = store::fingerprint();
-        match &fingerprint {
-            Some(want) if !store::same_fingerprint(want, &found) => {
-                let _ = std::fs::remove_dir_all(&dir);
+        // anything that fails from here leaves nothing behind, so the clone can simply be retried
+        let set_up = || -> Result<()> {
+            // whoever can push to the remote could add their own signer before this machine ever saw
+            // the vault; the fingerprint from a machine you trust settles who is meant to be there
+            let found = store::fingerprint();
+            match &fingerprint {
+                Some(want) if !store::same_fingerprint(want, &found) => {
+                    bail!(
+                        "this vault's signers and readers don't match the fingerprint you gave (it has {found}); not using it. Check `pazz fingerprint` on your other machine, and who can push to the remote"
+                    );
+                }
+                Some(_) => eprintln!("fingerprint matches: {found}"),
+                None => eprintln!(
+                    "fingerprint {found}: compare it with `pazz fingerprint` on a machine you trust (or clone with --fingerprint)"
+                ),
+            }
+            let wrapped = std::fs::read(dir.join(store::STORE_IDENTITY)).context("remote store has no identity")?;
+            let idp = store::identity_path();
+            std::fs::create_dir_all(idp.parent().unwrap())?;
+            store::write_private(&idp, &wrapped)?;
+            std::fs::copy(dir.join(store::STORE_PUBKEY), store::pubkey_path())
+                .context("remote store has no public key")?;
+            // trust on first use: whoever is in the cloned signer/recipient lists now, and the manifest they signed
+            store::set_pin()?;
+            store::git_setup()?;
+            let m = manifest::load()?;
+            let problems = manifest::audit(&m);
+            if !problems.is_empty() {
                 bail!(
-                    "this vault's signers and readers don't match the fingerprint you gave (it has {found}); not using it. Check `pazz fingerprint` on your other machine, and who can push to the remote"
+                    "cloned vault is inconsistent with its signed manifest:\n{}",
+                    problems.join("\n")
                 );
             }
-            Some(_) => eprintln!("fingerprint matches: {found}"),
-            None => eprintln!(
-                "fingerprint {found}: compare it with `pazz fingerprint` on a machine you trust (or clone with --fingerprint)"
-            ),
+            manifest::ack(&m.clock)?;
+            Ok(())
+        };
+        if let Err(e) = set_up() {
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_file(store::identity_path());
+            let _ = std::fs::remove_file(store::pubkey_path());
+            return Err(e);
         }
-        let wrapped = std::fs::read(dir.join(store::STORE_IDENTITY)).context("remote store has no identity")?;
-        let idp = store::identity_path();
-        std::fs::create_dir_all(idp.parent().unwrap())?;
-        store::write_private(&idp, &wrapped)?;
-        std::fs::copy(dir.join(store::STORE_PUBKEY), store::pubkey_path()).context("remote store has no public key")?;
-        // trust on first use: whoever is in the cloned signer/recipient lists now, and the manifest they signed
-        store::set_pin()?;
-        store::git_setup()?;
-        let m = manifest::load()?;
-        let problems = manifest::audit(&m);
-        if !problems.is_empty() {
-            bail!(
-                "cloned vault is inconsistent with its signed manifest:\n{}",
-                problems.join("\n")
-            );
-        }
-        manifest::ack(&m.clock)?;
         eprintln!("store cloned; run `pazz unlock`");
         return Ok(());
     }
@@ -469,6 +479,7 @@ pub fn sync_one(prefer: Option<Side>) -> Result<()> {
     if git_out(&["remote"])?.trim().is_empty() {
         bail!("no remote; add one with `pazz git remote add origin <url>`");
     }
+    let _lock = store::vault_lock();
     store::git_setup()?;
     let local = manifest::load()?;
     // a change whose commit failed earlier would block the rebase and then be reset away

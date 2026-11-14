@@ -103,7 +103,7 @@ if [ "$(uname)" = Darwin ] || command -v systemctl >/dev/null; then
   run_now
   D="the run reports it needs you";          has "$LOG" "sync failed"
   D="A's unsynced value is kept";            ok test "$(PAZZ_REVEAL=1 a show /keep)" = a-side
-  D="doctor says autosync is waiting";       ok sh -c "\"$PAZZ\" doctor 2>&1 | grep -q 'needs you'"
+  D="doctor says autosync is waiting";       ok sh -c "\"$PAZZ\" doctor 2>&1 | grep -q 'autosync needs a look'"
   D="a manual sync with --prefer settles it"; ok a sync --prefer local
   run_now
   D="  … and doctor is content again";      ok sh -c "\"$PAZZ\" doctor 2>&1 | grep -q 'ok    autosync on'"

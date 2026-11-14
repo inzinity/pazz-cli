@@ -167,7 +167,7 @@ pazz doctor                                         # anything to fix?
 pazz lock
 ```
 
-On another machine, run `pazz init --remote <repo-url> --fingerprint "<code>"`, where the code is what `pazz fingerprint` prints on your first machine, then `pazz unlock` with the same passphrase. The fingerprint makes sure nobody who can push to the remote has added a reader or signer of their own before the new machine sees the vault.
+On another machine, run `pazz init --remote <repo-url> --fingerprint "<code>"`, where the code is what `pazz fingerprint` prints on your first machine, then `pazz unlock` with the same passphrase. The fingerprint makes sure nobody who can push to the remote has added a reader or signer of their own before the new machine sees the vault. Run `pazz sync` on the first machine before reading its fingerprint, so both describe the same state.
 
 ## Organising secrets
 
@@ -384,7 +384,7 @@ pazz autosync status            # on or off, and the recent log
 pazz autosync off
 ```
 
-Each run is a normal `sync --all` without a terminal. It pulls and pushes what verifies and stops at anything that needs you: a conflict, a change to who can read or sign, or a merge that must be signed while the vault is locked. `pazz doctor` reports when it's waiting for you. Before anything touches your working tree, sync:
+Each run is a normal `sync --all` without a terminal. It pulls and pushes what verifies and stops at anything that needs you: a conflict, a change to who can read or sign, or a merge that must be signed while the vault is locked. `pazz doctor` reports when it's waiting for you, or hasn't run for over a day. A sync and a change made at the same moment (by you or an agent) take turns rather than collide. The scheduled job has no terminal, so its git remote must work without one: an HTTPS credential helper, or an SSH key without a passphrase or loaded in an agent the job can reach (on macOS, the login keychain works; on Linux, a systemd user job doesn't see your shell's `SSH_AUTH_SOCK`). Before anything touches your working tree, sync:
 - verifies the remote's signed manifest;
 - checks it isn't older than one this machine has already seen;
 - works out what the result *must* be (a three-way merge against the last shared state);
@@ -537,6 +537,7 @@ src/
   guard.rs     agent detection, hook, agent docs
   dotenv.rs    pazz import            scan.rs      pazz scan
   doctor.rs    pazz doctor            needs.rs     .pazz-needs
+  autosync.rs  pazz autosync
 ```
 
 ## License

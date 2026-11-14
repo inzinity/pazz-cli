@@ -422,6 +422,11 @@ fn run() -> Result<()> {
             if unattended {
                 // a scheduled run has no one to ask: never prompt, never pick a side
                 store::forbid_prompts();
+                // nothing else runs yet, so changing this process's environment is safe; git
+                // must fail rather than wait for a password nobody will type
+                unsafe { std::env::set_var("GIT_TERMINAL_PROMPT", "0") };
+                #[cfg(unix)]
+                autosync::trim_log();
                 eprintln!("[pazz autosync] {}", admin::now_utc());
                 if prefer.is_some() {
                     anyhow::bail!("--prefer needs you");

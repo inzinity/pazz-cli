@@ -6,6 +6,7 @@ Thanks for helping. pazz handles secrets, so the bar for changes is correctness 
 
 - **Security issues:** report them privately, as described in [SECURITY.md](SECURITY.md). Don't open a public issue.
 - **Larger changes:** open an issue first, especially anything that touches the formats or threat model in [docs/AUDIT.md](docs/AUDIT.md).
+- **Every change goes through a pull request** to `main`, needs an approval, and is squash-merged: one commit per change, titled as a [conventional commit](https://www.conventionalcommits.org) (`fix: …`, `feat: …`). Branches are deleted after merging.
 
 ## Development
 

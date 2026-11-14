@@ -14,15 +14,30 @@ pub fn log_path() -> PathBuf {
     vault::config_root().join("autosync.log")
 }
 
-/// The pazz to schedule: the one found on PATH (e.g. Homebrew's stable link) rather than a
-/// versioned path an upgrade would remove.
+/// The pazz to schedule: this very binary, named by a stable link on PATH where one leads to it
+/// (Homebrew's `bin/pazz` survives upgrades; the versioned path behind it doesn't).
 fn pazz_path() -> Result<PathBuf> {
-    if let Some(p) =
-        std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("pazz")).find(|f| f.is_file()))
-    {
-        return Ok(p);
+    let me = std::env::current_exe()?.canonicalize()?;
+    let link = std::env::var_os("PATH").and_then(|p| {
+        std::env::split_paths(&p)
+            .filter(|d| d.is_absolute())
+            .map(|d| d.join("pazz"))
+            .find(|f| f.canonicalize().is_ok_and(|c| c == me))
+    });
+    Ok(link.unwrap_or(me))
+}
+
+/// A path for a systemd unit: specifiers (`%`), variables (`$`), quotes and backslashes escaped;
+/// a line break, which would start a new directive, refused.
+fn systemd_path(p: &std::path::Path) -> Result<String> {
+    let s = p.display().to_string();
+    if s.chars().any(char::is_control) {
+        bail!("{} can't be used in a systemd unit", guard::clean(&s));
     }
-    Ok(std::env::current_exe()?)
+    Ok(s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+        .replace('$', "$$"))
 }
 
 fn plist() -> PathBuf {
@@ -99,9 +114,9 @@ pub fn on(minutes: u64) -> Result<()> {
             &svc,
             format!(
                 "[Unit]\nDescription=pazz: sync vaults with their remotes\n\n[Service]\nType=oneshot\nEnvironment=GIT_TERMINAL_PROMPT=0\nExecStart=\"{}\" sync --all --unattended\nStandardOutput=append:{}\nStandardError=append:{}\n",
-                exe.display(),
-                log.display(),
-                log.display()
+                systemd_path(&exe)?,
+                systemd_path(&log)?,
+                systemd_path(&log)?
             ),
         )?;
         std::fs::write(
@@ -156,11 +171,50 @@ pub fn status() -> Result<()> {
     Ok(())
 }
 
-/// The last run's problem, if it had one: for `pazz doctor`.
+/// What `pazz doctor` should say about autosync: the last run's failure, or that no run has
+/// happened for over a day (the job can't start, or the binary moved).
 pub fn last_problem() -> Option<String> {
-    let text = std::fs::read_to_string(log_path()).ok()?;
+    let Ok(text) = std::fs::read_to_string(log_path()) else {
+        return Some("it hasn't run yet".into());
+    };
     let last_run = text.rsplit("[pazz autosync] ").next()?;
+    let ran = last_run.get(..10).and_then(crate::store::parse_date);
+    if ran.is_none_or(|d| crate::store::today() - d > 1) {
+        return Some(format!(
+            "no run since {}",
+            guard::clean(last_run.get(..16).unwrap_or("?"))
+        ));
+    }
+    // pazz's own error line, not a secret whose name happens to contain the words
     last_run
-        .contains("sync failed")
+        .lines()
+        .any(|l| l.starts_with("pazz: sync failed"))
         .then(|| guard::clean(&last_run.lines().skip(1).collect::<Vec<_>>().join("; ")))
+}
+
+/// Keeps the log from growing without end: past 1 MiB, only its last quarter is kept.
+pub fn trim_log() {
+    let p = log_path();
+    if let Ok(text) = std::fs::read_to_string(&p)
+        && text.len() > 1 << 20
+    {
+        let mut cut = text.len() - (1 << 18);
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        let from = text[cut..].find('\n').map_or(cut, |i| cut + i + 1);
+        let _ = std::fs::write(&p, &text[from..]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_paths_escape_what_systemd_would_interpret() {
+        let p = std::path::Path::new("/home/a b/100%/$HOME/\"q\"");
+        assert_eq!(systemd_path(p).unwrap(), "/home/a b/100%%/$$HOME/\\\"q\\\"");
+        assert!(systemd_path(std::path::Path::new("/tmp/x\nExecStart=/bin/evil")).is_err());
+    }
 }

@@ -14,7 +14,11 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 - `--confirm` for `pazz claude`, `pazz codex` and `pazz container`: approve each release in a dialog, once or for the session, before anything is decrypted.
 - `pazz tag --expires DATE` and `--exposed WHERE`: `pazz run` and the broker warn about expired, expiring and exposed secrets; storing a new value clears the exposure, and `pazz scan --agents` records it.
 - `pazz fingerprint` and `pazz init --remote URL --fingerprint CODE`: a new machine refuses a vault whose readers or signers differ from your other machines'.
-- A machine with no git identity (a fresh server or container) commits as "pazz" instead of failing every commit.
+- A machine with no git identity (a fresh server or container) commits and rebases as "pazz" (set in the vault repository only) instead of failing every commit and sync.
+- A per-vault lock: a sync and a write at the same moment take turns, so a scheduled sync can't reset away a change made during it.
+- The fingerprint also covers the vault's public key, and ignores line endings, so a Windows checkout matches.
+- A failed `init --remote` leaves nothing behind, so it can be retried.
+- autosync schedules the binary you ran (through a stable link on PATH where there is one), escapes paths in the systemd unit, keeps its log under 1 MiB, and `pazz doctor` warns when it hasn't run for a day.
 - `scripts/e2e-sync.sh`: fingerprints, the sync summary and autosync across several machines, with the real scheduler.
 - `pazz sync` lists what arrived from other machines: added, changed and removed entries, by name.
 - `pazz autosync on|off|status`: every vault synced in the background by launchd or a systemd timer; it stops at anything that needs you, and `pazz doctor` says so.

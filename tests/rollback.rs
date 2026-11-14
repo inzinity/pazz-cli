@@ -322,3 +322,53 @@ fn sync_lists_what_arrived_from_other_machines() {
     }
     assert!(!r.err.contains("k2"));
 }
+
+#[test]
+fn a_machine_without_a_git_identity_syncs_over_diverged_history() {
+    let (a, bare) = machine_a();
+    let b = machine_b(&bare);
+    let anonymous = [
+        ("GIT_AUTHOR_NAME", UNSET),
+        ("GIT_AUTHOR_EMAIL", UNSET),
+        ("GIT_COMMITTER_NAME", UNSET),
+        ("GIT_COMMITTER_EMAIL", UNSET),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("EMAIL", UNSET),
+    ];
+    a.ok(&["insert", "/from-a"], Some("A"));
+    a.ok(&["sync"], None);
+    let o = b.raw_env(&b.home, &["insert", "/from-b"], Some("B"), &anonymous);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // both sides moved: B's sync has to rebase, which needs an identity too
+    let o = b.raw_env(&b.home, &["sync"], None, &anonymous);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    a.ok(&["sync"], None);
+    assert_eq!(a.ok(&["show", "/from-b"], None).trim(), "B");
+}
+
+#[test]
+fn the_fingerprint_covers_the_vaults_public_key() {
+    let (a, _bare) = machine_a();
+    let before = a.ok(&["fingerprint"], None);
+    let p = a.store().join(".identity.pub");
+    let key = fs::read_to_string(&p).unwrap();
+    fs::write(&p, key.replace("age1", "age1x")).unwrap();
+    assert_ne!(a.ok(&["fingerprint"], None), before);
+}
+
+#[test]
+fn a_failed_clone_leaves_nothing_behind_and_can_be_retried() {
+    let (a, bare) = machine_a();
+    // a remote missing the wrapped key can't be set up
+    let t = attacker(&bare);
+    let repo = t.path().join("r");
+    git(&repo, &["rm", "-q", ".identity.age"]);
+    git(&repo, &["commit", "-qm", "drop key"]);
+    git(&repo, &["push", "-q"]);
+    let c = Env::new();
+    let r = c.run(&c.home, &["init", "--remote", bare.path().to_str().unwrap()], None);
+    assert!(!r.ok && r.err.contains("no identity"), "{}", r.err);
+    assert!(!c.store().exists());
+    let _ = a;
+}

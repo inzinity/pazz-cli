@@ -25,6 +25,8 @@
 > [!WARNING]
 > **Use at your own discretion.** **All secrets are encrypted**, with [age](https://age-encryption.org), a modern, widely used encryption standard; only their names and descriptions stay readable, so you can find them without decrypting. pazz follows Anthropic's and OpenAI's published guidance on AI agents and credentials. It is pre-1.0, not independently audited, and provided as is: do your own review before relying on it. [Feedback is welcome](#feedback).
 
+More and more agents do real work with real access: coding agents beside you, and deployed agents in CI, containers and servers that need current credentials, as they change, to do their job. Developers need the same access to troubleshoot, debug and analyse real data until a problem is solved. pazz lets both use secrets safely, without them ending up in chat logs, transcripts or the wrong hands.
+
 Your agent needs the database URL to run migrations. It shouldn't see it, print it into the chat log, or wander into your other clients' credentials. pazz makes the safe path the easy one:
 
 ```sh

@@ -23,7 +23,7 @@
 </p>
 
 > [!WARNING]
-> **Research project. Use at your own discretion.** **All secrets are encrypted**, with [age](https://age-encryption.org), a modern, widely used encryption standard; only their names and descriptions stay readable, so you can find them without decrypting. pazz follows Anthropic's and OpenAI's published guidance on AI agents and credentials. It is pre-1.0, not independently audited, and provided as is: do your own review before relying on it. [Feedback is welcome](#feedback).
+> **Use at your own discretion.** **All secrets are encrypted**, with [age](https://age-encryption.org), a modern, widely used encryption standard; only their names and descriptions stay readable, so you can find them without decrypting. pazz follows Anthropic's and OpenAI's published guidance on AI agents and credentials. It is pre-1.0, not independently audited, and provided as is: do your own review before relying on it. [Feedback is welcome](#feedback).
 
 Your agent needs the database URL to run migrations. It shouldn't see it, print it into the chat log, or wander into your other clients' credentials. pazz makes the safe path the easy one:
 

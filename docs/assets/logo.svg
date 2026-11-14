@@ -10,8 +10,8 @@
     <path d="M188 46 H272 M228 46 L188 86 M272 46 L232 86 M188 86 H272"/>
   </g>
   <!-- data out along the top, back along the bottom -->
-  <g fill="none" stroke="#22D3EE" stroke-width="6" stroke-linecap="round" stroke-dasharray="8 96">
-    <path d="M188 46 H272"><animate attributeName="stroke-dashoffset" values="8;-84" dur="1.6s" repeatCount="indefinite"/></path>
-    <path d="M272 86 H188"><animate attributeName="stroke-dashoffset" values="8;-84" dur="1.6s" begin="-0.8s" repeatCount="indefinite"/></path>
+  <g fill="none" stroke="#C9C0FF" stroke-width="6" stroke-linecap="round" stroke-dasharray="10 94">
+    <path d="M188 46 H272"><animate attributeName="stroke-dashoffset" values="10;-84" dur="1.6s" repeatCount="indefinite"/></path>
+    <path d="M272 86 H188"><animate attributeName="stroke-dashoffset" values="10;-84" dur="1.6s" begin="-0.8s" repeatCount="indefinite"/></path>
   </g>
 </svg>

@@ -25,7 +25,7 @@ The `release` workflow then:
 - publishes a GitHub release with the archives, `.sha256` files, `SHA256SUMS`, and the CHANGELOG section as notes;
 - publishes the dev container Feature to `ghcr.io/<owner>/pazz-cli/pazz`.
 
-Releases are marked as pre-releases. While pazz is experimental it is not published on crates.io, where a release can never be deleted; `Cargo.toml` sets `publish = false`. The Homebrew tap is your own repository, so it can be changed or removed at any time.
+Releases are marked as pre-releases. While pazz is a research project it is not published on crates.io, where a release can never be deleted; `Cargo.toml` sets `publish = false`. The Homebrew tap is your own repository, so it can be changed or removed at any time.
 
 ## Homebrew
 

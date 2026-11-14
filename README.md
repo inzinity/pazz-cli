@@ -23,7 +23,7 @@
 </p>
 
 > [!WARNING]
-> **Experimental.** pazz is a research project exploring how AI coding agents can use secrets without seeing them. It is free to use, copy and adapt, pre-1.0 and **not independently audited**, and provided **as is, without warranty of any kind**: you use it at your own risk. It reduces risk; it can't remove it, and it won't save you from a careless prompt or an agent told to misbehave. Read [Use with care](#use-with-care) and [SECURITY.md](SECURITY.md) before trusting it with credentials that matter.
+> **Research project.** pazz explores how AI coding agents can use secrets without seeing them. It is pre-1.0 and **not independently audited**, and provided **as is, without warranty of any kind**: you use it at your own risk. It reduces risk; it can't remove it, and it won't save you from a careless prompt or an agent told to misbehave. Read [Use with care](#use-with-care) and [SECURITY.md](SECURITY.md) before trusting it with credentials that matter.
 
 Your agent needs the database URL to run migrations. It shouldn't see it, print it into the chat log, or wander into your other clients' credentials. pazz makes the safe path the easy one:
 
@@ -131,7 +131,7 @@ brew install inzinity/tap/pazz                                                  
 cargo install --git https://github.com/inzinity/pazz-cli                                      # from source (Rust 1.88+)
 ```
 
-The installer picks the right build, checks its SHA-256 and installs to `~/.local/bin`. Releases are GitHub pre-releases and a Homebrew tap; while pazz is experimental it isn't on crates.io. Every archive carries a build-provenance attestation ([verifying a download](docs/RELEASING.md#verifying-a-download)).
+The installer picks the right build, checks its SHA-256 and installs to `~/.local/bin`. Releases are GitHub pre-releases and a Homebrew tap; while pazz is a research project it isn't on crates.io. Every archive carries a build-provenance attestation ([verifying a download](docs/RELEASING.md#verifying-a-download)).
 
 You also need `git`. `gh` is optional; `pazz init --github` uses it to create the vault repo.
 

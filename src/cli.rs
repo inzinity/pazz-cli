@@ -255,7 +255,7 @@ pub enum Cmd {
     },
     /// Check that every entry is in the signed manifest and nothing is missing or altered
     Verify,
-    /// Sign every secret as it is now (after reviewing; also upgrades stores made before signing)
+    /// Sign every secret as it is now, after reviewing what changed
     Resign {
         #[arg(short, long)]
         yes: bool,
@@ -390,8 +390,6 @@ pub enum Cmd {
     AgentServe { ttl: u64, vault: String },
     #[command(hide = true, name = "__clip")]
     ClipHold { secs: u64 },
-    #[command(external_subcommand)]
-    External(Vec<String>),
 }
 
 #[derive(Subcommand)]

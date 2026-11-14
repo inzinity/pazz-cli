@@ -1,6 +1,6 @@
 use crate::{guard, store, vault};
 use anyhow::{Context, Result, bail};
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
 
@@ -178,19 +178,21 @@ pub fn exec(cmd: &[String], secrets: &[(String, Zeroizing<String>)], mask: bool)
     let mut child = c.spawn().with_context(|| format!("running {}", cmd[0]))?;
     let needles = mask_needles(secrets.iter().map(|(_, v)| v.as_str()));
     let pump = |mut r: Box<dyn Read + Send>, err: bool| {
-        let needles = needles.clone();
+        let mut m = Masker::new(needles.clone());
         std::thread::spawn(move || {
-            let mut br = std::io::BufReader::new(&mut r);
-            let mut buf = Vec::new();
-            while br.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
-                let out = mask_bytes(&buf, &needles);
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = r.read(&mut chunk).unwrap_or(0);
+                let out = if n == 0 { m.finish() } else { m.push(&chunk[..n]) };
                 if err {
                     let _ = std::io::stderr().write_all(&out);
                 } else {
                     let _ = std::io::stdout().write_all(&out);
                     let _ = std::io::stdout().flush();
                 }
-                buf.clear();
+                if n == 0 {
+                    break;
+                }
             }
         })
     };
@@ -245,6 +247,42 @@ pub fn mask_needles<'a>(values: impl Iterator<Item = &'a str>) -> Vec<Vec<u8>> {
     v
 }
 
+/// Masks a stream as it arrives, so a prompt without a newline shows at once. Only a tail that
+/// could be the start of a secret is held back until the next read decides it.
+struct Masker {
+    needles: Vec<Vec<u8>>,
+    pending: Vec<u8>,
+}
+
+impl Masker {
+    fn new(needles: Vec<Vec<u8>>) -> Self {
+        Self {
+            needles,
+            pending: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        self.pending.extend_from_slice(chunk);
+        // whole secrets go first, so a tail held back is never part of one already complete
+        let mut out = mask_bytes(&self.pending, &self.needles);
+        let longest = self.needles.first().map_or(0, Vec::len);
+        let hold = (1..longest.min(out.len() + 1))
+            .rev()
+            .find(|&k| {
+                let tail = &out[out.len() - k..];
+                self.needles.iter().any(|n| n.len() > k && n.starts_with(tail))
+            })
+            .unwrap_or(0);
+        self.pending = out.split_off(out.len() - hold);
+        out
+    }
+
+    fn finish(&mut self) -> Vec<u8> {
+        mask_bytes(&std::mem::take(&mut self.pending), &self.needles)
+    }
+}
+
 pub fn mask_bytes(input: &[u8], needles: &[Vec<u8>]) -> Vec<u8> {
     let mut out = input.to_vec();
     for n in needles {
@@ -267,6 +305,24 @@ pub fn mask_bytes(input: &[u8], needles: &[Vec<u8>]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_output_shows_prompts_at_once_and_masks_split_secrets() {
+        let mut m = Masker::new(mask_needles(["hunter22"].into_iter()));
+        assert_eq!(m.push(b"Password: "), b"Password: ");
+        let mut out = m.push(b"got hun");
+        assert_eq!(out, b"got ");
+        out.extend(m.push(b"ter22 ok\n"));
+        out.extend(m.finish());
+        assert_eq!(out, b"got *** ok\n");
+        assert_eq!(m.push(b"hunt"), b"");
+        assert_eq!(m.finish(), b"hunt");
+        // a whole secret whose end could also start another needle (here its reverse)
+        let mut m = Masker::new(mask_needles(["Tok3n/with+chars=="].into_iter()));
+        let mut out = m.push(b"Tok3n/with+chars==");
+        out.extend(m.finish());
+        assert_eq!(out, b"***");
+    }
 
     #[test]
     fn env_names() {

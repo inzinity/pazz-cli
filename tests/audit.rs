@@ -6,15 +6,6 @@ use std::process::{Command, Stdio};
 
 const AGENT: &[(&str, &str)] = &[("CLAUDECODE", "1")];
 
-fn pz(e: &Env, args: &[&str], stdin: Option<&str>, envs: &[(&str, &str)]) -> Out {
-    let o = e.raw_env(&e.dir("proj/app"), args, stdin, envs);
-    Out {
-        ok: o.status.success(),
-        out: String::from_utf8_lossy(&o.stdout).into(),
-        err: String::from_utf8_lossy(&o.stderr).into(),
-    }
-}
-
 fn own_pubkey(e: &Env) -> age::x25519::Recipient {
     fs::read_to_string(e.store().join(".identity.pub"))
         .unwrap()
@@ -29,19 +20,6 @@ fn plant(e: &Env, rel: &str, value: &str) {
     let p = e.store().join(format!("{rel}.age"));
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, ct).unwrap();
-}
-
-fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = e.path();
-        if p.is_dir() && !p.is_symlink() {
-            out.extend(walk(&p));
-        } else {
-            out.push(p);
-        }
-    }
-    out
 }
 
 // ---- 1. env-name injection through `pazz run`
@@ -174,6 +152,18 @@ fn resign_upgrades_unsigned_stores_after_review() {
     assert!(!pz(&e, &["resign"], None, &[]).ok, "needs confirmation");
     e.ok(&["resign", "--yes"], None);
     assert_eq!(e.ok(&["show", "db"], None), "v");
+}
+
+#[test]
+fn resign_never_accepts_a_changed_recipient_list() {
+    let e = Env::ready();
+    e.ok(&["insert", "db"], Some("v"));
+    let f = e.store().join(".age-recipients");
+    let other = age::x25519::Identity::generate().to_public().to_string();
+    fs::write(&f, fs::read_to_string(&f).unwrap() + &other + "\n").unwrap();
+    fs::remove_file(e.store().join(".pazz-manifest")).unwrap();
+    let r = pz(&e, &["resign", "--yes"], None, &[]);
+    assert!(!r.ok && r.err.contains("pazz trust"), "{}", r.err);
 }
 
 // ---- 3/4. hook bypasses reported in the review
@@ -703,4 +693,34 @@ fn one_damaged_entry_does_not_switch_off_scan() {
         r.out,
         r.err
     );
+}
+
+#[test]
+fn agents_cannot_copy_or_move_a_sibling_project_through_a_shared_parent() {
+    let e = Env::ready();
+    e.ok(&["insert", "/proj/other/key"], Some("othersecret"));
+    for args in [
+        &["cp", "/proj", "stolen"][..],
+        &["cp", "/", "stolen"],
+        &["mv", "-f", "/proj/other", "moved"],
+    ] {
+        let r = pz(&e, args, None, AGENT);
+        assert!(!r.ok, "{args:?} should be refused: {}", r.out);
+    }
+    assert!(e.store().join("proj/other/key.age").exists());
+    assert!(!e.store().join("proj/app/stolen").exists());
+    // a human copying the whole store keeps every name intact
+    e.ok(&["cp", "/", "/backup"], None);
+    assert!(e.store().join("backup/proj/other/key.age").exists());
+}
+
+#[test]
+fn removing_a_folder_with_its_own_recipients_keeps_the_vault_usable() {
+    let e = Env::ready();
+    e.ok(&["insert", "/team/x"], Some("v"));
+    let key = age::x25519::Identity::generate().to_public().to_string();
+    e.ok(&["init", "-p", "team", "-r", &key], None);
+    e.ok(&["rm", "-r", "-f", "/team"], None);
+    e.ok(&["insert", "y"], Some("w"));
+    e.ok(&["ls"], None);
 }

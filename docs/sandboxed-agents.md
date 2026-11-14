@@ -33,7 +33,7 @@ Before the agent starts, pazz shows exactly what the session can reach:
   environments  shared + dev, test  (never: prod, production, live)
   masked        $STRIPE_KEY → api.stripe.com
   vault         unlocked for this session only
-  log           ~/Library/Application Support/pazz/broker.log  (other vaults: …/pazz/vaults/<name>/broker.log)
+  log           ~/Library/Application Support/pazz/broker.log
 ```
 
 ## What you get
@@ -203,7 +203,7 @@ pazz claude                                      # the agent's pazz run uses dev
 **What the broker released**
 
 ```sh
-tail -f "$HOME/Library/Application Support/pazz/broker.log"   # Linux: ~/.config/pazz/broker.log
+tail -f "$HOME/Library/Application Support/pazz/broker.log"   # Linux: ~/.config/pazz/broker.log; other vaults: …/pazz/vaults/<name>/broker.log
 ```
 
 ## What the agent cannot do
@@ -253,7 +253,7 @@ Re-run it after upgrading either agent. Sandbox settings are vendor configuratio
 - **Masking needs Claude Code ≥ 2.1.221 with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks. Codex has no masking, so host-tagged secrets are released to Codex like any other secret.
 - **Codex runs pazz's hooks only once you trust them.** Codex 0.159 skips hooks it hasn't recorded as trusted, including ones passed with `-c`, so in a new Codex setup the tool-call check and the prompt guard don't run until you approve them in Codex's hook review. They are conveniences: the sandbox and the broker are the boundary either way. pazz never passes `--dangerously-bypass-hook-trust`, and refuses it, because it would also run untrusted hooks from a cloned project outside the sandbox.
 - **Claude Code holds the real values of host-tagged secrets.** That is how its proxy can inject them. Anything Claude Code starts *outside* the sandbox inherits them: your hooks, MCP servers and status line. Keep those trustworthy.
-- **A server can reflect a masked token.** An endpoint that echoes request headers back, such as httpbin's `/headers`, returns the real value into the sandbox. Tag only hosts you trust not to do that.
+- **A server can reflect a masked token.** An endpoint that echoes request headers back returns the real value into the sandbox. Tag only hosts you trust not to do that.
 - **Agents can change and delete this project's secrets.** That's what lets them work without asking. They can't touch protected environments or other directories. Shared values reach every environment that doesn't override them, so where a protected environment would inherit an entry (any project with `@prod` values), agents create, change and remove only environment values (`--env dev`), never shared ones. Overwriting needs `-f`, and removing works on single entries only, not directories. Every change is a signed git commit, so `pazz git log` shows it and git history can restore it. Setting `--host` (where a masked secret may go) is reserved for you.
 - **A value the agent stores was already in its context.** `pazz insert` keeps it out of later sessions, but not out of the one in which you pasted it. Prefer `pazz insert` in your own terminal for anything you can type yourself.
 - **Values used by a command are visible to that command.** That is true of any tool that lets code use a secret. The sandbox's network rules are what limit where it can go.

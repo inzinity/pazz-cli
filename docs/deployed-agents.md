@@ -135,7 +135,7 @@ Same as Kubernetes. Run `pazz deploy serve` as a sidecar or companion container 
 ```sh
 pazz deploy ls                       # name, folder, key
 pazz deploy rm myapp-prod            # revoke: re-encrypts the folder without its key, lists what to rotate
-pazz deploy add myapp-prod --path @prod --out new.token   # re-issue (expired, or after adding or removing a signer)
+pazz deploy add myapp-prod-2 --path @prod --out new.token # re-issue under a new name (expired, or after a signer change), then rm the old one
 ```
 
 After `rm`, run `pazz sync` and rotate the values the deployment could read. Revoking stops it reading the *current* vault, but it may have kept copies of values it already read.

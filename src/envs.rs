@@ -21,16 +21,10 @@ pub fn set(e: Option<String>) {
 }
 
 pub fn validate(e: &str) -> Result<()> {
-    if e.is_empty()
-        || e.len() > 32
-        || e == "none"
-        || !e
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-    {
-        bail!("environment names are lowercase letters, digits, - and _ (max 32)");
+    if e == "none" {
+        bail!("`none` means shared values only; it can't name an environment");
     }
-    Ok(())
+    crate::vault::check_name(e, "environment", 32)
 }
 
 pub fn protected(cfg: &vault::Config) -> Vec<String> {

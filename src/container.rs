@@ -155,7 +155,8 @@ fn project_mounts(engine: &str, id: &str, project: &Path) -> Result<Vec<(PathBuf
 }
 
 /// Locks the vault again however serving ends, including an error before it starts.
-struct Relock(bool);
+/// Locks the vault again when dropped, if this command unlocked it.
+pub(crate) struct Relock(pub(crate) bool);
 
 impl Drop for Relock {
     fn drop(&mut self) {

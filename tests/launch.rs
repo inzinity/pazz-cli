@@ -298,6 +298,10 @@ fn flags_and_settings_that_would_open_the_sandbox_are_refused() {
         &["codex", "--", "--sandbox", "danger-full-access"],
         &["codex", "--", "exec", "-c", "sandbox_mode=\"danger-full-access\"", "hi"],
         &["codex", "--", "-c", "permissions.pazz.network.enabled=false"],
+        &["codex", "--", "-sdanger-full-access"],
+        &["codex", "--", "-ppermissive"],
+        &["codex", "--", "-csandbox_mode=\"danger-full-access\""],
+        &["codex", "--", "--sandbox=danger-full-access"],
     ] {
         let r = launch(&e, &bin, args);
         assert!(!r.ok && r.err.contains("sandbox"), "{args:?}: {}", r.err);
@@ -319,7 +323,17 @@ fn flags_and_settings_that_would_open_the_sandbox_are_refused() {
     )
     .unwrap();
     let r = launch(&e, &bin, &["claude"]);
-    assert!(!r.ok && r.err.contains("inside the vault"), "{}", r.err);
+    assert!(!r.ok && r.err.contains("pazz's config"), "{}", r.err);
+    // a parent of the vault, or a glob reaching it, opens it just as well
+    for allowed in ["~", "~/", "~/.pazz-*"] {
+        fs::write(
+            e.dir("proj/app/.claude/settings.json"),
+            format!(r#"{{"sandbox": {{"filesystem": {{"allowWrite": ["{allowed}"]}}}}}}"#),
+        )
+        .unwrap();
+        let r = launch(&e, &bin, &["claude"]);
+        assert!(!r.ok && r.err.contains("pazz's config"), "{allowed}: {}", r.err);
+    }
 }
 
 #[test]
@@ -359,12 +373,10 @@ fn settings_also_protect_the_socket_directory_and_proc() {
     let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
     assert!(launch(&e, &bin, &["claude"]).ok);
     let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
-    assert!(
-        s["sandbox"]["filesystem"]["denyWrite"][0]
-            .as_str()
-            .unwrap()
-            .contains("pazz-broker-")
-    );
+    let deny_write = s["sandbox"]["filesystem"]["denyWrite"].to_string();
+    assert!(deny_write.contains("pazz-broker-"), "{deny_write}");
+    let store = e.store().canonicalize().unwrap();
+    assert!(deny_write.contains(store.to_str().unwrap()), "{deny_write}");
     assert!(s["permissions"]["deny"].to_string().contains("Read(//proc/**)"));
     let (bin, out) = fake(&e, "codex", "");
     assert!(launch(&e, &bin, &["codex"]).ok);
@@ -385,6 +397,22 @@ fn a_session_that_unlocked_the_vault_locks_it_again() {
     );
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(String::from_utf8_lossy(&o.stderr).contains("locked again"));
+    assert!(!e.ok(&["status"], None).contains("unlocked"));
+}
+
+#[test]
+fn a_session_refused_after_unlocking_leaves_the_vault_locked() {
+    let e = seeded();
+    e.ok(&["lock"], None);
+    let (bin, _) = fake(&e, "claude", "");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude", "--allow-env", "prod"],
+        Some(&format!("{PASS}\n")),
+        &[("PATH", &path)],
+    );
+    assert!(!o.status.success());
     assert!(!e.ok(&["status"], None).contains("unlocked"));
 }
 

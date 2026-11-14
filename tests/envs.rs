@@ -6,12 +6,7 @@ use std::fs;
 const AGENT: &[(&str, &str)] = &[("CLAUDECODE", "1")];
 
 fn pz(e: &Env, args: &[&str], envs: &[(&str, &str)]) -> Out {
-    let o = e.raw_env(&e.dir("proj/app"), args, None, envs);
-    Out {
-        ok: o.status.success(),
-        out: String::from_utf8_lossy(&o.stdout).into(),
-        err: String::from_utf8_lossy(&o.stderr).into(),
-    }
+    common::pz(e, args, None, envs)
 }
 
 fn seeded() -> Env {

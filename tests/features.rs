@@ -320,7 +320,7 @@ fn restore_refuses_a_version_the_signers_never_vouched_for() {
 fn log_shows_what_sessions_did() {
     let e = Env::ready();
     // the logs sit next to the vault's key, wherever the platform keeps config
-    let state: PathBuf = walkdir(&e.home)
+    let state: PathBuf = walk(&e.home)
         .into_iter()
         .find(|p| p.ends_with("identity.age") && !p.starts_with(e.store()))
         .unwrap()
@@ -334,19 +334,6 @@ fn log_shows_what_sessions_did() {
     .unwrap();
     let out = e.ok(&["log"], None);
     assert!(out.contains("released A"), "{out}");
-}
-
-fn walkdir(d: &std::path::Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for e in fs::read_dir(d).into_iter().flatten().flatten() {
-        let p = e.path();
-        if p.is_dir() && !p.is_symlink() {
-            out.extend(walkdir(&p));
-        } else {
-            out.push(p);
-        }
-    }
-    out
 }
 
 #[test]

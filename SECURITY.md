@@ -36,7 +36,7 @@ Please report vulnerabilities privately to the maintainer through a GitHub secur
 
 **The wrapped identity**
 - The identity is wrapped with age's scrypt passphrase mode.
-- Unwrapping caps the work factor at 2^20, so a wrapped key supplied by a remote cannot demand unbounded memory.
+- Wrapping uses work factor 18 (256 MiB). Unwrapping refuses anything above 20, so a wrapped key supplied by a remote cannot demand unbounded memory.
 - Passphrases under 12 characters produce a warning, because the wrapped key is in the repo and can be attacked offline.
 
 **Signed manifest**
@@ -73,7 +73,6 @@ What the manifest guarantees:
   - on Linux, whether the peer has gained `NoNewPrivs`, or is in other mount, network or user namespaces, compared with the unlock agent itself.
 
   If the caller is sandboxed, or it can't be identified, the request is refused.
-- The wrapped key uses scrypt work factor 18 (256 MiB). Unwrapping refuses anything above 20, so a remote-supplied key file cannot demand unbounded memory.
 
 ### Sandboxed sessions (`pazz claude`, `pazz codex`)
 - The agent's own OS sandbox is the boundary.
@@ -150,7 +149,7 @@ What the manifest guarantees:
 ### Leak guards for agents running as you (best effort)
 - **Reveal gate.** These commands refuse to run inside an agent session: `show`, `grep`, `edit`, clipboard copy, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.
 - **Protected environments.** Agents cannot select, read, run with or modify entries of protected environments (default `prod`, `production`, `live`), whether they come from `--env`, `PAZZ_ENV`, a directory default or an `@env` path, and `--allow-env` refuses them. The exception is yours to make: `--allow-protected E` on `pazz claude`, `pazz codex`, `pazz container` (or with `--confirm` on `pazz broker`) opens E for that session only, forces approval of each release, and refuses every change to it (`generate`, `insert`, `request`, `tag`, `rm`). Host-tagged secrets of an opened environment reach Claude Code as masked placeholders, without a dialog. Only a human can change the list. Shared values reach every environment that doesn't override them, so where a protected environment would inherit an entry (any project with `@prod` values), agents create, change and remove only environment values (`--env dev`), never shared ones.
-- **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /` and removing directories are refused. Changing access rules is refused: `bind`, `scope`, `init`, `trust`, `resign`, `vault add` and `vault rm`.
+- **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /`, and removing or moving directories, are refused. Commands that change access rules or need a human are refused: `init`, `bind`, `unbind`, `scope`, `env set/unset/protect/unprotect`, `vault add/rm`, `trust`, `resign`, `tag --host`, `sync --prefer`, `restore`, `scan`, `autosync`, `broker`, `container`, `claude`, `codex`, `deploy add/rm`.
 - **Masked `run`.** The command's output is rewritten byte for byte, hiding each value, each line of a multi-line value, and their reversed, base64, URL-encoded, hex and JSON-escaped forms.
 - **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV` are never exported. Nor are proxy, CA-bundle and toolchain variables, or variables that make a tool load and run code: `YARN_YARN_PATH`, `PHPRC`, `AWS_CONFIG_FILE`, `LESSOPEN`, `SSH_ASKPASS`, `MAKEFLAGS` and others.
 - **Claude Code hook and Codex rules.** The hook runs for every tool call, also in brokered sessions (under Codex, once you have trusted pazz's hooks in Codex), and blocks anything it can't read or parse. It:

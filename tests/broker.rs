@@ -176,7 +176,6 @@ fn nothing_that_reveals_values_or_changes_access_is_available_through_the_broker
     let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
     for args in [
         &["show", "db-url"][..],
-        &["db-url"],
         &["grep", "x"],
         &["edit", "db-url"],
         &["generate", "-c", "x"],

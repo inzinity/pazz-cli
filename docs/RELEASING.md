@@ -23,10 +23,10 @@ The `release` workflow then:
 - checks that the tag, `Cargo.toml` and the CHANGELOG agree;
 - builds `pazz` for macOS (Apple Silicon and Intel) and Linux (x86_64 and arm64, static);
 - attests each archive's build provenance;
-- publishes a GitHub release with the archives, `.sha256` files, `SHA256SUMS`, and the CHANGELOG section as notes;
-- publishes the dev container Feature to `ghcr.io/<owner>/pazz-cli/pazz`.
+- publishes a GitHub pre-release with the archives, `.sha256` files, `SHA256SUMS`, and the CHANGELOG section as notes;
+- publishes the dev container Feature to `ghcr.io/inzinity/pazz-cli/pazz`.
 
-Releases are marked as pre-releases. While pazz is a research project it is not published on crates.io, where a release can never be deleted; `Cargo.toml` sets `publish = false`. The Homebrew tap is your own repository, so it can be changed or removed at any time.
+pazz is not published on crates.io, where a release can never be deleted; `Cargo.toml` sets `publish = false`. The Homebrew tap is your own repository, so it can be changed or removed at any time.
 
 ## Going public
 
@@ -40,13 +40,13 @@ Repository settings already allow squash merges only and delete merged branches.
 
 ## Homebrew
 
-Keep a tap repository named `homebrew-tap`, and after each release run:
+The tap is the repository `inzinity/homebrew-tap`. After each release run:
 
 ```sh
 scripts/homebrew-formula.sh vX.Y.Z > ../homebrew-tap/Formula/pazz.rb
 ```
 
-Commit and push that file in the tap. Users then install with `brew install <owner>/tap/pazz`.
+Commit and push that file in the tap. Users install with `brew install inzinity/tap/pazz`.
 
 ## Verifying a download
 

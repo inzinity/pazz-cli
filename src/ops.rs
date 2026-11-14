@@ -614,7 +614,7 @@ pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
         items.push((String::new(), store::read(&src)?, store::read_meta(&src)));
     } else if store::is_dir(&src) {
         for s in store::all_secrets(&src) {
-            items.push((s[src.len() + 1..].to_string(), store::read(&s)?, store::read_meta(&s)));
+            items.push((rel(&s, &src).to_string(), store::read(&s)?, store::read_meta(&s)));
         }
     } else {
         bail!("{from_p} not found in vault {}", sv.name);
@@ -648,6 +648,11 @@ pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// `s` relative to the directory `dir` it was listed from (the store root is "").
+fn rel<'a>(s: &'a str, dir: &str) -> &'a str {
+    if dir.is_empty() { s } else { &s[dir.len() + 1..] }
+}
+
 pub fn transfer_within(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
     // copying from a parent scope is fine; moving one away would take it from everyone
     let src = scoped(if remove {
@@ -672,16 +677,20 @@ pub fn transfer_within(from: &str, to: &str, remove: bool, force: bool) -> Resul
     } else if store::is_dir(&src) {
         store::all_secrets(&src)
             .into_iter()
-            .map(|s| (s.clone(), format!("{dst}/{}", &s[src.len() + 1..])))
+            .map(|s| (s.clone(), format!("{dst}/{}", rel(&s, &src))))
             .collect()
     } else {
         bail!("{from} not found");
     };
     check_destinations(pairs.iter().map(|(s, d)| (s.as_str(), d.as_str())), force)?;
-    // a directory move or copy carries the environment levels inside it
+    if guard::agent_session() && remove && !store::exists(&src) {
+        bail!("agents cannot move directories; ask the user");
+    }
+    // a directory names only its top: every entry it carries (sibling projects under a shared
+    // parent, environment levels) must be reachable too
     for (s, d) in &pairs {
-        crate::envs::check_agent_path(s)?;
-        crate::envs::check_agent_path(d)?;
+        scoped(s.clone())?;
+        scoped(d.clone())?;
     }
     for (s, d) in &pairs {
         let pt = store::read(s)?;

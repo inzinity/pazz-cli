@@ -16,16 +16,17 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="#use-cases">Use cases</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#working-with-ai-agents">Agents</a> ·
   <a href="docs/README.md">Docs</a> ·
   <a href="SECURITY.md">Security</a>
 </p>
 
-> [!WARNING]
-> **Use at your own discretion.** **All secrets are encrypted**, with [age](https://age-encryption.org), a modern, widely used encryption standard; only their names and descriptions stay readable, so you can find them without decrypting. pazz follows Anthropic's and OpenAI's published guidance on AI agents and credentials. It is pre-1.0, not independently audited, and provided as is: do your own review before relying on it. [Feedback is welcome](#feedback).
+> [!NOTE]
+> **Use at your own discretion.** pazz is a best effort to reduce the risk of giving agents access to secrets, not a guarantee. **All secrets are encrypted** with [age](https://age-encryption.org), a modern, widely used standard; only their names and descriptions stay readable, so you can find them without decrypting. It follows Anthropic's and OpenAI's published guidance on agents and credentials. It is pre-1.0 and not yet independently audited, so review it before relying on it. [Feedback is welcome](#feedback).
 >
-> **An agent that can use a secret can still misuse it.** It could run a command that sends the database URL to an outside server. pazz keeps values out of the chat and transcripts, and its `***` masking catches exact copies and common encodings, but it can't stop deliberate misuse; network limits and approval dialogs (`--confirm`) narrow it.
+> **What it can't do:** an agent that can use a secret could still misuse it on purpose, for example by sending it to an outside server. pazz keeps values out of the chat and transcripts and masks them in output; network limits and approval dialogs (`--confirm`) narrow the rest.
 
 More and more agents do real work with real access: coding agents beside you, and deployed agents in CI, containers and servers that need current credentials, as they change, to do their job. Developers need the same access to troubleshoot, debug and analyse real data until a problem is solved. pazz lets both use secrets safely, without them ending up in chat logs, transcripts or the wrong hands.
 
@@ -48,11 +49,22 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 - **Organised like your code.** Secrets belong to the directory (project) that uses them, with environments and separate vaults per client; sibling projects never see each other's.
 - **One model everywhere.** The same rules on your laptop, in dev containers (`pazz container`, the key stays on the host) and in deployments, CI and Kubernetes (`pazz deploy`: a read-only, expiring key for one folder).
 
+## Use cases
+
+- **Let a coding agent run your app with real credentials.** Migrations, tests, seed scripts and local servers get their values through `pazz run`; the agent never sees them and the chat log never holds them.
+- **Troubleshoot, debug and analyse with real data.** Query a staging database, call an API or replay a failing job while you and your agent chase a problem; anything echoed back comes out as `***`.
+- **Get rid of `.env` files.** `pazz import` moves them into the vault, and `pazz scan` finds values left behind in files, staged commits and agent transcripts.
+- **Keep production out of reach.** Agents work in `dev` and `test`; `prod` opens only when you allow it for one session, to run with, never to change, and you approve each use.
+- **Give an agent a key it doesn't have yet.** `pazz request` asks you in a dialog; the value goes straight to the vault, never through the conversation.
+- **Work for several clients or projects.** Each project sees only its own secrets, with separate vaults per client if you like.
+- **Run agents in dev containers, CI and servers.** The key stays on your machine for containers; deployments get an expiring, read-only key for one folder ([where pazz fits](#where-pazz-fits)).
+- **Use the same secrets on every machine.** Sync through any git host, check new machines with a fingerprint, and keep them in step in the background with `pazz autosync`.
+
 ## Why pazz
 
 Most tools for secrets and agents fall into one of three groups. pazz takes the strong part of each and adds what none of them do:
 
-| | Cloud secret managers (1Password, Infisical, Doppler) | Encrypted files in git (SOPS, dotenvx, gopass) | Agent add-ons (hooks, MCP vaults, `.env` maskers) | **pazz** |
+| | Cloud secret managers (1Password, Infisical, Doppler) | Encrypted files in git | Agent add-ons (hooks, MCP vaults, `.env` maskers) | **pazz** |
 |---|---|---|---|---|
 | Account or server needed | yes | no | usually no | **no**: a git repo you own |
 | Recoverable without the tool | export | yes | varies | **yes**: plain age files |
@@ -97,16 +109,16 @@ Guides: [sandboxed agents](docs/sandboxed-agents.md), [dev containers](docs/dev-
 
 ## Who it's for
 
-| | Use | Fit today |
-|:-:|---|---|
-| ✅ | A developer's own machines (macOS, Linux) | Built for this. |
-| ✅ | Claude Code and Codex on your machine | Sandboxed sessions, verified end to end with both agents. |
-| ✅ | Dev containers on your machine | Verified with podman on macOS; same code on Linux; Windows through WSL2. |
-| ✅ | Deployed agents, CI, cloud dev environments | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. |
-| ✅ | Small teams sharing a vault | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
-| ⚠️ | Enterprise teams | No SSO, central policy, central audit log, offboarding workflow or independent audit yet. Use an enterprise secrets manager; pazz may later front one for agents. |
-| ❌ | Native Windows (outside WSL2) | Builds, but isn't tested or reviewed. |
-| ❌ | Browser logins, autofill, phones | Use a full password manager; pazz is for developer and agent secrets. |
+| Use | Fit | Notes |
+|---|:-:|---|
+| A developer's own machines (macOS, Linux) | yes | Built for this. |
+| Claude Code and Codex on your machine | yes | Sandboxed sessions, verified end to end with both agents. |
+| Dev containers on your machine | yes | Verified with podman on macOS; same code on Linux; Windows through WSL2. |
+| Deployed agents, CI, cloud dev environments | yes | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. |
+| Small teams sharing a vault | yes | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
+| Enterprise teams | not yet | No SSO, central policy, central audit log, offboarding workflow or independent audit yet. Use an enterprise secrets manager; pazz may later front one for agents. |
+| Native Windows (outside WSL2) | no | Builds, but isn't tested or reviewed. |
+| Browser logins, autofill, phones | no | Use a full password manager; pazz is for developer and agent secrets. |
 
 ## How it works
 
@@ -154,7 +166,7 @@ brew install inzinity/tap/pazz                                                  
 cargo install --git https://github.com/inzinity/pazz-cli                                      # from source (Rust 1.88+)
 ```
 
-The installer picks the right build, checks its SHA-256 and installs to `~/.local/bin`. Releases are GitHub pre-releases and a Homebrew tap; while pazz is a research project it isn't on crates.io. Every archive carries a build-provenance attestation ([verifying a download](docs/RELEASING.md#verifying-a-download)).
+The installer picks the right build, checks its SHA-256 and installs to `~/.local/bin` (`PAZZ_INSTALL_DIR` changes that, `PAZZ_VERSION=vX.Y.Z` picks a release). Releases are GitHub pre-releases plus a Homebrew tap; pazz isn't on crates.io. Every archive carries a build-provenance attestation ([verifying a download](docs/RELEASING.md#verifying-a-download)).
 
 You also need `git`. `gh` is optional; `pazz init --github` uses it to create the vault repo.
 
@@ -165,7 +177,7 @@ pazz init --github          # create a vault and a private GitHub repo for it
 pazz unlock --ttl 8h        # enter your passphrase once; a background agent holds the key in memory
 
 cd ~/Projects/myapp
-pazz import                                         # move .env (and .env.<env>) into the vault, then delete them
+pazz import                                         # .env (and .env.<env>) into the vault; delete the files after
 pazz insert db-url -k postgres -d "app database"    # hidden prompt, or piped stdin
 pazz --env prod insert db-url                       # a different value for prod
 pazz run -- npm test                                # shared value as $DB_URL
@@ -315,8 +327,8 @@ The deployment can't change the vault, or read any other folder. `pazz deploy rm
 If you start the agent directly, set up the project once:
 
 ```sh
-pazz guard claude --user        # Claude Code hook on every tool, plus deny rules
-pazz guard codex                # Codex forbidden-command rules
+pazz guard claude --user        # Claude Code hooks (tool calls, prompts) and deny rules; without --user: this project's .claude/settings.json
+pazz guard codex                # forbidden-command rules in ~/.codex/rules/pazz.rules
 pazz agent-docs --write         # pazz section in AGENTS.md; CLAUDE.md linked to it
 ```
 
@@ -354,7 +366,7 @@ pazz scan --staged          # what you're about to commit; as a pre-commit hook:
 printf '#!/bin/sh\nexec pazz scan --staged\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
 ```
 
-`pazz scan` decrypts your secrets and looks for their actual values, and their base64, URL and reversed forms. A hit is real, not a guess. It prints file names and secret names, never values, and only you can run it, never an agent. Rotate whatever it finds in a commit, a shared file or a transcript.
+`pazz scan` decrypts your secrets and looks for their actual values and common encodings (base64, URL, hex, JSON, reversed). A hit is real, not a guess. It prints file names and secret names, never values, and only you can run it, never an agent. Rotate whatever it finds in a commit, a shared file or a transcript.
 
 Track the life of a credential:
 
@@ -363,7 +375,7 @@ pazz tag stripe-key --expires 2027-03-31     # pazz run warns two weeks ahead, a
 pazz tag stripe-key --exposed "pasted in a ticket"   # warns on every use until you store a new value
 ```
 
-`pazz scan --agents` marks what it finds in a transcript as exposed, since a model has seen it. `pazz doctor` lists everything exposed or expiring.
+`pazz scan --agents` marks what it finds in a transcript as exposed, since a model has seen it. `pazz doctor` lists everything exposed, expired or expiring within 30 days.
 
 A project can name the secrets it needs in a `.pazz-needs` file (names only, one per line, `# comments` for what each is for). `pazz needs` shows which are missing, `pazz run` says so before a command fails for lack of one, and an agent can `pazz request` them. The file never chooses a vault, scope or value.
 
@@ -384,15 +396,7 @@ pazz sync --all      # every vault
 
 Every change is committed locally at once; `sync` moves the commits and lists what arrived from other machines (added, changed, removed; names only).
 
-To keep every vault in step in the background:
-
-```sh
-pazz autosync on --every 15     # launchd on macOS, a systemd timer on Linux
-pazz autosync status            # on or off, and the recent log
-pazz autosync off
-```
-
-Each run is a normal `sync --all` without a terminal. It pulls and pushes what verifies and stops at anything that needs you: a conflict, a change to who can read or sign, or a merge that must be signed while the vault is locked. `pazz doctor` reports when it's waiting for you, or hasn't run for over a day. A sync and a change made at the same moment (by you or an agent) take turns rather than collide. The scheduled job has no terminal, so its git remote must work without one: an HTTPS credential helper, or an SSH key without a passphrase or loaded in an agent the job can reach (on macOS, the login keychain works; on Linux, a systemd user job doesn't see your shell's `SSH_AUTH_SOCK`). Before anything touches your working tree, sync:
+Before anything touches your working tree, sync:
 - verifies the remote's signed manifest;
 - checks it isn't older than one this machine has already seen;
 - works out what the result *must* be (a three-way merge against the last shared state);
@@ -402,6 +406,18 @@ The cases you can hit:
 - **The same secret changed differently on two machines.** Nothing changes. Run `pazz sync --prefer local` or `--prefer remote`.
 - **Who can read or sign the vault changed.** Sync stops, and `pazz trust` shows exactly what changed.
 - **You want to check the vault.** `pazz verify` checks every entry on disk against the signed manifest.
+
+To keep every vault in step in the background:
+
+```sh
+pazz autosync on --every 15     # launchd on macOS, a systemd timer on Linux
+pazz autosync status            # on or off, and the recent log
+pazz autosync off
+```
+
+Each run is a `sync --all` without a terminal. It pulls and pushes what verifies and stops at anything that needs you: a conflict, a change to who can read or sign, or a merge to sign while the vault is locked. `pazz doctor` reports when it's waiting for you or hasn't run for over a day. A sync and a write made at the same moment take turns rather than collide.
+
+The scheduled job has no terminal, so its git remote must work without one: an HTTPS credential helper, or an SSH key without a passphrase or in an agent the job can reach (the macOS login keychain works; a Linux systemd user job doesn't see your shell's `SSH_AUTH_SOCK`).
 
 ## Recovery without pazz
 
@@ -421,16 +437,16 @@ rm key.txt
 |---|---|
 | `init [--vault N] [--github [REPO]] [--remote URL]` | create a vault, or clone one |
 | `init -p PATH -r KEY…` | set the recipients for a sub-folder or environment (re-encrypts; keeps your key) |
-| `unlock [--ttl 8h] [--all]`, `lock [--all]`, `status` | in-memory key agent, one per vault |
-| `ls [PATH]`, `show NAME [-c]`, `NAME` | list, print, or copy to the clipboard (cleared after 45s) |
+| `unlock [--ttl 8h] [--all]`, `lock [--all]`, `status` | the unlock agent: holds the key in memory, one per vault |
+| `ls [PATH]`, `show NAME [-c]` | list; print, or copy to the clipboard (cleared after 45s) |
 | `insert NAME [-m] [-e] [-f] [-k KW] [-d DESC]` | add a secret from a hidden prompt or stdin |
 | `import [FILE…] [-f] [--dry-run]` | move `.env` files into the vault (`.env.<env>` to that environment) |
 | `request NAME [-f] [-k] [-d]` | ask the person at this machine for a value in a dialog; for agents |
-| `generate NAME [LEN] [-n] [-c] [-i] [-f] [-q] [-k] [-d]` | random secret |
+| `generate NAME [LEN] [-n] [-c] [-i] [-f] [-q] [-k] [-d]` | random secret (25 characters by default; `-n` no symbols, `-i` replace the first line only) |
 | `edit NAME` | `$EDITOR` on a private temp file |
 | `find`, `grep`, `info`, `tag [-r] [--host H] [--expires D] [--exposed W]` | discovery and metadata; `--host` limits where a masked secret may be sent |
 | `needs` | the secrets `.pazz-needs` names, and which are missing |
-| `rm [-r] [-f]`, `mv`, `cp` | manage (metadata follows) |
+| `rm [-r] [-f]`, `mv [-f]`, `cp [-f]` | manage (metadata follows) |
 | `run [--only NAME…] [--no-mask] -- CMD` | run with the scope's secrets (or only those named) as env vars |
 | `scan [PATH…] [--staged] [--agents]` | find stored values in files, commits about to happen, agent transcripts |
 | `history NAME`, `restore NAME COMMIT`, `log [-n N]` | versions of a secret; agent and container activity |
@@ -440,14 +456,16 @@ rm key.txt
 | `autosync on [--every MIN]`, `autosync off`, `autosync status` | sync every vault in the background |
 | `fingerprint`, `init --remote URL --fingerprint CODE` | compare who can read and sign a vault between machines |
 | `trust [-y]`, `resign [-y]`, `verify` | review trust changes; re-sign after review; check integrity |
-| `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
+| `vault add NAME [--path P]`, `vault ls`, `vault rm NAME`, `bind VAULT [PATH]`, `unbind [PATH]`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
 | `claude [--allow-env E] [--allow-protected E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |
 | `container [NAME] [--allow-env E] [--allow-protected E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |
 | `deploy add NAME --path P [--out F] [--days N]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder (you, on your machine) |
 | `deploy serve [--socket S] [--for UID]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`) |
-| `broker --for USER --allow DIR… [--allow-env E] [--include-parents] [--confirm] [--no-hosted]` | serve an agent running as another OS user |
+| `broker --for USER --allow DIR… [--allow-env E] [--allow-protected E --confirm] [--include-parents] [--no-hosted] [--socket S]` | serve an agent running as another OS user |
 | `guard claude [--user]`, `guard codex`, `hook`, `agent-docs [--write]` | agent setup |
-| `completions SHELL` | shell completions |
+| `completions SHELL` | shell completions (bash, elvish, fish, powershell, zsh) |
+
+Aliases: `list` (`ls`), `search` (`find`), `add` (`insert`), `remove`/`delete` (`rm`), `rename` (`mv`), `copy` (`cp`).
 
 Environment variables:
 - `PAZZ_DIR`: store location of the default vault (default `~/.pazz-store`). Other vaults live in `~/.pazz-stores/<name>`.
@@ -457,6 +475,7 @@ Environment variables:
 - `PAZZ_REVEAL=1`: allow printing values without a terminal.
 - `PAZZ_BROKER`: talk to a broker, dev container host or deployment sidecar instead of a local vault.
 - `PAZZ_DEPLOY` / `PAZZ_DEPLOY_FILE`: a deployment's token, for `pazz deploy serve` and `pazz deploy run`.
+- `PAZZ_CONTAINER_ENGINE`: `docker` or `podman` for `pazz container` (default: whichever is found first, in that order).
 
 `PAZZ_PASSPHRASE_STDIN` and `PAZZ_REVEAL` are ignored inside agent sessions.
 
@@ -495,58 +514,16 @@ Feedback is welcome: ideas, questions, bug reports, and especially anything you 
 
 ## Security
 
-Report vulnerabilities privately through a GitHub security advisory, not a public issue (see [SECURITY.md](SECURITY.md)). The full documentation index is in [docs/README.md](docs/README.md).
-
-- [docs/architecture.md](docs/architecture.md): components, data flows, trust boundaries, and the best practices pazz follows, with sources.
-- [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md): the 2026 norm for agents and credentials, and how pazz compares.
-- [SECURITY.md](SECURITY.md): threat model, trust boundaries, controls, known limitations, and how to report a vulnerability.
-- [docs/AUDIT.md](docs/AUDIT.md): material for external reviewers.
-- [docs/sandboxed-agents.md](docs/sandboxed-agents.md): `pazz claude` / `pazz codex`, how they work, examples, limitations.
-- [docs/dev-containers.md](docs/dev-containers.md): dev containers on macOS, Linux and Windows (WSL2).
-- [docs/deployed-agents.md](docs/deployed-agents.md): deployed agents, CI and cloud dev environments.
-- [docs/agent-isolation.md](docs/agent-isolation.md): running agents as a separate OS user.
+Report vulnerabilities privately through a GitHub security advisory, not a public issue. [SECURITY.md](SECURITY.md) has the threat model, controls and known limitations; [docs/README.md](docs/README.md) indexes the rest of the documentation, including the [audit package](docs/AUDIT.md).
 
 ## Development
 
 ```sh
-scripts/ci.sh                # format, lint, cargo deny, all tests; macOS/your OS plus Linux in a container
+scripts/ci.sh                         # format, lint, cargo deny, all tests; this OS plus Linux in a container
 git config core.hooksPath .githooks   # run it before every push
 ```
 
-Tests never touch your real vaults. Each test gets its own HOME, sockets and git remotes.
-
-| Area | Test file |
-|---|---|
-| `pass` parity, scopes, sync, recipients | `cli` |
-| Vault isolation and bindings | `vaults` |
-| Environments | `envs` |
-| Leak guards, masking, hook | `guards` |
-| Manifest, rollback, deletion, merges, fingerprints, sync summary | `rollback` |
-| Separate-user isolation | `broker` |
-| One regression test per security finding | `audit` |
-| import, request, scan, prompt guard, needs, expiry and exposure, doctor, history | `features` |
-| `pazz claude` / `pazz codex` | `launch` |
-| `pazz container` and the relay | `container` |
-| Deployments: machine keys, sidecar, revocation | `deploy` |
-| The reference `age` tool reads the vault | `interop` (needs `age` and `expect`) |
-
-CI runs locally (`scripts/ci.sh`). GitHub CI adds the Windows build and runs when a pull request to `main` is approved, or by hand. See [CONTRIBUTING.md](CONTRIBUTING.md) and, for how the pieces fit, [docs/architecture.md](docs/architecture.md).
-
-```
-src/
-  main.rs      dispatch               cli.rs       argument definitions
-  ops.rs       secret commands        runner.rs    `pazz run`, masking
-  admin.rs     init, sync, vaults     store.rs     paths, trust pin, metadata
-  manifest.rs  signed manifest        crypto.rs    age + Ed25519
-  agent.rs     unlock agent           broker.rs    broker (agent sessions, separate users)
-  vault.rs     config, bindings       envs.rs      environments
-  launch.rs    pazz claude / codex    peer.rs      socket peer: sandboxed?, which session
-  container.rs pazz container, relay  deploy.rs    pazz deploy: machine keys, sidecar
-  guard.rs     agent detection, hook, agent docs
-  dotenv.rs    pazz import            scan.rs      pazz scan
-  doctor.rs    pazz doctor            needs.rs     .pazz-needs
-  autosync.rs  pazz autosync
-```
+Tests never touch your real vaults: each gets its own HOME, sockets and git remotes. GitHub CI adds the Windows build and runs when a pull request to `main` is approved, or by hand. [CONTRIBUTING.md](CONTRIBUTING.md) maps tests to areas and lists the end-to-end checks; [docs/AUDIT.md](docs/AUDIT.md#architecture) describes every module.
 
 ## License
 

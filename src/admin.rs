@@ -475,6 +475,50 @@ fn manifest_at(rev: &str) -> Result<Option<manifest::Manifest>> {
     manifest::parse_verified(json.as_bytes(), sig.as_bytes()).map(Some)
 }
 
+/// `-X ours/theirs` settles conflicting edits but not an edit against a delete: take the preferred
+/// side for each such path and carry on. False when there is no side to prefer or it still stops.
+fn settle_rebase(prefer: Option<Side>) -> bool {
+    // during a rebase stage 2 ("ours") is the remote, stage 3 ("theirs") the local commit
+    let (stage, side) = match prefer {
+        Some(Side::Local) => ("3", "--theirs"),
+        Some(Side::Remote) => ("2", "--ours"),
+        None => return false,
+    };
+    for _ in 0..1000 {
+        let Ok(unmerged) = git_out(&["ls-files", "-u", "-z"]) else {
+            return false;
+        };
+        let mut paths: Vec<(String, bool)> = Vec::new();
+        for rec in unmerged.split('\0').filter(|r| !r.is_empty()) {
+            let Some((meta, path)) = rec.split_once('\t') else {
+                return false;
+            };
+            let has = meta.split(' ').nth(2) == Some(stage);
+            match paths.iter_mut().find(|(p, _)| p == path) {
+                Some(e) => e.1 |= has,
+                None => paths.push((path.to_string(), has)),
+            }
+        }
+        for (p, keep) in &paths {
+            let ok = if *keep {
+                git_out(&["checkout", side, "--", p]).and_then(|_| git_out(&["add", "--", p]))
+            } else {
+                git_out(&["rm", "-q", "--", p])
+            };
+            if ok.is_err() {
+                return false;
+            }
+        }
+        match git_out(&["-c", "core.editor=true", "rebase", "--continue"]) {
+            Ok(_) => return true,
+            // the next replayed commit stopped too; nothing left to settle means a real failure
+            Err(_) if !paths.is_empty() => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 pub fn sync_one(prefer: Option<Side>) -> Result<()> {
     if git_out(&["remote"])?.trim().is_empty() {
         bail!("no remote; add one with `pazz git remote add origin <url>`");
@@ -535,7 +579,7 @@ pub fn sync_one(prefer: Option<Side>) -> Result<()> {
     let mut rebase = vec!["rebase", "-q"];
     rebase.extend(strategy);
     rebase.push("@{u}");
-    if git_out(&rebase).is_err() {
+    if git_out(&rebase).is_err() && !settle_rebase(prefer) {
         let files = git_out(&["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
         return Err(restore(anyhow::anyhow!(
             "pull conflicted (the same secret changed on two machines); nothing was changed. Conflicting files:\n{}",

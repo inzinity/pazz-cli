@@ -537,6 +537,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
 /// A deployment: one folder, read-only. It has no signing key, so it couldn't write anyway; refusing
 /// up front gives a clear answer instead of a failed signature.
 fn answer_fixed(who: &str, req: &Req, folder: &str) -> Result<Resp> {
+    crate::deploy::serving_still_valid()?;
     if req.env.is_some() {
         bail!(
             "this deployment serves exactly one folder ({}); --env doesn't apply",

@@ -46,7 +46,7 @@ scripts/e2e-deploy.sh       # a real sidecar + agent pair, and the Kubernetes po
 scripts/e2e-sync.sh         # several machines: fingerprints, sync summary, autosync with the real scheduler
 ```
 
-When a change alters what the README demo shows, re-record it with `docs/demo/record.sh` (needs [vhs](https://github.com/charmbracelet/vhs) and a logged-in Claude Code); it uses a throwaway vault the same way.
+When a change alters what the README demo shows, re-record it with `docs/demo/record.sh` (needs `vhs` and a logged-in Claude Code); it uses a throwaway vault the same way.
 
 Add tests to the file that matches the area you changed:
 

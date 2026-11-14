@@ -6,15 +6,6 @@ use std::process::{Command, Stdio};
 const AGENT: &[(&str, &str)] = &[("CLAUDECODE", "1")];
 const NO_REVEAL: &[(&str, &str)] = &[("PAZZ_REVEAL", UNSET)];
 
-fn pz(e: &Env, args: &[&str], stdin: Option<&str>, envs: &[(&str, &str)]) -> Out {
-    let o = e.raw_env(&e.dir("proj/app"), args, stdin, envs);
-    Out {
-        ok: o.status.success(),
-        out: String::from_utf8_lossy(&o.stdout).into(),
-        err: String::from_utf8_lossy(&o.stderr).into(),
-    }
-}
-
 fn seeded() -> Env {
     let e = Env::ready();
     e.ok(
@@ -31,7 +22,6 @@ fn agent_session_cannot_show_grep_or_edit() {
     let e = seeded();
     for args in [
         &["show", "db-url"][..],
-        &["db-url"],
         &["grep", "host"],
         &["edit", "db-url"],
         &["show", "-c", "db-url"],
@@ -389,6 +379,42 @@ fn sync_conflict_can_be_settled_in_favour_of_the_remote() {
     b.ok(&["verify"], None);
 }
 
+fn two_machines() -> (Env, Env, tempfile::TempDir) {
+    let a = Env::ready();
+    a.ok(&["insert", "/shared"], Some("base"));
+    let bare = tempfile::tempdir().unwrap();
+    Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(bare.path())
+        .output()
+        .unwrap();
+    let url = bare.path().to_str().unwrap();
+    a.ok(&["git", "remote", "add", "origin", url], None);
+    a.ok(&["sync"], None);
+    let b = Env::new();
+    b.ok(&["init", "--remote", url], None);
+    b.ok(&["unlock"], Some(&format!("{PASS}\n")));
+    (a, b, bare)
+}
+
+#[test]
+fn a_delete_against_a_change_settles_with_either_preference() {
+    for (prefer, kept) in [("local", false), ("remote", true)] {
+        let (a, b, _bare) = two_machines();
+        a.ok(&["insert", "-f", "/shared"], Some("changed"));
+        a.ok(&["sync"], None);
+        b.ok(&["rm", "-f", "/shared"], None);
+        let r = pz(&b, &["sync"], None, &[]);
+        assert!(!r.ok && r.err.contains("--prefer"), "{}", r.err);
+        b.ok(&["sync", "--prefer", prefer], None);
+        assert_eq!(b.store().join("shared.age").exists(), kept, "--prefer {prefer}");
+        b.ok(&["verify"], None);
+        a.ok(&["sync"], None);
+        assert_eq!(a.store().join("shared.age").exists(), kept, "--prefer {prefer}");
+        a.ok(&["verify"], None);
+    }
+}
+
 #[test]
 fn sync_without_remote_explains_what_to_do() {
     let e = Env::ready();
@@ -524,15 +550,33 @@ fn hook_blocks_input_it_cannot_read() {
 fn guard_claude_installs_hook_and_deny_rules_idempotently() {
     let e = Env::new();
     let proj = e.dir("proj/app");
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(proj.join(".claude/settings.json")).unwrap()).unwrap()
+    };
     e.ok(&["guard", "claude"], None);
+    let first = read();
     e.ok(&["guard", "claude"], None);
-    let v: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(proj.join(".claude/settings.json")).unwrap()).unwrap();
+    let v = read();
+    assert_eq!(v, first);
     assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
     assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "pazz hook");
-    let deny = v["permissions"]["deny"].as_array().unwrap();
-    assert!(deny.iter().any(|d| d.as_str().unwrap().contains(".pazz-stores")));
-    assert_eq!(deny.len(), 4);
+    let deny = v["permissions"]["deny"].to_string();
+    assert!(deny.contains(".pazz-stores"), "{deny}");
+    // the vault where it really is, not only the default places
+    let store = e.store().canonicalize().unwrap_or(e.store());
+    assert!(deny.contains(store.to_str().unwrap()), "{deny}");
+}
+
+#[test]
+fn guard_claude_never_writes_through_a_symlink() {
+    let e = Env::new();
+    let proj = e.dir("proj/app");
+    let target = e.home.join("profile");
+    fs::write(&target, "keep").unwrap();
+    fs::create_dir_all(proj.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(&target, proj.join(".claude/settings.json")).unwrap();
+    assert!(e.fail(&["guard", "claude"], None).contains("symlink"));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
 }
 
 #[test]

@@ -305,7 +305,6 @@ fn run() -> Result<()> {
         Some(Cmd::Env { cmd }) => admin::env_cmd(cmd),
         Some(Cmd::Ls { path }) => ls(path),
         Some(Cmd::Show { name, clip }) => show(&name, clip),
-        Some(Cmd::External(a)) => show(&a[0], false),
         Some(Cmd::Find { pattern }) => {
             manifest::load()?;
             for s in store::all_secrets("")
@@ -463,6 +462,8 @@ fn run() -> Result<()> {
         Some(Cmd::Verify) => admin::verify(),
         Some(Cmd::Resign { yes }) => {
             guard::require_human("resign")?;
+            // resign re-pins the trust files below: changes to them go through `pazz trust`
+            store::check_pin()?;
             // resign vouches for whatever is on disk: show exactly what that adds
             let problems = manifest::load().map(|m| manifest::audit(&m)).unwrap_or_else(|_| {
                 store::disk_entries("")

@@ -119,6 +119,7 @@ fn a_deployment_reads_exactly_its_folder_with_no_human_and_no_unlock() {
     // the key is a recipient of that folder only
     let pubs: Vec<String> = walk(&e.store())
         .into_iter()
+        .filter(|p| p.ends_with(".age-recipients"))
         .filter(|p| fs::read_to_string(p).unwrap().contains("# pazz deploy app-prod"))
         .map(|p| p.display().to_string())
         .collect();
@@ -127,22 +128,6 @@ fn a_deployment_reads_exactly_its_folder_with_no_human_and_no_unlock() {
         vec![e.store().join("proj/app/@prod/.age-recipients").display().to_string()]
     );
     assert!(e.ok(&["deploy", "ls"], None).contains("app-prod  proj/app/@prod"));
-}
-
-fn walk(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for entry in fs::read_dir(dir).unwrap().flatten() {
-        let p = entry.path();
-        if p.file_name().is_some_and(|n| n == ".git") {
-            continue;
-        }
-        if p.is_dir() {
-            out.extend(walk(&p));
-        } else if p.file_name().is_some_and(|n| n == ".age-recipients") {
-            out.push(p);
-        }
-    }
-    out
 }
 
 #[test]
@@ -202,6 +187,17 @@ fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
         let r = agent(args);
         assert!(!r.ok, "{args:?} should be refused: {}", r.out);
     }
+    // the checkout is rolled back under the running sidecar: it stops releasing
+    assert!(
+        Command::new("git")
+            .args(["checkout", "-q", "HEAD~3"])
+            .current_dir(&m.vault)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let r = agent(&["run", "--", "true"]);
+    assert!(!r.ok && r.err.contains("rolled back"), "{}", r.err);
     let _ = sidecar.kill();
     let o = sidecar.wait_with_output().unwrap();
     let log = String::from_utf8_lossy(&o.stderr);

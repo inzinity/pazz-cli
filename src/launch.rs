@@ -46,7 +46,8 @@ struct Session {
     broker: Child,
     sock: PathBuf,
     settings: Option<PathBuf>,
-    lock: bool,
+    // dropped after the broker is gone
+    relock: crate::container::Relock,
 }
 
 impl Drop for Session {
@@ -57,8 +58,7 @@ impl Drop for Session {
         if let Some(s) = &self.settings {
             let _ = std::fs::remove_file(s);
         }
-        if self.lock {
-            let _ = agent::lock();
+        if self.relock.0 {
             eprintln!("[pazz] session ended; vault locked again");
         }
     }
@@ -162,7 +162,20 @@ fn hosted_secrets(scope: &str) -> Result<Vec<Hosted>> {
 
 /// Flags that would switch off or replace the sandbox pazz sets up.
 fn check_args(kind: Kind, args: &[String]) -> Result<()> {
-    let flag = |a: &str| a.split('=').next().unwrap_or(a).to_string();
+    // `--flag=value`, and a short flag with its value attached (`-sdanger-full-access`), as clap
+    // parses them
+    let split = |a: &str| -> (String, Option<String>) {
+        if a.starts_with("--") {
+            match a.split_once('=') {
+                Some((f, v)) => (f.into(), Some(v.into())),
+                None => (a.into(), None),
+            }
+        } else if a.starts_with('-') && a.len() > 2 && a.is_char_boundary(2) {
+            (a[..2].into(), Some(a[2..].trim_start_matches('=').into()))
+        } else {
+            (a.into(), None)
+        }
+    };
     let refused: &[&str] = match kind {
         Kind::Claude => &[
             "--settings",
@@ -182,24 +195,18 @@ fn check_args(kind: Kind, args: &[String]) -> Result<()> {
         ],
     };
     for (i, a) in args.iter().enumerate() {
-        let f = flag(a);
+        let (f, attached) = split(a);
+        let value = || attached.clone().or(args.get(i + 1).cloned()).unwrap_or_default();
         if refused.contains(&f.as_str()) {
             bail!("`{f}` would replace or switch off the sandbox pazz sets up; start the agent without it");
         }
-        if kind == Kind::Claude && f == "--permission-mode" {
-            let v = a.split_once('=').map(|x| x.1).or(args.get(i + 1).map(String::as_str));
-            if v == Some("bypassPermissions") {
-                bail!(
-                    "`--permission-mode bypassPermissions` would skip the deny rules that complete the sandbox (Claude's file tools run outside it)"
-                );
-            }
+        if kind == Kind::Claude && f == "--permission-mode" && value() == "bypassPermissions" {
+            bail!(
+                "`--permission-mode bypassPermissions` would skip the deny rules that complete the sandbox (Claude's file tools run outside it)"
+            );
         }
         if kind == Kind::Codex && (f == "-c" || f == "--config") {
-            let v = a
-                .split_once('=')
-                .map(|x| x.1)
-                .or(args.get(i + 1).map(String::as_str))
-                .unwrap_or("");
+            let v = value();
             let key = v.split('=').next().unwrap_or("").trim();
             if [
                 "sandbox",
@@ -236,9 +243,17 @@ fn check_claude_settings(project: &Path, private: &[PathBuf]) -> Result<()> {
         files.push(d.join(".claude/settings.local.json"));
     }
     let expand = |s: &str| -> PathBuf {
-        let p = match s.strip_prefix("~/") {
-            Some(r) => home.join(r),
-            None => project.join(s),
+        // a glob covers at least the directory it starts in
+        let s = s
+            .find(['*', '?', '[', '{'])
+            .map_or(s, |i| &s[..s[..i].rfind('/').map_or(0, |j| j + 1)]);
+        let p = if s == "~" {
+            home.clone()
+        } else {
+            match s.strip_prefix("~/") {
+                Some(r) => home.join(r),
+                None => project.join(s),
+            }
         };
         p.canonicalize().unwrap_or(p)
     };
@@ -258,10 +273,11 @@ fn check_claude_settings(project: &Path, private: &[PathBuf]) -> Result<()> {
             sb["filesystem"][k].as_array().is_some_and(|a| {
                 a.iter()
                     .filter_map(Value::as_str)
-                    .any(|p| private.iter().any(|x| expand(p).starts_with(x)))
+                    .map(expand)
+                    .any(|p| private.iter().any(|x| p.starts_with(x) || x.starts_with(&p)))
             })
         }) {
-            Some("it allows access inside the vault or pazz's config")
+            Some("it allows access to the vault or pazz's config, or a directory holding them")
         } else {
             None
         };
@@ -386,6 +402,8 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
         .flat_map(|p| [format!("Read(/{p}/**)"), format!("Edit(/{p}/**)")])
         .collect();
     let socket_dir = sock.parent().map(|d| d.display().to_string()).unwrap_or_default();
+    let mut deny_write = deny_read.clone();
+    deny_write.push(socket_dir);
     let mut network = json!({ "allowUnixSockets": [sock.display().to_string()] });
     let mut credentials = Vec::new();
     if !hosted.is_empty() {
@@ -403,8 +421,9 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
             "enabled": true,
             "failIfUnavailable": true,
             "allowUnsandboxedCommands": false,
-            // the socket directory is not writable, so no session can replace another's socket
-            "filesystem": { "denyRead": deny_read, "denyWrite": [socket_dir] },
+            // the socket directory is not writable, so no session can replace another's socket;
+            // nor are the vault and config, which a broker re-reads on every request
+            "filesystem": { "denyRead": deny_read, "denyWrite": deny_write },
             "network": network,
             "credentials": { "envVars": credentials },
         },
@@ -563,6 +582,8 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         let id = store::load_identity()?;
         agent::unlock(&id, Duration::from_secs(12 * 3600))?;
     }
+    // any failure before the session starts must not leave the vault unlocked
+    let relock = crate::container::Relock(lock);
     check_protected(allow_protected)?;
     let confirm = confirm || !allow_protected.is_empty();
     let mut envs_ok = allowed_envs(allow_env)?;
@@ -578,9 +599,6 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         Vec::new()
     };
     if !hosted.is_empty() && !claude_version_ok()? {
-        if lock {
-            let _ = agent::lock();
-        }
         bail!(
             "Claude Code {}.{}.{} or newer is needed to keep host-tagged secrets out of the sandbox; update Claude Code (`claude update`)",
             CLAUDE_MASKING.0,
@@ -598,7 +616,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         broker,
         sock: sock.clone(),
         settings: None,
-        lock,
+        relock,
     };
 
     let mut c = match kind {

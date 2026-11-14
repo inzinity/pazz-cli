@@ -34,15 +34,7 @@ struct Token {
 }
 
 fn check_name(n: &str) -> Result<()> {
-    if n.is_empty()
-        || n.len() > 40
-        || !n
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-    {
-        bail!("deployment names are lowercase letters, digits, - and _ (max 40)");
-    }
-    Ok(())
+    crate::vault::check_name(n, "deployment", 40)
 }
 
 /// Every deployment in this vault: (name, folder, public key), once per folder it can read.
@@ -269,6 +261,14 @@ fn machine() -> Result<Token> {
             store::store_dir().display()
         );
     }
+    still_valid(&t)?;
+    Ok(t)
+}
+
+/// The token's expiry and rollback floor, against the checkout as it is now: checked at start and
+/// again on every request a long-running sidecar answers, since the pod and the checkout outlive
+/// the moment it started.
+fn still_valid(t: &Token) -> Result<()> {
     let m = crate::manifest::load()?;
     // the checkout must be at least as new as the vault was when the token was made: someone who
     // can push can't serve the deployment a state from before it existed (e.g. a value since rotated)
@@ -285,7 +285,14 @@ fn machine() -> Result<Token> {
             store::date_string(t.until.unwrap_or_default())
         );
     }
-    Ok(t)
+    Ok(())
+}
+
+static SERVING: std::sync::OnceLock<Token> = std::sync::OnceLock::new();
+
+/// For the sidecar's broker, before each release.
+pub fn serving_still_valid() -> Result<()> {
+    SERVING.get().map_or(Ok(()), still_valid)
 }
 
 /// CI and scripts: run one command with the folder's secrets, masked in its output.
@@ -300,7 +307,8 @@ pub fn run(cmd: &[String]) -> Result<()> {
 pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
-    let t = machine()?;
+    let _ = SERVING.set(machine()?);
+    let t = SERVING.get().context("deployment token")?;
     let policy = broker::Policy {
         uids: users.iter().map(|u| broker::uid_of(u)).collect::<Result<_>>()?,
         allow: Vec::new(),

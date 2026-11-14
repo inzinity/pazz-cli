@@ -363,7 +363,7 @@ fn recipient_lines(path: &str) -> Result<Vec<String>> {
         }
         own = false;
         if dir == root || !dir.pop() {
-            bail!("no {RECIPIENTS} found; run `pazz init` (or `pazz resign` for a store made before signing)");
+            bail!("no {RECIPIENTS} found; run `pazz init`");
         }
     }
 }
@@ -588,10 +588,15 @@ pub fn remove_dir(prefix: &str) -> Result<()> {
     if prefix.is_empty() {
         bail!("refusing to remove the whole vault");
     }
+    // the folder may hold its own recipient list: removing it is your change, not a stranger's
+    let trusted = pin_matches();
     remove_many(&all_secrets(prefix))?;
     let dir = store_dir().join(prefix);
     reject_symlinks(&dir)?;
     let _ = fs::remove_dir_all(dir);
+    if trusted {
+        set_pin()?;
+    }
     Ok(())
 }
 

@@ -70,6 +70,8 @@ flowchart LR
 | Peer checks | `peer.rs` | whether a socket peer is sandboxed (audit token, namespaces) and which session it belongs to |
 | Guards | `guard.rs`, `envs.rs` | agent detection, protected environments, the PreToolUse hook (best effort) |
 | Vaults | `vault.rs` | config, directory bindings, scope names |
+| Project tools | `dotenv.rs`, `scan.rs`, `needs.rs`, `doctor.rs` | `pazz import`, `pazz scan`, `.pazz-needs`, `pazz doctor` |
+| Background sync | `autosync.rs` | `pazz autosync`: a launchd job or systemd user timer running an unattended `sync --all` |
 
 ## Secrets at rest
 
@@ -107,7 +109,7 @@ flowchart TD
 - The unlock agent receives the key over stdin, never through arguments, environment or disk.
 - It blocks core dumps and debugger attach, and expires on wall-clock time.
 - It only signs messages with the manifest's domain prefix.
-- It refuses callers inside an OS sandbox (`sandbox_check` on macOS; `no_new_privs` or foreign namespaces on Linux).
+- It refuses callers inside an OS sandbox (`sandbox_check_by_audit_token` on macOS; `no_new_privs` or foreign namespaces on Linux).
 
 ## Using a secret
 
@@ -243,7 +245,6 @@ The same secret changed differently on two machines is reported, never merged si
 - [Claude Code: Sandboxing](https://code.claude.com/docs/en/sandboxing): `sandbox.filesystem`, `sandbox.network.allowUnixSockets`, `sandbox.credentials` (deny and mask), `tlsTerminate`, what runs outside the sandbox.
 - [Securely deploying AI agents](https://code.claude.com/docs/en/agent-sdk/secure-deployment): threat model, security boundaries, least privilege, the proxy pattern for credentials.
 - [Claude Code security](https://code.claude.com/docs/en/security) and [permissions](https://code.claude.com/docs/en/permissions).
-- [sandbox-runtime](https://github.com/anthropics/sandbox-runtime): the sandbox Claude Code uses.
 
 **OpenAI**
 - [Codex: agent approvals & security](https://developers.openai.com/codex/agent-approvals-security): sandbox modes, network access, approval policies.

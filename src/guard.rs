@@ -532,6 +532,12 @@ pub fn install_claude(user: bool) -> Result<()> {
     } else {
         std::env::current_dir()?.join(".claude/settings.json")
     };
+    // in a cloned project either could point anywhere, e.g. at a shell profile
+    for p in [path.parent().context("bad path")?, &path] {
+        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+            bail!("{} is a symlink; refusing to write through it", p.display());
+        }
+    }
     let mut v = read_json(&path)?;
     let hook_entry = json!({"matcher": "*", "hooks": [{"type": "command", "command": "pazz hook"}]});
     let pre = v["hooks"]["PreToolUse"].take();
@@ -548,19 +554,35 @@ pub fn install_claude(user: bool) -> Result<()> {
     v["hooks"]["UserPromptSubmit"] = Value::Array(prompt);
     let deny = v["permissions"]["deny"].take();
     let mut deny = deny.as_array().cloned().unwrap_or_default();
-    for d in [
-        "Read(~/.pazz-store/**)",
-        "Read(~/.pazz-stores/**)",
-        "Read(~/.config/pazz/**)",
-        "Read(~/Library/Application Support/pazz/**)",
-    ] {
-        if !deny.iter().any(|e| e == d) {
+    // the default places, where vaults added later will live, and wherever today's vaults are
+    let defaults = [
+        "~/.pazz-store",
+        "~/.pazz-stores",
+        "~/.config/pazz",
+        "~/Library/Application Support/pazz",
+    ]
+    .map(|d| format!("Read({d}/**)"));
+    let actual = crate::vault::all()
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|v| [v.store, v.identity.parent().map(Into::into).unwrap_or_default()])
+        .map(|p| format!("Read(/{}/**)", p.canonicalize().unwrap_or(p).display()));
+    for d in defaults.into_iter().chain(actual) {
+        if !deny.iter().any(|e| e == &d) {
             deny.push(json!(d));
         }
     }
     v["permissions"]["deny"] = Value::Array(deny);
     std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(&path, serde_json::to_string_pretty(&v)? + "\n")?;
+    // a new file renamed into place: never written through a symlink swapped in meanwhile
+    let tmp = path.with_extension("json.pazz-tmp");
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?
+        .write_all((serde_json::to_string_pretty(&v)? + "\n").as_bytes())?;
+    std::fs::rename(&tmp, &path)?;
     eprintln!("claude: hook and deny rules written to {}", path.display());
     Ok(())
 }

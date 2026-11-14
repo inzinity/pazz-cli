@@ -101,12 +101,7 @@ impl Env {
     }
 
     pub fn run(&self, cwd: &Path, args: &[&str], stdin: Option<&str>) -> Out {
-        let o = self.raw(cwd, args, stdin);
-        Out {
-            ok: o.status.success(),
-            out: String::from_utf8_lossy(&o.stdout).into(),
-            err: String::from_utf8_lossy(&o.stderr).into(),
-        }
+        out(self.raw(cwd, args, stdin))
     }
 
     /// Runs in proj/app, expects success, returns stdout.
@@ -142,4 +137,27 @@ impl Drop for Env {
     fn drop(&mut self) {
         let _ = self.raw(&self.home, &["lock"], None);
     }
+}
+
+fn out(o: Output) -> Out {
+    Out {
+        ok: o.status.success(),
+        out: String::from_utf8_lossy(&o.stdout).into(),
+        err: String::from_utf8_lossy(&o.stderr).into(),
+    }
+}
+
+/// Runs in proj/app with extra environment variables.
+pub fn pz(e: &Env, args: &[&str], stdin: Option<&str>, envs: &[(&str, &str)]) -> Out {
+    out(e.raw_env(&e.dir("proj/app"), args, stdin, envs))
+}
+
+/// Every file under `dir`, without following links.
+pub fn walk(dir: &Path) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .flatten()
+        .filter(|e| !e.file_type().is_dir())
+        .map(|e| e.into_path())
+        .collect()
 }

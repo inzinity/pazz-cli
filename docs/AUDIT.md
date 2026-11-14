@@ -44,8 +44,9 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `scan.rs` | `pazz scan`: stored values in files, staged changes, transcripts | git in untrusted repos, human-only |
 | `needs.rs`, `doctor.rs` | `.pazz-needs`, `pazz doctor` | untrusted project file |
 | `autosync.rs` | scheduled unattended sync (launchd, systemd user timer) | runs without a person; must never prompt, pick a side or accept trust changes |
-| `admin.rs` | init/clone, sync and manifest merge, verify | merge logic, TOFU |
-| `ops.rs` | user commands | agent scope confinement |
+| `admin.rs` | init/clone, sync and manifest merge, verify, history and restore | merge logic, TOFU, restoring only signed versions |
+| `ops.rs` | secret commands (insert, generate, request, tag, rm, mv, cp, …), dialogs | agent scope confinement, dialog text |
+| `main.rs`, `cli.rs` | dispatch, argument definitions | which commands require a human |
 
 ## Formats
 
@@ -55,8 +56,8 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 
 **Signing key**: `SigningKey::from_bytes(SHA-256("pazz-sign-v1\0" ‖ age_identity_bech32))`.
 
-**Local state** (config dir, never synced), all files 0600:
-- `identity.age`, the wrapped identity;
+**Local state** (the pazz config dir, `vaults/<name>/` within it for other vaults; never synced), all files 0600:
+- `identity.age`, the wrapped identity, and `identity.pub`;
 - `recipients.pin`, a SHA-256 over every recipients and signers file and the root `.gitattributes`;
 - `manifest.acked`, the highest clock this machine has confirmed on the remote;
 - `device.id`.

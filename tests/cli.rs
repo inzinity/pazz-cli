@@ -45,10 +45,9 @@ fn insert_then_show_roundtrip() {
 }
 
 #[test]
-fn bare_name_shows_like_pass() {
+fn a_mistyped_command_is_an_error_not_a_secret_lookup() {
     let e = Env::ready();
-    e.ok(&["insert", "db"], Some("s3cret"));
-    assert_eq!(e.ok(&["db"], None), "s3cret");
+    assert!(e.fail(&["lsit"], None).contains("unrecognized subcommand"));
 }
 
 #[test]

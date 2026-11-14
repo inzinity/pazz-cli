@@ -91,7 +91,7 @@ pub fn on(minutes: u64) -> Result<()> {
   <array><string>{}</string><string>sync</string><string>--all</string><string>--unattended</string></array>
   <key>StartInterval</key><integer>{}</integer>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>{}</string><key>GIT_TERMINAL_PROMPT</key><string>0</string></dict>
+  <dict><key>PATH</key><string>{}</string></dict>
   <key>StandardOutPath</key><string>{}</string>
   <key>StandardErrorPath</key><string>{}</string>
 </dict>
@@ -113,7 +113,7 @@ pub fn on(minutes: u64) -> Result<()> {
         std::fs::write(
             &svc,
             format!(
-                "[Unit]\nDescription=pazz: sync vaults with their remotes\n\n[Service]\nType=oneshot\nEnvironment=GIT_TERMINAL_PROMPT=0\nExecStart=\"{}\" sync --all --unattended\nStandardOutput=append:{}\nStandardError=append:{}\n",
+                "[Unit]\nDescription=pazz: sync vaults with their remotes\n\n[Service]\nType=oneshot\nExecStart=\"{}\" sync --all --unattended\nStandardOutput=append:{}\nStandardError=append:{}\n",
                 systemd_path(&exe)?,
                 systemd_path(&log)?,
                 systemd_path(&log)?

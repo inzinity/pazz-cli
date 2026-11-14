@@ -38,7 +38,7 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 - `scripts/e2e-agents.sh`: an end-to-end check against the real agents, including a scan of their transcripts for secret values.
 
 ### Security
-- Review of the new features:
+- Hardening of the new features:
   - Changing an entry's metadata (`tag`, including by an agent) or storing a new value no longer re-signs content the vault never signed: a planted value or planted `hosts` stays rejected.
   - `pazz scan` runs git with the scanned repository's command hooks (`core.fsmonitor`) disabled, and keeps going past a damaged entry.
   - `pazz import` never echoes a malformed line, refuses base64-looking lines, and no longer panics on a multi-byte character after a quoted value.

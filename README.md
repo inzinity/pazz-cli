@@ -23,7 +23,7 @@
 </p>
 
 > [!WARNING]
-> pazz is pre-1.0 and has **not been independently audited**. It is provided **as is, without warranty of any kind**; you use it at your own risk. Read [Use with care](#use-with-care) and [SECURITY.md](SECURITY.md) before trusting it with credentials that matter.
+> **Experimental.** pazz is a research project exploring how AI coding agents can use secrets without seeing them. It is free to use, copy and adapt, pre-1.0 and **not independently audited**, and provided **as is, without warranty of any kind**: you use it at your own risk. It reduces risk; it can't remove it, and it won't save you from a careless prompt or an agent told to misbehave. Read [Use with care](#use-with-care) and [SECURITY.md](SECURITY.md) before trusting it with credentials that matter.
 
 Your agent needs the database URL to run migrations. It shouldn't see it, print it into the chat log, or wander into your other clients' credentials. pazz makes the safe path the easy one:
 
@@ -68,7 +68,7 @@ Where others are ahead, honestly: established managers are audited, have teams, 
    - in a dev container, they stay on the host;
    - in a deployment, a sidecar holds a machine key, never the agent.
 3. **Reach follows the work.** An agent gets one project's secrets, in the environments you allow, for as long as its session lasts. A deployment gets one folder, read-only.
-4. **No standing access.** Sessions lock the vault again when they end, brokers stop with their session or container, and deployments are revoked by re-encrypting.
+4. **No standing access.** Sessions lock the vault again when they end, session and container brokers stop with them, and deployments expire and are revoked by re-encrypting.
 5. **The safe path is the convenient one.** Finding, using, creating and storing secrets needs no approval prompts. Only access rules and protected environments need you.
 6. **Enforced, not requested.** Boundaries come from the OS sandbox, the container and the broker, not from asking the model to behave.
 7. **Your data, your format.** A git repo you own, standard age files, recoverable without pazz, with tampering, rollback and deletion detected.
@@ -133,7 +133,7 @@ brew install inzinity/tap/pazz                                                  
 cargo install --git https://github.com/inzinity/pazz-cli                                      # from source (Rust 1.88+)
 ```
 
-The installer picks the right build, checks its SHA-256 and installs to `~/.local/bin`. The release binaries and the Homebrew tap appear with the first tagged release. Every archive carries a build-provenance attestation ([verifying a download](docs/RELEASING.md#verifying-a-download)).
+The installer picks the right build, checks its SHA-256 and installs to `~/.local/bin`. Releases are GitHub pre-releases and a Homebrew tap; while pazz is experimental it isn't on crates.io. Every archive carries a build-provenance attestation ([verifying a download](docs/RELEASING.md#verifying-a-download)).
 
 You also need `git`. `gh` is optional; `pazz init --github` uses it to create the vault repo.
 
@@ -240,7 +240,7 @@ The agent runs inside its OS sandbox. Without prompting you, it can:
 - see what the project needs and what's missing (`pazz needs`, from a `.pazz-needs` file of names you commit with the code);
 - do all of that only for this directory's scope and unprotected environments. Where a protected environment such as `prod` would inherit a shared value, it changes environment values only.
 
-It never gets a stored value back.
+It is never shown a stored value: only `pazz run` receives values, for the command it starts, with output masked.
 - A private broker is its only way to secrets. It answers only this session's processes.
 - The sandbox denies the vault, the key and the config, and the unlock agent refuses sandboxed callers.
 - If the session had to unlock the vault, it locks it again at the end.

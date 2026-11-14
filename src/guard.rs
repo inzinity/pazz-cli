@@ -600,7 +600,7 @@ Secrets for this project are managed by `pazz`. Never print, echo, log or ask fo
 - Need a value only the user has (an API key, a password): `pazz request <name> -d "<what it is for>"` shows the user a dialog; what they type goes straight to the vault and you never see it. Then use it through `pazz run`
 - What this project needs: `pazz needs` lists the secrets named in its `.pazz-needs` file and which are missing; `pazz request` the missing ones
 - Project has a `.env` file: `pazz import` moves its values into the vault (`.env.<env>` files into that environment) without you reading them; then suggest deleting the file
-- Check: `pazz verify`, `pazz status`
+- Check (outside sandboxed sessions): `pazz verify`, `pazz status`
 
 Sandboxed sessions (`PAZZ_BROKER` is set): `run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `needs`, `tag` and `rm` work for this directory and the environments you may use; names are relative to this directory. When the user gives you a value to keep, store it at once with `printf '%s' '<value>' | pazz insert <name>` and from then on use it only through `pazz run`. Variables that hold a placeholder instead of a value are swapped for the real value by the sandbox proxy on requests to their hosts: use them in requests as normal, don't try to print or decode them.
 

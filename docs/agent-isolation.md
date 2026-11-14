@@ -57,7 +57,7 @@ pazz show db-url                       # "values are never shown"
 cd ~you/Projects/other && pazz run -- true   # "not a directory this broker serves"
 ```
 
-On macOS, standard accounts share the `staff` group and home directories are often group-readable. pazz writes its files mode 0600 and its socket directory 0700, but other things in your home may be readable. Check with `ls -la ~` and tighten with `chmod 700 ~` if needed.
+On macOS, standard accounts share the `staff` group and home directories are often group-readable. pazz writes its files mode 0600 and its unlock socket directory 0700 (the broker's is 0711, with the socket open to the agent's account), but other things in your home may be readable. Check with `ls -la ~` and tighten with `chmod 700 ~` if needed.
 
 ## Notes
 

@@ -85,7 +85,7 @@ What the manifest guarantees:
   Claude's file tools run outside the sandbox, so `permissions.deny` also covers them, and `/proc`.
 - **Refusing to start a session that couldn't stay sandboxed.** The launcher refuses:
   - any starting directory whose scope is the whole vault (`$HOME`, or outside it without a scope name), or an `@env` directory;
-  - agent flags that replace or disable the sandbox: Claude `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--permission-mode bypassPermissions`; Codex `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`, `--profile`, and `-c` overrides of sandbox, permission, environment-policy or hook keys;
+  - agent flags that replace or disable the sandbox: Claude `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode bypassPermissions`; Codex `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, `--dangerously-bypass-hook-trust`, `-s`/`--sandbox`, `-p`/`--profile`, and `-c` overrides of sandbox, permission, environment-policy or hook keys;
   - any Claude settings file (user, project or ancestor, managed) that sets `excludedCommands` or `allowAllUnixSockets`, allows access inside the vault or config, or, for managed settings, disables the sandbox;
   - host-tagged secrets with a Claude Code older than 2.1.221, which would not mask them.
 - **Codex:** pazz passes a permission profile that denies the same paths.
@@ -96,13 +96,13 @@ What the manifest guarantees:
 - **No standing access.** If the vault was locked when the session started, it is locked again when the session ends.
 - **Host-tagged secrets (Claude Code):** the broker withholds them (`--no-hosted`). They are passed to Claude Code itself as `mask` credentials whose `injectHosts` are the tagged hosts. Setting a host requires a human.
 - **What the agent can do through the broker:** `find`, `info`, `ls`, `generate`, `insert`, `request`, `import` (the client reads the file, the broker stores each value), `tag` (keywords and description only) and `rm` (single entries). `run --only` narrows what the broker releases.
+  - Names are relative to the session's directory and may not carry an `@env` part.
+  - The environment comes only from an allowed `--env`.
+  - Only `run` returns values, to the command it runs, with output masked (best effort). Every other operation returns names and metadata. Writes are logged by name.
 - **`request`:** the broker, outside the sandbox, shows a native dialog (macOS `osascript`, Linux `zenity`) with the entry's name and the agent's description, passed as data, never as script. The value goes to the vault, never back. The agent writes the description, so it could word it as a passphrase prompt: pazz refuses a value that unlocks any of your vaults, and labels the description as the agent's words. Keywords and description are checked before the dialog and never compared with the value, so the answer can't reveal anything about what you typed. After a cancel, no new dialog for a minute. The dialog times out after five minutes, and the session's other requests wait meanwhile.
 - **`--confirm`** (`pazz claude`, `pazz codex`, `pazz container`): each release waits for you in a desktop dialog, before anything is decrypted. It shows the secret names, environment and scope, which pazz determines, and the command, which is only what the agent says: the values go to the agent's process, which could run anything with them. So approve names, not commands. "Allow for session" approves those exact entries (environment and scope included) until the session ends. No desktop, a closed dialog or two minutes without an answer means no, and after a no pazz shows no new dialog for a minute. Text the agent supplies is shown without markup, invisible formatting or line separators, and shortened. A process that can drive your desktop (accessibility permissions) could click it; the sandboxes deny that to agents.
 - **`.pazz-needs`** is read from the project, so it is untrusted: it holds names only, which pazz validates. It is used to report what's missing and never selects a vault, scope, environment or value. pazz looks for it up to the git root or $HOME only, and ignores one owned by another user. A hostile repo could still name a secret to steer an agent into `pazz request`ing it: the dialog says who asks and that the agent can use the value.
 - **Prompt guard:** a `UserPromptSubmit` hook stops a message containing a known token format, a private key or a URL with a password before it reaches the model. It matches patterns only; it never decrypts or compares with stored values.
-  - Names are relative to the session's directory and may not carry an `@env` part.
-  - The environment comes only from an allowed `--env`.
-  - No operation returns a value. Writes are logged by name.
 - The broker socket and the generated settings are removed when the agent exits.
 
 ### Finding and undoing exposure
@@ -134,7 +134,7 @@ What the manifest guarantees:
   - The requested directory is canonicalised once. Every later decision (vault, scope) is made lexically from that one path, so swapping a directory for a symlink mid-request cannot redirect it.
   - It must lie under an `--allow` directory.
   - **Every operation stays inside the allowed directory's scope.** That holds for release, listing, search and every write. A directory whose scope is the whole vault (`$HOME`, or outside it without a scope name) is never served. A scope containing an `@env` level, or one that leaves the served scope through a scope name, is refused.
-  - Only scopes at or below the allowed directory are released; `--include-parents` adds the scopes above it for `run` only.
+  - Only scopes at or below the allowed directory are released; `--include-parents` adds the scopes above it for `run` (and `needs`) only.
   - Only shared values are released unless `--allow-env` lists the requested environment; the user's directory default environment is ignored.
   - Release happens after manifest verification and the env-name denylist.
 - **Hardening:**
@@ -149,7 +149,7 @@ What the manifest guarantees:
 - **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /` and removing directories are refused. Changing access rules is refused: `bind`, `scope`, `init`, `trust`, `resign`, `vault add` and `vault rm`.
 - **Masked `run`.** The command's output is rewritten byte for byte, hiding each value, each line of a multi-line value, and their reversed, base64, URL-encoded, hex and JSON-escaped forms.
 - **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV` are never exported. Nor are proxy, CA-bundle and toolchain variables, or variables that make a tool load and run code: `YARN_YARN_PATH`, `PHPRC`, `AWS_CONFIG_FILE`, `LESSOPEN`, `SSH_ASKPASS`, `MAKEFLAGS` and others.
-- **Claude Code hook and Codex rules.** The hook runs for every tool call, also in brokered sessions, and blocks anything it can't read or parse. It:
+- **Claude Code hook and Codex rules.** The hook runs for every tool call, also in brokered sessions (under Codex, once you have trusted pazz's hooks in Codex), and blocks anything it can't read or parse. It:
   - removes quoting before matching;
   - refuses indirection: `$VAR` as the command, `eval`, `xargs`, `source`;
   - refuses environment stripping: `env -i`, `env -u`, `unset` of a marker variable;

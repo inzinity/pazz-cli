@@ -38,6 +38,10 @@ When a short-lived credential leaks, it is worth little.
 
 **9. Recoverable and portable.** Secrets live in standard, documented formats, in stores their owner controls. A tool can be replaced without losing data.
 
+**10. Secrets never typed into the chat.** A person never pastes a credential into a prompt, and an agent that needs one asks through a channel it can't read: a vault prompt, a dialog, a one-time link. Guards on the prompt catch mistakes.
+
+**11. Find what already leaked.** Values that reached a file, a commit or a transcript are found and rotated. Scanners that know the real values beat pattern matching.
+
 ## How the main tools compare
 
 | | pazz | 1Password (Claude, Codex) | Infisical Agent Vault | `op run` / `doppler run` / `infisical run` |
@@ -66,16 +70,16 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 
 | Norm | pazz | Status |
 |---|---|---|
-| 1. The agent never holds the secret | Host-tagged tokens are masked in Claude Code sessions and injected only on requests to their hosts. Stored values never return through the broker. | **Met for Claude Code**; Codex gets values through `pazz run` |
+| 1. The agent never holds the secret | Host-tagged tokens are masked in Claude Code sessions and injected only on requests to their hosts. Stored values return through the broker only to the command `pazz run` starts. | **Met for Claude Code**; Codex gets values through `pazz run` |
 | 2. Per-command injection | `pazz run` puts values into one command's environment and masks them in its output. | **Met** |
 | 3. OS sandbox, OS-level deny | `pazz claude` / `pazz codex` always start sandboxed: the vault, key, config and sockets are denied; the unlock agent refuses sandboxed callers. pazz refuses flags and settings that would open the sandbox. In dev containers, the container is the boundary, and the key never enters it. | **Met** |
 | 4. Least privilege | Directory scopes; environments with `prod` protected; each session's broker serves one project, and only to that session's processes. | **Met** |
 | 5. No standing access | A session that had to unlock the vault locks it again when it ends; the broker stops with its session. `--confirm` asks you in a dialog before each release (once, or for the session). No Touch ID yet. | **Partly met** |
 | 6. Short-lived credentials | pazz stores what providers issue, so store scoped or short-lived keys where providers offer them. Deployment tokens are scoped to one folder, read-only, and expire (90 days by default), though the expiry is enforced by pazz rather than by the key. | **Partly met** |
 | 7. Assume prompt injection | Boundaries are enforced by the OS sandbox and the broker. The hook and `AGENTS.md` text are conveniences, not controls. | **Met** |
-| 8. No secrets in transcripts; audit trail | No broker operation returns a value; output is masked; the broker log records names. The real-agent end-to-end check scans transcripts for values. | **Met** |
+| 8. No secrets in transcripts; audit trail | Only `run` returns values, to its command, and its output is masked (best effort); the broker log records names. The real-agent end-to-end check scans transcripts for values. | **Met** |
 | 9. Recoverable and portable | Plain age files in your git repo; recovery without pazz is tested in CI. | **Met** |
-| 10. Secrets never typed into the chat | `pazz request` lets the agent ask for a value through a dialog it can't read; `pazz import` moves `.env` files without the agent reading them; a prompt guard stops pasted credentials. | **Met for Claude Code**; the prompt guard needs Claude Code hooks |
+| 10. Secrets never typed into the chat | `pazz request` lets the agent ask for a value through a dialog it can't read; `pazz import` moves `.env` files without the agent reading them; a prompt guard stops pasted credentials. | **Met**; under Codex the prompt guard runs once you trust pazz's hooks |
 | 11. Find what already leaked | `pazz scan` searches files, staged changes and agent transcripts for the actual stored values. | **Met** |
 
 ## Roadmap

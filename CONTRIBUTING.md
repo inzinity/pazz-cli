@@ -57,6 +57,7 @@ Add tests to the file that matches the area you changed:
 | `pazz claude` / `pazz codex` | `tests/launch.rs` |
 | `pazz deploy` | `tests/deploy.rs` |
 | `pazz container`, relay | `tests/container.rs` (and `scripts/e2e-container.sh` with a real engine) |
+| import, request, scan, prompt guard, needs, expiry and exposure, doctor, history | `tests/features.rs` |
 | Security regressions | `tests/audit.rs` |
 | Compatibility with the reference `age` tool | `tests/interop.rs` |
 

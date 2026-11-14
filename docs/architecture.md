@@ -19,10 +19,10 @@ The goals are listed in the [README](../README.md#goals). This is where each one
 
 | Goal | Enforced by | See |
 |---|---|---|
-| 1. An agent uses a secret without seeing it | `pazz run` puts values into one command's environment and masks its output; no broker operation returns a value; Claude Code gets host-tagged tokens only as proxy-masked placeholders | [Using a secret](#using-a-secret), [Agent sessions](#agent-sessions) |
+| 1. An agent uses a secret without seeing it | `pazz run` puts values into one command's environment and masks its output; no other broker operation returns a value; Claude Code gets host-tagged tokens only as proxy-masked placeholders | [Using a secret](#using-a-secret), [Agent sessions](#agent-sessions) |
 | 2. The key stays out of the agent's reach | Your machine: the agent's OS sandbox denies the vault, config and sockets, and the unlock agent refuses sandboxed callers. Dev container: the key stays on the host. Deployment: a sidecar holds a machine key | [Trust boundaries](#trust-boundaries) |
 | 3. Reach follows the work | The broker serves one directory's scope and allowed environments, and only its own session's processes. A deployment gets one folder, read-only | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
-| 4. No standing access | Sessions re-lock the vault they unlocked; brokers stop with their session or container; deployments are revoked by re-encryption | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
+| 4. No standing access | Sessions re-lock the vault they unlocked; session and container brokers stop with them; deployment tokens expire and are revoked by re-encryption | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
 | 5. The safe path is convenient | `pazz` commands are pre-approved in agent sessions; the agent can find, create, store and import secrets without prompts, and `pazz request` asks you for a value through a dialog instead of the chat | [sandboxed-agents.md](sandboxed-agents.md) |
 | 6. Enforced, not requested | Every boundary above is the OS, a container or the broker; the hook and `AGENTS.md` text are conveniences on top | [Trust boundaries](#trust-boundaries) |
 | 7. Your data, your format | Standard age files in your git repo; a signed manifest with rollback detection; recovery without pazz is tested in CI | [Secrets at rest](#secrets-at-rest), [Sync](#sync) |
@@ -156,7 +156,7 @@ sequenceDiagram
     L->>B: stop, then remove socket and settings
 ```
 
-What the agent can do through the broker: `run`, `ls`, `find`, `info`, `generate`, `insert`, `tag` (keywords and description) and `rm` (single entries). These work only for its directory's scope and allowed environments, and only for processes of its own session. No operation returns a value.
+What the agent can do through the broker: `run` (optionally `--only` some names), `ls`, `find`, `info`, `needs`, `generate`, `insert`, `request`, `import`, `tag` (keywords and description) and `rm` (single entries). These work only for its directory's scope and allowed environments, and only for processes of its own session. Only `run` returns values, to the command it runs.
 
 When the session ends, the broker stops. If the session unlocked the vault, the vault is locked again, so no access is left standing.
 
@@ -233,7 +233,7 @@ The same secret changed differently on two machines is reported, never merged si
 | Short-lived and least-privileged machine credentials | the [2026 norm](agents-and-credentials-2026.md) (workload identity, just-in-time credentials) | A deployment's key reads one folder, read-only, and is revoked by re-encryption. | Token expiry is enforced by pazz, not the key; revoke with `deploy rm`. |
 | No standing access: access ends with the session | 1Password's per-session approval; the [2026 norm](agents-and-credentials-2026.md) | A session that unlocked the vault locks it again. Its broker stops when the session ends, even if the launcher is killed. | No biometric approval per session yet. |
 | Log access without logging secrets | Anthropic, Securely deploying AI agents (proxy logging) | The broker logs every release and change, by name only. | |
-| Never print secrets into the conversation | Both vendors' guidance on transcripts and telemetry ("treat tool arguments and outputs as sensitive") | No broker operation returns a value. `run` output is masked, including common encodings. | Masking can't catch arbitrary transformations; the sandbox, not masking, is the boundary. |
+| Never print secrets into the conversation | Both vendors' guidance on transcripts and telemetry ("treat tool arguments and outputs as sensitive") | Only `run` returns values, to its command; its output is masked, including common encodings. | Masking can't catch arbitrary transformations; the sandbox, not masking, is the boundary. |
 | Use a standard, reviewed encryption format; don't invent crypto | [age specification](https://age-encryption.org/v1) | Every entry is an age file. `tests/interop.rs` proves the reference tool decrypts the vault. | The Rust `age` crate is 0.x and brings in a large dependency tree (see SECURITY.md). |
 | Treat the sync remote as untrusted | Standard supply-chain practice | Signed manifest, rollback detection, trust pin, verify-before-accept sync. | Trust on first use for `init --remote`. |
 
@@ -255,4 +255,4 @@ The same secret changed differently on two machines is reported, never merged si
 - [OWASP Top 10 for LLM applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/).
 - Simon Willison, [The lethal trifecta for AI agents](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/).
 
-These documents change as the agents change. pazz was last checked against them, and end to end against Claude Code 2.1.322 and Codex 0.159.1, in November 2026 ([sandboxed-agents.md](sandboxed-agents.md#last-verified)).
+These documents change as the agents change. pazz was last checked against them, and end to end against Claude Code 2.1.323 and Codex 0.159.1, in November 2026 ([sandboxed-agents.md](sandboxed-agents.md#last-verified)).

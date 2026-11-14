@@ -4,7 +4,7 @@ Material for an external security review. [architecture.md](architecture.md) giv
 
 ## Scope
 
-In scope: everything under `src/`, the on-disk and on-wire formats below, the CLI's behaviour as a security boundary, and the claims in `README.md`, `SECURITY.md` and `docs/agent-isolation.md`.
+In scope: everything under `src/`, the on-disk and on-wire formats below, the CLI's behaviour as a security boundary, and the claims in `README.md`, `SECURITY.md` and `docs/` (especially `sandboxed-agents.md`, `dev-containers.md`, `deployed-agents.md` and `agent-isolation.md`).
 
 Out of scope: the `age`, `ed25519-dalek`, `sha2` and `interprocess` crates themselves (but not how pazz uses them), Windows (not supported for security purposes), and the user's git host.
 
@@ -30,7 +30,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `manifest.rs` | signed vault manifest, per-device clocks, rollback check | authenticity, rollback, deletion |
 | `store.rs` | paths, name validation, symlink refusal, trust pin, metadata, writes | path traversal, TOCTOU, pin |
 | `agent.rs` | `pazz unlock` daemon holding the identity; decrypt/sign over a unix socket | socket perms, process hardening |
-| `broker.rs` | serves an agent running as another OS user | peer uid check, allow-list, cwd canonicalisation |
+| `broker.rs` | one request protocol for agent sessions, separate OS users, dev containers (path map) and deployments (one folder, read-only); approval dialogs | peer uid and session check, scope confinement, cwd canonicalisation |
 | `launch.rs` | `pazz claude` / `pazz codex`: sandbox settings, per-session broker, masked credentials, refusal of unsafe flags and settings | what the sandbox denies, socket allowance, cleanup |
 | `container.rs` | `pazz container` (host) and `pazz relay` (container): exec-pipe transport, mount mapping, lifecycle | path mapping, untrusted frames, cleanup |
 | `deploy.rs` | machine keys for one folder, token format, pinned signers, sidecar and CI runner | key scope, trust pinning, revocation |
@@ -38,12 +38,16 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `runner.rs` | `pazz run`: env injection, env-name denylist, output masking | injection, masking |
 | `guard.rs` | agent-session detection, reveal gate, PreToolUse hook, installers | best-effort controls |
 | `vault.rs` | config, directory to vault bindings, scope aliases | vault selection |
+| `envs.rs` | environments, protected environments, shared values a protected one inherits | agent reach into prod |
+| `dotenv.rs` | `pazz import` parser | errors never echo values |
+| `scan.rs` | `pazz scan`: stored values in files, staged changes, transcripts | git in untrusted repos, human-only |
+| `needs.rs`, `doctor.rs` | `.pazz-needs`, `pazz doctor` | untrusted project file |
 | `admin.rs` | init/clone, sync and manifest merge, verify | merge logic, TOFU |
 | `ops.rs` | user commands | agent scope confinement |
 
 ## Formats
 
-**Entry**: `<scope>/<name>.age` (binary age, X25519 recipients: members from the nearest `.age-recipients` listing any, plus deployment keys from its own folder's file) and an optional `<name>.meta` (JSON `{keywords, description}`, plaintext).
+**Entry**: `<scope>/<name>.age` (binary age, X25519 recipients: members from the nearest `.age-recipients` listing any, plus deployment keys from its own folder's file) and an optional `<name>.meta` (JSON `{keywords, description, hosts, expires, exposed}`, plaintext, signed with the entry).
 
 **Manifest**: `.pazz-manifest` is JSON `{"clock": {device_id: u64}, "entries": {path: hex(SHA-256(ct)) ‖ hex(SHA-256(meta))}}`. `.pazz-manifest.sig` is base64 Ed25519 over `"pazz-manifest-v1\0" ‖ json_bytes`, verified with the keys in the root `.pazz-signers`.
 
@@ -51,7 +55,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 
 **Local state** (config dir, never synced), all files 0600:
 - `identity.age`, the wrapped identity;
-- `recipients.pin`, a SHA-256 over every recipients and signers file;
+- `recipients.pin`, a SHA-256 over every recipients and signers file and the root `.gitattributes`;
 - `manifest.acked`, the highest clock this machine has confirmed on the remote;
 - `device.id`.
 
@@ -62,7 +66,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 - `signer` returns the public signer key;
 - `lock` stops the agent.
 
-**Broker socket**: default `/tmp/pazz-broker-<uid>/broker.sock`, mode 0666 in a 0711 directory. Requests are `{op: env|ls, cwd, argv}`. The peer uid comes from `getpeereid`/`SO_PEERCRED`.
+**Broker socket**: default `/tmp/pazz-broker-<uid>/broker.sock`, mode 0666 in a 0711 directory. A request is one JSON line: `op` (`env`, `names`, `ls`, `find`, `info`, `request`, `generate`, `insert`, `tag`, `rm`), `cwd`, `argv`, and optionally `env`, `name`, `value`, `keywords`, `description`, `length`, `no_symbols`, `force`, `only`. The peer uid comes from `getpeereid`/`SO_PEERCRED`; a session broker also checks that the peer descends from its session (`--session`).
 
 ## Questions we would like answered
 

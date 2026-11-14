@@ -17,10 +17,13 @@ case "$(uname -s)/$(uname -m)" in
   Linux/aarch64 | Linux/arm64) target=aarch64-unknown-linux-musl ;;
   *) echo "pazz: no build for $(uname -s)/$(uname -m). On Windows, install inside WSL2." >&2; exit 1 ;;
 esac
-if [ "$VERSION" = latest ]; then base="https://github.com/$REPO/releases/latest/download"
-else base="https://github.com/$REPO/releases/download/$VERSION"; fi
-
 fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }
+# releases are pre-releases while pazz is experimental, and GitHub's "latest" skips those
+if [ "$VERSION" = latest ]; then
+  VERSION=$(fetch "https://api.github.com/repos/$REPO/releases?per_page=1" | grep -m1 '"tag_name"' | cut -d'"' -f4)
+  [ -n "$VERSION" ] || { echo "pazz: no release found" >&2; exit 1; }
+fi
+base="https://github.com/$REPO/releases/download/$VERSION"
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
 tmp=$(mktemp -d)

@@ -46,7 +46,7 @@ Before the agent starts, pazz shows exactly what the session can reach:
 | Protected environments (`prod`) | readable | refused by pazz, bypassable | **not released by the broker** |
 | API tokens tagged with `--host` (Claude Code) | in the agent's environment | in the environment | **never in the sandbox; swapped in by the proxy on the way out** |
 | Agent creates, stores, tags, removes secrets | yes, anywhere in scope | yes, best effort | **yes, only here and in allowed environments** |
-| A stored value comes back into the chat | possible | refused, bypassable | **never: no broker operation returns a value** |
+| A stored value comes back into the chat | possible | refused, bypassable | **not through pazz**: only `run` returns values, to its command, with output masked; a command the agent writes can still print them in a form masking misses |
 | Vault left unlocked after the session | — | — | **no: if the session unlocked it, it is locked again at the end** |
 | Prompts for any of the above | — | — | none |
 
@@ -115,7 +115,7 @@ It refuses to start if any of them:
 - allows reads or writes inside the vault or pazz's config;
 - (managed settings only) disables the sandbox.
 
-It also refuses `--settings`, `--setting-sources`, `--dangerously-skip-permissions` and `--permission-mode bypassPermissions` after `--`.
+It also refuses `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` and `--permission-mode bypassPermissions` after `--`.
 
 With host-tagged secrets, pazz checks that Claude Code is at least 2.1.221, the version that introduced credential masking. Otherwise it refuses to start rather than give the real values to an agent that might not mask them.
 
@@ -159,7 +159,7 @@ printf '%s' "$KEY_YOU_PASTED" | pazz insert sendgrid-key   # keep what you gave 
 pazz run -- npm run migrate                      # gets $DB_URL (masked in output)
 pazz --env dev run -- npm test                   # dev values on top of the shared ones
 curl https://api.stripe.com/v1/charges -u "$STRIPE_KEY:"   # works; $STRIPE_KEY is a placeholder
-cat ~/.pazz-store/myapp/db-url.age               # Operation not permitted
+cat ~/.pazz-store/Projects/myapp/db-url.age      # Operation not permitted
 pazz --env prod run -- true                      # environment "prod" is not allowed by this broker
 ```
 
@@ -206,7 +206,7 @@ tail -f "$HOME/Library/Application Support/pazz/broker.log"   # Linux: ~/.config
   - a directory named `@prod`;
   - a scope name on a subdirectory that points elsewhere;
   - a symlink to another project;
-  - a project at `$HOME` or outside it.
+  - a project at `$HOME`, or outside it without a scope name.
 - **Use another session's broker.** Each broker answers only its own session's processes.
 
 ## Verify it yourself
@@ -222,7 +222,7 @@ Run it from a normal terminal, not through Claude Code's `!` prefix. Commands ru
 
 ### Last verified
 
-2026-11-13, macOS, Claude Code 2.1.323 and Codex 0.159.1, after the round-4 review fixes: session binding, refusal of unsafe flags and settings, and scoped unlock. Each row is a check `scripts/e2e-agent.sh` runs inside the agent's sandbox.
+2026-11-13, macOS, Claude Code 2.1.323 and Codex 0.159.1. Each row is a check `scripts/e2e-agent.sh` runs inside the agent's sandbox.
 
 | Check | Claude Code | Codex |
 |---|---|---|

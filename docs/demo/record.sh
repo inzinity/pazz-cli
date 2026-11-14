@@ -1,0 +1,38 @@
+#!/bin/bash
+# Records docs/assets/demo.gif with vhs (brew install vhs), against a throwaway vault and project
+# in ~/pazz-demo, using the real Claude Code. Run it from a normal terminal: scripts refuse agent
+# sessions, and it refuses to run if you already have a pazz vault.
+# Claude Code must already trust ~/pazz-demo/shop (start `claude` there once), as the tape doesn't
+# answer the trust question.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+D="$HOME/pazz-demo"
+case "$(uname)" in Darwin) CFG="$HOME/Library/Application Support/pazz";; *) CFG="${XDG_CONFIG_HOME:-$HOME/.config}/pazz";; esac
+for p in ~/.pazz-store ~/.pazz-stores "$CFG" "$D"; do [ -e "$p" ] && { echo "$p exists; refusing"; exit 1; }; done
+cargo build --release -q --manifest-path "$ROOT/Cargo.toml"
+
+cleanup() {
+  "$D/bin/pazz" lock --all >/dev/null 2>&1 || true
+  rm -rf ~/.pazz-store "$CFG" "/tmp/pazz-$(id -u)" "/tmp/pazz-broker-$(id -u)" "$D" ~/.claude/projects/*pazz-demo*
+}
+trap cleanup EXIT
+
+mkdir -p "$D/bin" "$D/shop/logs"
+ln -s "$ROOT/target/release/pazz" "$D/bin/pazz"
+cd "$D/shop"
+git init -q
+cat > .env <<'ENV'
+DATABASE_URL=postgres://shop:s3cr3t-pw@db.internal:5432/shop
+STRIPE_KEY=sk_test_4eC39HqLyjWDarjtT1zdp7dc
+ENV
+cat > migrate.sh <<'SH'
+#!/bin/sh
+echo "connecting to $DATABASE_URL"
+echo "applied 3 migrations"
+SH
+chmod +x migrate.sh
+# a debug log that captured a connection string: what `pazz scan` is for
+echo "2026-11-14 09:12:03 connect postgres://shop:s3cr3t-pw@db.internal:5432/shop ok" > logs/debug.log
+
+# a clean environment, so nothing from the shell that started this leaks into the recording
+env -i HOME="$HOME" USER="$USER" LANG=en_US.UTF-8 TERM=xterm-256color PATH="$D/bin:$PATH" vhs "$ROOT/docs/demo/demo.tape" -o "$ROOT/docs/assets/demo.gif"

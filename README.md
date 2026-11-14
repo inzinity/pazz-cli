@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/logo.svg" alt="pazz" width="300">
+  <img src="docs/assets/logo.svg" alt="pazz" width="260">
 </p>
 
 <p align="center">
@@ -33,6 +33,10 @@ Your agent needs the database URL to run migrations. It shouldn't see it, print 
 pazz claude                      # Claude Code in its sandbox; pazz is its only way to secrets
 pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out as ***
 ```
+
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="A terminal session: importing a .env file into pazz, running a migration with masked output, Claude Code running it through pazz and refusing to reveal the password, and pazz scan finding a leaked value in a log" width="800">
+</p>
 
 - **Agents use secrets without being shown them, enforced rather than requested.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where the vault, the key and the unlock socket are out of reach and a per-session broker is the only way to secrets. Commands get values; the conversation doesn't.
 - **Production is off-limits to agents, unless you open it.** `dev`, `test` and `prod` live side by side, and protected environments (`prod` by default) are refused to agents, including the shared values `prod` would inherit. When an agent should use prod, `--allow-protected prod` opens it for that one session: to run with, never to change, and you approve each release.

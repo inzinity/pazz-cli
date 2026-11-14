@@ -159,7 +159,7 @@ pub fn scan(o: Opts) -> Result<()> {
         if hits == 0 {
             "nothing found".to_string()
         } else {
-            format!("{hits} contain stored values")
+            format!("{hits} contain{} stored values", if hits == 1 { "s" } else { "" })
         }
     );
     sent.sort();

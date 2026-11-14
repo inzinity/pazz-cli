@@ -23,7 +23,7 @@
 </p>
 
 > [!WARNING]
-> **Research project.** pazz explores how AI coding agents can use secrets without seeing them. It is pre-1.0 and **not independently audited**, and provided **as is, without warranty of any kind**: you use it at your own risk. It reduces risk; it can't remove it, and it won't save you from a careless prompt or an agent told to misbehave. **Before you use it, do your own security review**, and for anything that matters, have it independently audited. Read [Use with care](#use-with-care) and [SECURITY.md](SECURITY.md) first. [Feedback is welcome](#feedback).
+> **Research project. Use at your own discretion.** pazz follows Anthropic's and OpenAI's published guidance on AI agents and credentials, and encrypts every secret with [age](https://age-encryption.org), a modern, widely used encryption standard (names and descriptions stay readable, so you can find secrets without decrypting them). It is pre-1.0, not independently audited, and provided as is: do your own review before relying on it. [Feedback is welcome](#feedback).
 
 Your agent needs the database URL to run migrations. It shouldn't see it, print it into the chat log, or wander into your other clients' credentials. pazz makes the safe path the easy one:
 

@@ -23,7 +23,7 @@
 </p>
 
 > [!WARNING]
-> **Research project.** pazz explores how AI coding agents can use secrets without seeing them. It is pre-1.0 and **not independently audited**, and provided **as is, without warranty of any kind**: you use it at your own risk. It reduces risk; it can't remove it, and it won't save you from a careless prompt or an agent told to misbehave. **Before you use it, do your own security review**, and for anything that matters, have it independently audited. Read [Use with care](#use-with-care) and [SECURITY.md](SECURITY.md) first.
+> **Research project.** pazz explores how AI coding agents can use secrets without seeing them. It is pre-1.0 and **not independently audited**, and provided **as is, without warranty of any kind**: you use it at your own risk. It reduces risk; it can't remove it, and it won't save you from a careless prompt or an agent told to misbehave. **Before you use it, do your own security review**, and for anything that matters, have it independently audited. Read [Use with care](#use-with-care) and [SECURITY.md](SECURITY.md) first. [Feedback is welcome](#feedback).
 
 Your agent needs the database URL to run migrations. It shouldn't see it, print it into the chat log, or wander into your other clients' credentials. pazz makes the safe path the easy one:
 
@@ -453,6 +453,10 @@ You are responsible for:
 - protecting your passphrase, keys, tokens and devices;
 - backing up your vault;
 - rotating credentials that may have been exposed.
+
+## Feedback
+
+Feedback is welcome: ideas, questions, bug reports, and especially anything you find in your own review. Open an [issue](https://github.com/inzinity/pazz-cli/issues/new/choose). Report security problems privately (see below), never in a public issue.
 
 ## Security
 

@@ -3,7 +3,6 @@
   <defs>
     <filter id="glow" x="-20%" y="-50%" width="140%" height="200%">
       <feGaussianBlur stdDeviation="2.2" result="b"/>
-      <feFlood flood-color="#2EE6FF"/><feComposite in2="b" operator="in" result="b"/>
       <feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
   </defs>
@@ -14,16 +13,13 @@
     <path d="M36 26 H24 V94 H36 M66 26 H78 V94 H66"/>
     <circle cx="51" cy="50" r="9"/>
     <path d="M47 58 L44 78 H58 L55 58"/>
-  </g>
-  <!-- the name in white, keeping the neon glow -->
-  <g fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)">
     <path d="M100 104 V54 Q100 46 108 46 H122 Q130 46 130 54 V78 Q130 86 122 86 H100"/>
     <path d="M144 46 H164 Q172 46 172 54 V86 M172 66 H152 Q144 66 144 74 V78 Q144 86 152 86 H172"/>
     <!-- zz: one top line and one bottom line shared by both letters -->
     <path d="M188 46 H272 M228 46 L188 86 M272 46 L232 86 M188 86 H272"/>
   </g>
   <!-- data out along the top, back along the bottom -->
-  <g fill="none" stroke="#2EE6FF" stroke-width="4" stroke-linecap="round" stroke-dasharray="10 94" filter="url(#glow)">
+  <g fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-dasharray="10 94" filter="url(#glow)">
     <path d="M188 46 H272"><animate attributeName="stroke-dashoffset" values="10;-84" dur="1.4s" repeatCount="indefinite"/></path>
     <path d="M272 86 H188"><animate attributeName="stroke-dashoffset" values="10;-84" dur="1.4s" begin="-0.7s" repeatCount="indefinite"/></path>
   </g>

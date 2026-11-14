@@ -27,7 +27,13 @@ pub enum Cmd {
         /// Create a private GitHub repo via gh and push (name defaults to pazz-store)
         #[arg(long, num_args = 0..=1, default_missing_value = "pazz-store", value_name = "REPO")]
         github: Option<String>,
+        /// With --remote: refuse the vault unless its signers and readers match this
+        /// (`pazz fingerprint` on a machine you trust)
+        #[arg(long, requires = "remote")]
+        fingerprint: Option<String>,
     },
+    /// Who can read and sign this vault, as a code to compare with your other machines
+    Fingerprint,
     /// Decrypt identity once and keep it in a background agent
     Unlock {
         /// e.g. 30m, 8h, 3600
@@ -249,6 +255,14 @@ pub enum Cmd {
         /// When the same secret changed differently on two machines, keep this side's version
         #[arg(long, value_enum)]
         prefer: Option<Side>,
+        /// Run by autosync: never ask for anything; stop and log what needs a person
+        #[arg(long, hide = true)]
+        unattended: bool,
+    },
+    /// Keep every vault synced in the background (launchd on macOS, a systemd timer on Linux)
+    Autosync {
+        #[command(subcommand)]
+        cmd: AutosyncCmd,
     },
     /// Accept the current recipient and signer lists after reviewing a change
     Trust {
@@ -401,6 +415,18 @@ pub enum Cmd {
     },
     #[command(external_subcommand)]
     External(Vec<String>),
+}
+
+#[derive(Subcommand)]
+pub enum AutosyncCmd {
+    /// Start: sync every vault every N minutes
+    On {
+        #[arg(long, default_value_t = 15, value_name = "MINUTES")]
+        every: u64,
+    },
+    Off,
+    /// Whether it's on, and its recent log
+    Status,
 }
 
 #[derive(Subcommand)]

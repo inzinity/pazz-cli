@@ -511,3 +511,54 @@ fn a_change_git_couldnt_commit_survives_sync() {
     assert!(!r.ok && r.err.contains("couldn't commit"), "{}", r.err);
     assert_eq!(e.ok(&["show", "x"], None).trim(), "v2");
 }
+
+#[test]
+fn autosync_schedules_an_unattended_sync_and_can_be_turned_off() {
+    let e = Env::ready();
+    // stand-ins for launchctl and systemctl that record how they were called
+    let bin = e.dir("schedbin");
+    fs::create_dir_all(&bin).unwrap();
+    let calls = e.dir("sched-calls");
+    for name in ["launchctl", "systemctl"] {
+        fs::write(
+            bin.join(name),
+            format!("#!/bin/sh\necho \"{name} $*\" >> {}\n", calls.display()),
+        )
+        .unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let envs = [("PATH", path.as_str())];
+    let r = app(&e, &["autosync", "on", "--every", "10"], None, &envs);
+    assert!(r.ok, "{}", r.err);
+    let job = if cfg!(target_os = "macos") {
+        e.home.join("Library/LaunchAgents/dev.pazz.autosync.plist")
+    } else {
+        e.dir(".config/systemd/user/pazz-autosync.service")
+    };
+    let text = fs::read_to_string(&job).unwrap();
+    assert!(text.contains("--unattended") && text.contains("sync"), "{text}");
+    assert!(
+        fs::read_to_string(&calls)
+            .unwrap()
+            .contains(if cfg!(target_os = "macos") {
+                "bootstrap"
+            } else {
+                "enable --now"
+            })
+    );
+    assert!(
+        app(&e, &["autosync", "status"], None, &envs)
+            .out
+            .contains("autosync on")
+    );
+    assert!(
+        !app(&e, &["autosync", "on"], None, &[AGENT, envs[0]]).ok,
+        "agents can't schedule syncs"
+    );
+    e.ok(&["autosync", "off"], None);
+    assert!(!job.exists());
+    // an unattended run never asks for anything: a locked vault that needs signing just fails
+    let r = app(&e, &["sync", "--all", "--unattended"], None, &[]);
+    assert!(r.err.contains("[pazz autosync]"), "{}", r.err);
+}

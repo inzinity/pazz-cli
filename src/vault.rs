@@ -92,7 +92,7 @@ pub fn current() -> Vault {
     CURRENT.lock().unwrap().clone().expect("vault not selected")
 }
 
-fn config_root() -> PathBuf {
+pub(crate) fn config_root() -> PathBuf {
     dirs::config_dir().unwrap().join("pazz")
 }
 

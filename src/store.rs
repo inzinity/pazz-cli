@@ -197,6 +197,26 @@ fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
+/// Who can read and sign this vault, as a short code to compare between machines: identical on
+/// every machine that trusts the same signers and recipients.
+pub fn fingerprint() -> String {
+    let d = digest(&trust_files());
+    (0..32).step_by(4).map(|i| &d[i..i + 4]).collect::<Vec<_>>().join(" ")
+}
+
+/// A fingerprint as typed or pasted: case, spaces and a `SHA256:` prefix don't matter.
+pub fn same_fingerprint(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        s.trim()
+            .trim_start_matches("SHA256:")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    !norm(a).is_empty() && norm(a) == norm(b)
+}
+
 fn digest(files: &std::collections::BTreeMap<String, Vec<u8>>) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();

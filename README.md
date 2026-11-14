@@ -167,7 +167,7 @@ pazz doctor                                         # anything to fix?
 pazz lock
 ```
 
-On another machine, run `pazz init --remote <repo-url>`, then `pazz unlock` with the same passphrase.
+On another machine, run `pazz init --remote <repo-url> --fingerprint "<code>"`, where the code is what `pazz fingerprint` prints on your first machine, then `pazz unlock` with the same passphrase. The fingerprint makes sure nobody who can push to the remote has added a reader or signer of their own before the new machine sees the vault.
 
 ## Organising secrets
 
@@ -374,7 +374,17 @@ pazz sync            # this vault
 pazz sync --all      # every vault
 ```
 
-Every change is committed locally at once; `sync` moves the commits. Before anything touches your working tree, sync:
+Every change is committed locally at once; `sync` moves the commits and lists what arrived from other machines (added, changed, removed; names only).
+
+To keep every vault in step in the background:
+
+```sh
+pazz autosync on --every 15     # launchd on macOS, a systemd timer on Linux
+pazz autosync status            # on or off, and the recent log
+pazz autosync off
+```
+
+Each run is a normal `sync --all` without a terminal. It pulls and pushes what verifies and stops at anything that needs you: a conflict, a change to who can read or sign, or a merge that must be signed while the vault is locked. `pazz doctor` reports when it's waiting for you. Before anything touches your working tree, sync:
 - verifies the remote's signed manifest;
 - checks it isn't older than one this machine has already seen;
 - works out what the result *must* be (a three-way merge against the last shared state);
@@ -419,6 +429,8 @@ rm key.txt
 | `doctor` | check the vault, this directory and the agents' setup |
 | `--env ENV` (any command), `env set/unset/ls/protect/unprotect` | environments |
 | `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; verified sync |
+| `autosync on [--every MIN]`, `autosync off`, `autosync status` | sync every vault in the background |
+| `fingerprint`, `init --remote URL --fingerprint CODE` | compare who can read and sign a vault between machines |
 | `trust [-y]`, `resign [-y]`, `verify` | review trust changes; re-sign after review; check integrity |
 | `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
 | `claude [--allow-env E] [--allow-protected E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |

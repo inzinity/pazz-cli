@@ -182,6 +182,7 @@ pub fn init(
     recipients: Vec<String>,
     path: Option<String>,
     github: Option<String>,
+    fingerprint: Option<String>,
 ) -> Result<()> {
     guard::require_human("init")?;
     let dir = store::store_dir();
@@ -194,6 +195,21 @@ pub fn init(
             .success();
         if !ok {
             bail!("clone failed");
+        }
+        // whoever can push to the remote could add their own signer before this machine ever saw
+        // the vault; the fingerprint from a machine you trust settles who is meant to be there
+        let found = store::fingerprint();
+        match &fingerprint {
+            Some(want) if !store::same_fingerprint(want, &found) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                bail!(
+                    "this vault's signers and readers don't match the fingerprint you gave (it has {found}); not using it. Check `pazz fingerprint` on your other machine, and who can push to the remote"
+                );
+            }
+            Some(_) => eprintln!("fingerprint matches: {found}"),
+            None => eprintln!(
+                "fingerprint {found}: compare it with `pazz fingerprint` on a machine you trust (or clone with --fingerprint)"
+            ),
         }
         let wrapped = std::fs::read(dir.join(store::STORE_IDENTITY)).context("remote store has no identity")?;
         let idp = store::identity_path();
@@ -290,6 +306,20 @@ pub fn init(
     }
     eprintln!("store ready at {}", dir.display());
     Ok(())
+}
+
+/// `YYYY-MM-DD HH:MM UTC`, for logs.
+pub fn now_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!(
+        "{} {:02}:{:02} UTC",
+        store::date_string((secs / 86400) as i64),
+        secs % 86400 / 3600,
+        secs % 3600 / 60
+    )
 }
 
 pub fn sync(all: bool, prefer: Option<Side>) -> Result<()> {
@@ -545,7 +575,38 @@ pub fn sync_one(prefer: Option<Side>) -> Result<()> {
     manifest::ack(&remote.clock)?;
     git_out(&["push", "-q"])?;
     manifest::ack(&manifest::load()?.clock)?;
+    report_incoming(&local.entries, &manifest::load()?.entries);
     Ok(())
+}
+
+/// What a sync brought in from other machines (or agents on them): names, never values.
+fn report_incoming(
+    before: &std::collections::BTreeMap<String, String>,
+    after: &std::collections::BTreeMap<String, String>,
+) {
+    let mut lines = Vec::new();
+    for (p, h) in after {
+        match before.get(p) {
+            None => lines.push(format!("  + {}", guard::clean(p))),
+            Some(old) if old != h => lines.push(format!("  ~ {}", guard::clean(p))),
+            _ => {}
+        }
+    }
+    for p in before.keys().filter(|p| !after.contains_key(*p)) {
+        lines.push(format!("  - {}", guard::clean(p)));
+    }
+    if lines.is_empty() {
+        return;
+    }
+    eprintln!(
+        "[pazz] {}: {} from other machines (added +, changed ~, removed -)",
+        vault::current().name,
+        lines.len()
+    );
+    for l in lines {
+        eprintln!("{l}");
+    }
+    eprintln!("  `pazz history <name>` lists its changes, and `pazz restore` puts a version back");
 }
 
 pub fn verify() -> Result<()> {

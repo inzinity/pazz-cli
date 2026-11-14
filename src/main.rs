@@ -1,6 +1,8 @@
 mod admin;
 mod agent;
 #[cfg(unix)]
+mod autosync;
+#[cfg(unix)]
 mod broker;
 mod cli;
 #[cfg(unix)]
@@ -26,7 +28,7 @@ mod vault;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
-use cli::{Cli, Cmd, DeployCmd, GuardTarget};
+use cli::{AutosyncCmd, Cli, Cmd, DeployCmd, GuardTarget};
 use std::time::Duration;
 
 use crate::admin::init;
@@ -213,6 +215,7 @@ fn run() -> Result<()> {
             | Cmd::Hook
             | Cmd::AgentDocs { .. }
             | Cmd::Broker { .. }
+            | Cmd::Autosync { .. }
             | Cmd::Sync { all: true, .. },
         ) => {}
         Some(Cmd::Unlock { all: true, .. } | Cmd::Lock { all: true }) => {}
@@ -231,7 +234,15 @@ fn run() -> Result<()> {
             recipient,
             path,
             github,
-        }) => init(remote, recipient, path, github),
+            fingerprint,
+        }) => init(remote, recipient, path, github, fingerprint),
+        Some(Cmd::Fingerprint) => {
+            println!("{}", store::fingerprint());
+            if !store::pin_matches() {
+                eprintln!("note: this differs from what you last trusted here; see `pazz trust`");
+            }
+            Ok(())
+        }
         Some(Cmd::Unlock { ttl, all }) => {
             let ttl_d = parse_ttl(&ttl)?;
             let targets = if all { vault::all()? } else { vec![vault::current()] };
@@ -403,7 +414,29 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Sync { all, prefer }) => sync(all, prefer),
+        Some(Cmd::Sync {
+            all,
+            prefer,
+            unattended,
+        }) => {
+            if unattended {
+                // a scheduled run has no one to ask: never prompt, never pick a side
+                store::forbid_prompts();
+                eprintln!("[pazz autosync] {}", admin::now_utc());
+                if prefer.is_some() {
+                    anyhow::bail!("--prefer needs you");
+                }
+            }
+            sync(all, prefer)
+        }
+        #[cfg(unix)]
+        Some(Cmd::Autosync { cmd }) => match cmd {
+            AutosyncCmd::On { every } => autosync::on(every),
+            AutosyncCmd::Off => autosync::off(),
+            AutosyncCmd::Status => autosync::status(),
+        },
+        #[cfg(not(unix))]
+        Some(Cmd::Autosync { .. }) => anyhow::bail!("autosync needs macOS or Linux"),
         Some(Cmd::Trust { yes }) => {
             guard::require_human("trust")?;
             let diff = store::trust_diff();

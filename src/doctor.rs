@@ -80,6 +80,12 @@ pub fn doctor() -> Result<()> {
             _ => {}
         }
     }
+    #[cfg(unix)]
+    match (crate::autosync::installed(), crate::autosync::last_problem()) {
+        (true, Some(p)) => r.warn(&format!("autosync's last run needs you: {p} (run `pazz sync`)")),
+        (true, None) => r.ok("autosync on"),
+        _ => {}
+    }
     let remote = crate::admin::git_out(&["remote"]).unwrap_or_default();
     if remote.trim().is_empty() {
         r.warn("no remote: the vault lives only on this machine (`pazz git remote add origin <url>`)");

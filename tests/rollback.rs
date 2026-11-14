@@ -267,3 +267,58 @@ fn concurrent_edit_and_delete_of_different_entries_merge() {
         m.ok(&["verify"], None);
     }
 }
+
+#[test]
+fn a_new_machine_refuses_a_vault_whose_signers_dont_match_the_fingerprint() {
+    let (a, bare) = machine_a();
+    let fp = a.ok(&["fingerprint"], None).trim().to_string();
+    // the honest clone: same fingerprint, accepted
+    let b = Env::new();
+    let r = b.run(
+        &b.home,
+        &["init", "--remote", bare.path().to_str().unwrap(), "--fingerprint", &fp],
+        None,
+    );
+    assert!(r.ok && r.err.contains("fingerprint matches"), "{}", r.err);
+    assert_eq!(b.ok(&["fingerprint"], None).trim(), fp);
+    // someone with push access adds a signer of their own before a new machine clones
+    let t = attacker(&bare);
+    let repo = t.path().join("r");
+    let signers = repo.join(".pazz-signers");
+    let s = fs::read_to_string(&signers).unwrap();
+    fs::write(
+        &signers,
+        s + "AAAAC3NzaC1lZDI1NTE5AAAAIM5Xr5pRK6f2nZQ4yZ1H2v1dQvH5u1o0jxk1JjqY1Fw7\n",
+    )
+    .unwrap();
+    git(&repo, &["commit", "-qam", "add signer"]);
+    git(&repo, &["push", "-q"]);
+    let c = Env::new();
+    let r = c.run(
+        &c.home,
+        &["init", "--remote", bare.path().to_str().unwrap(), "--fingerprint", &fp],
+        None,
+    );
+    assert!(!r.ok && r.err.contains("don't match the fingerprint"), "{}", r.err);
+    assert!(!c.store().exists(), "the refused vault was left behind");
+}
+
+#[test]
+fn sync_lists_what_arrived_from_other_machines() {
+    let (a, bare) = machine_a();
+    let b = machine_b(&bare);
+    a.ok(&["insert", "/keep"], Some("k"));
+    a.ok(&["insert", "/gone"], Some("g"));
+    a.ok(&["sync"], None);
+    b.ok(&["sync"], None);
+    a.ok(&["insert", "-f", "/keep"], Some("k2"));
+    a.ok(&["insert", "/new"], Some("n"));
+    a.ok(&["rm", "-f", "/gone"], None);
+    a.ok(&["sync"], None);
+    let r = b.run(&b.home, &["sync"], None);
+    assert!(r.ok, "{}", r.err);
+    for want in ["~ keep", "+ new", "- gone"] {
+        assert!(r.err.contains(want), "{want}: {}", r.err);
+    }
+    assert!(!r.err.contains("k2"));
+}

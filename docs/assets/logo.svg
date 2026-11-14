@@ -1,8 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="290" height="120" viewBox="0 0 290 120" role="img" aria-label="pazz">
   <title>pazz</title>
-  <!-- a password field showing only ***: secrets used, never shown -->
-  <rect x="10" y="44" width="72" height="44" rx="12" fill="none" stroke="#6D5CF6" stroke-width="6"/>
-  <path d="M29 60 V72 M23.8 63 L34.2 69 M23.8 69 L34.2 63 M46 60 V72 M40.8 63 L51.2 69 M40.8 69 L51.2 63 M63 60 V72 M57.8 63 L68.2 69 M57.8 69 L68.2 63" fill="none" stroke="#6D5CF6" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- a sealed box a value passes through: used on the way, never seen inside -->
+  <g fill="none" stroke="#6D5CF6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="20" y="42" width="46" height="48" rx="12" stroke-width="6"/>
+    <path d="M6 66 H20 M66 66 H82 M75 59 L82 66 L75 73" stroke-width="5"/>
+  </g>
   <g fill="none" stroke="#6D5CF6" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
     <path d="M100 104 V54 Q100 46 108 46 H122 Q130 46 130 54 V78 Q130 86 122 86 H100"/>
     <path d="M144 46 H164 Q172 46 172 54 V86 M172 66 H152 Q144 66 144 74 V78 Q144 86 152 86 H172"/>

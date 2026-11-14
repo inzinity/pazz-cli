@@ -275,7 +275,7 @@ Agents on servers, in Kubernetes, in CI or in cloud dev environments get a machi
 
 ```sh
 cd ~/Projects/myapp
-pazz deploy add myapp-prod --path @prod --out myapp-prod.token   # a key that reads @prod only
+pazz deploy add myapp-prod --path @prod --out myapp-prod.token   # a key that reads @prod only, for 90 days
 pazz sync
 ```
 
@@ -409,7 +409,7 @@ rm key.txt
 | `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
 | `claude [--allow-env E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |
 | `container [NAME] [--allow-env E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |
-| `deploy add NAME --path P [--out F]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder (you, on your machine) |
+| `deploy add NAME --path P [--out F] [--days N]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder (you, on your machine) |
 | `deploy serve [--socket S] [--for UID]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`) |
 | `broker --for USER --allow DIR… [--allow-env E] [--include-parents] [--confirm] [--no-hosted]` | serve an agent running as another OS user |
 | `guard claude [--user]`, `guard codex`, `hook`, `agent-docs [--write]` | agent setup |

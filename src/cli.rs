@@ -439,6 +439,9 @@ pub enum DeployCmd {
         /// Write the token to this new file instead of printing it
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+        /// The token stops working after this many days (default 90; 0 for never)
+        #[arg(long, default_value_t = 90)]
+        days: u32,
     },
     /// List deployments and the folders they can read
     Ls,

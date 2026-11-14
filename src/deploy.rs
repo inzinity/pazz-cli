@@ -27,6 +27,10 @@ struct Token {
     folder: String,
     key: String,
     signers: Vec<String>,
+    /// The vault's version clock when the token was made: a checkout older than this is a rollback
+    floor: crate::manifest::Clock,
+    /// Last day (days since 1970) the token is used; none means it never expires
+    until: Option<i64>,
 }
 
 fn check_name(n: &str) -> Result<()> {
@@ -84,7 +88,7 @@ pub fn ls() -> Result<()> {
     Ok(())
 }
 
-pub fn add(name: &str, path: &str, out: Option<PathBuf>) -> Result<()> {
+pub fn add(name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()> {
     guard::require_human("deploy add")?;
     check_name(name)?;
     if list().iter().any(|(n, _, _)| n == name) {
@@ -128,6 +132,8 @@ pub fn add(name: &str, path: &str, out: Option<PathBuf>) -> Result<()> {
             folder: folder.clone(),
             key: id.to_string().expose_secret().to_string(),
             signers,
+            floor: crate::manifest::load()?.clock,
+            until: (days > 0).then(|| store::today() + i64::from(days)),
         })?)
     ));
     match &out {
@@ -147,7 +153,14 @@ pub fn add(name: &str, path: &str, out: Option<PathBuf>) -> Result<()> {
         }
         None => println!("{}", token.as_str()),
     }
-    eprintln!("[pazz] deployment {name} may read {folder}, and nothing else. Next:");
+    eprintln!(
+        "[pazz] deployment {name} may read {folder}, and nothing else{}. Next:",
+        if days > 0 {
+            format!(", until {}", store::date_string(store::today() + i64::from(days)))
+        } else {
+            String::new()
+        }
+    );
     eprintln!("  1. pazz sync                     publish the re-encrypted folder");
     eprintln!("  2. store the token as a secret   PAZZ_DEPLOY (or a file named by PAZZ_DEPLOY_FILE)");
     eprintln!("  3. give the deployment a read-only checkout of the vault repo, as PAZZ_DIR");
@@ -242,7 +255,22 @@ fn machine() -> Result<Token> {
             store::store_dir().display()
         );
     }
-    crate::manifest::load()?;
+    let m = crate::manifest::load()?;
+    // the checkout must be at least as new as the vault was when the token was made: someone who
+    // can push can't serve the deployment a state from before it existed (e.g. a value since rotated)
+    if t.floor
+        .iter()
+        .any(|(dev, n)| m.clock.get(dev).copied().unwrap_or(0) < *n)
+    {
+        bail!("this checkout is older than the vault was when the token was made (rolled back?); not using it");
+    }
+    if t.until.is_some_and(|d| store::today() > d) {
+        bail!(
+            "deployment token {} expired on {}; issue a new one with `pazz deploy add` and `pazz deploy rm` the old one",
+            guard::clean(&t.name),
+            store::date_string(t.until.unwrap_or_default())
+        );
+    }
     Ok(t)
 }
 

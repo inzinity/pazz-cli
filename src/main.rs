@@ -528,7 +528,7 @@ fn run() -> Result<()> {
         Some(Cmd::Relay { .. }) => anyhow::bail!("the relay runs only inside a Linux container"),
         #[cfg(unix)]
         Some(Cmd::Deploy { cmd }) => match cmd {
-            DeployCmd::Add { name, path, out } => deploy::add(&name, &path, out),
+            DeployCmd::Add { name, path, out, days } => deploy::add(&name, &path, out, days),
             DeployCmd::Ls => deploy::ls(),
             DeployCmd::Rm { name } => deploy::rm(&name),
             DeployCmd::Serve { .. } | DeployCmd::Run { .. } => unreachable!("handled before vault selection"),

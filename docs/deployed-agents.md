@@ -135,7 +135,7 @@ Same as Kubernetes. Run `pazz deploy serve` as a sidecar or companion container 
 ```sh
 pazz deploy ls                       # name, folder, key
 pazz deploy rm myapp-prod            # revoke: re-encrypts the folder without its key, lists what to rotate
-pazz deploy add myapp-prod --path @prod --out new.token   # re-issue (after adding or removing a signer)
+pazz deploy add myapp-prod --path @prod --out new.token   # re-issue (expired, or after adding or removing a signer)
 ```
 
 After `rm`, run `pazz sync` and rotate the values the deployment could read. Revoking stops it reading the *current* vault, but it may have kept copies of values it already read.
@@ -145,7 +145,8 @@ After `rm`, run `pazz sync` and rotate the values the deployment could read. Rev
 - **The token is a key.** Anyone with the token and a checkout can read that folder. Keep it in your platform's secret store, never in images or repos. If it leaks, `pazz deploy rm` it, issue a new one, and rotate the values.
 - **Pinned signers.** A deployment verifies the vault with the signer keys in its token, not with the repo's `.pazz-signers`. Someone who can push to the vault repo can't sign in a key of their own. They can still delete the repo, or stop it updating; a checkout missing a signed entry of the folder stops the deployment with an error. **After removing a signer, re-issue every token**: a token keeps trusting the signers it was issued with.
 - **One folder only.** The key reads the entries directly in its folder. The folder's environments and subfolders are never encrypted to it, and the folder keeps following its parent's members as they change.
-- **Rollback.** A deployment keeps no state between runs, so it can't tell an older signed state from the current one. Someone who can push to the vault repo could serve it an *older* signed version of the folder, for example one holding a value you've since rotated. Restrict who can push to the vault repo, and pin the deployment's checkout to a commit you choose if that matters.
+- **Rollback.** A deployment keeps no state between runs. Its token records the vault's version when it was made, and a checkout older than that is refused. Someone who can push to the vault repo could still serve it an older signed state from *after* the token was made, for example one holding a value you've since rotated. Restrict who can push to the vault repo, re-issue the token after a rotation that matters, or pin the deployment's checkout to a commit you choose.
+- **Expiry.** Tokens stop working after 90 days by default (`--days N`, `--days 0` for never). pazz enforces the date; the key itself still decrypts the folder with the plain `age` tool until you `pazz deploy rm` it, so expiry is a reminder to rotate, not a revocation.
 - **Who can ask the sidecar.** Anyone who can reach its socket: keep the socket in a volume that only the agent's container mounts, and use `--for <uid>` to narrow it to the agent's user.
 - **Values reach the agent's commands.** As everywhere: code that `pazz run` gives a value to can use it, and could send it anywhere its network allows. Use the platform's network policy.
 - **The command never gets the token.** `pazz deploy run` removes `PAZZ_DEPLOY` and `PAZZ_DEPLOY_FILE` from the command's environment. A token *file* stays readable to anything running as the same user, so in CI prefer `PAZZ_DEPLOY` from the platform's secret store.

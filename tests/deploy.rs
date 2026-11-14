@@ -367,3 +367,46 @@ fn the_command_never_gets_the_deployment_token() {
     );
     assert!(r.ok && r.out.contains("clean"), "{} {}", r.out, r.err);
 }
+
+fn edit_token(token: &Path, f: impl Fn(&mut serde_json::Value)) {
+    use base64::Engine;
+    let b = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let raw = fs::read_to_string(token).unwrap();
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&b.decode(raw.trim().strip_prefix("pazzdeploy1_").unwrap()).unwrap()).unwrap();
+    f(&mut v);
+    fs::write(
+        token,
+        format!("pazzdeploy1_{}", b.encode(serde_json::to_vec(&v).unwrap())),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_expired_token_stops_the_deployment() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    assert!(on(&m, &token, &["deploy", "run", "--", "true"], &[]).ok);
+    edit_token(&token, |v| v["until"] = serde_json::json!(1));
+    let r = on(&m, &token, &["deploy", "run", "--", "true"], &[]);
+    assert!(!r.ok && r.err.contains("expired on 1970-01-02"), "{}", r.err);
+}
+
+#[test]
+fn a_checkout_older_than_the_token_is_refused() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    // someone who can push serves the deployment the vault as it was before the token existed
+    assert!(
+        Command::new("git")
+            .args(["checkout", "-q", "HEAD~3"])
+            .current_dir(&m.vault)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let r = on(&m, &token, &["deploy", "run", "--", "true"], &[]);
+    assert!(!r.ok && r.err.contains("rolled back"), "{}", r.err);
+}

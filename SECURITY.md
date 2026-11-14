@@ -3,7 +3,7 @@
 pazz is a local-first password manager whose aim is to let AI coding agents *use* secrets without seeing them: on your machine, in dev containers, and in deployments. This document states what it protects, against whom, how, and where it stops.
 
 > [!WARNING]
-> pazz is provided as is, without warranty of any kind, and has not been independently audited. The authors and contributors accept no liability for any loss, breach or disclosure arising from its use; see [No warranty, no liability](README.md#no-warranty-no-liability) and the licences.
+> pazz is provided as is, without warranty of any kind, and has not been independently audited. The authors and contributors accept no liability for any loss, breach or disclosure arising from its use; see [No warranty, no liability](README.md#no-warranty-no-liability) and the licences. Do your own security review before using it, and have it independently audited before relying on it for anything that matters.
 
 ## Reporting
 

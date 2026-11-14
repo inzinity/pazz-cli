@@ -23,7 +23,7 @@
 </p>
 
 > [!WARNING]
-> **Research project.** pazz explores how AI coding agents can use secrets without seeing them. It is pre-1.0 and **not independently audited**, and provided **as is, without warranty of any kind**: you use it at your own risk. It reduces risk; it can't remove it, and it won't save you from a careless prompt or an agent told to misbehave. Read [Use with care](#use-with-care) and [SECURITY.md](SECURITY.md) before trusting it with credentials that matter.
+> **Research project.** pazz explores how AI coding agents can use secrets without seeing them. It is pre-1.0 and **not independently audited**, and provided **as is, without warranty of any kind**: you use it at your own risk. It reduces risk; it can't remove it, and it won't save you from a careless prompt or an agent told to misbehave. **Before you use it, do your own security review**, and for anything that matters, have it independently audited. Read [Use with care](#use-with-care) and [SECURITY.md](SECURITY.md) first.
 
 Your agent needs the database URL to run migrations. It shouldn't see it, print it into the chat log, or wander into your other clients' credentials. pazz makes the safe path the easy one:
 
@@ -441,14 +441,15 @@ pazz lowers the risk of using AI agents around credentials. It does not remove i
 - **Re-check after upgrades.** Sandbox settings are vendor configuration and change between releases. Re-run `scripts/e2e-agents.sh` after updating Claude Code or Codex.
 - **About pazz itself:**
   - It was designed and written with substantial help from AI coding agents, directed and checked by a human. It has not been independently audited.
-  - Use your own judgment, and common sense, before relying on it for credentials that matter.
+  - Do your own internal security review before you use it, and have it independently audited before relying on it for credentials that matter. Check the code, the threat model in [SECURITY.md](SECURITY.md) and the known limitations against your own needs; [docs/AUDIT.md](docs/AUDIT.md) is a starting point.
+  - Use your own judgment, and common sense.
 
 ### No warranty, no liability
 
 pazz is free, open-source software, provided **"as is", without warranty of any kind**, express or implied. That includes fitness for a particular purpose, security, and freedom from defects. **In no event shall the authors or contributors be liable** for any claim, damages or other liability, including data loss, breaches or disclosure of secrets, arising from the software or its use. The [MIT](LICENSE-MIT) and [Apache-2.0](LICENSE-APACHE) licences (sections 7 and 8) state these terms, and they govern. Nothing in this README or the docs is a promise or warranty. Descriptions of what pazz does, or of the practices it follows, describe its design, not guarantees.
 
 You are responsible for:
-- deciding whether pazz fits your use;
+- deciding whether pazz fits your use, including your own security review and any audit;
 - protecting your passphrase, keys, tokens and devices;
 - backing up your vault;
 - rotating credentials that may have been exposed.

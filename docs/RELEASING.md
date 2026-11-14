@@ -8,7 +8,7 @@ pazz follows [semantic versioning](https://semver.org). Before 1.0, a minor vers
 2. **Local checks.** All must pass:
    ```sh
    scripts/ci.sh
-   cargo build && scripts/e2e-agents.sh && scripts/e2e-container.sh && scripts/e2e-deploy.sh
+   cargo build && scripts/e2e-agents.sh && scripts/e2e-container.sh && scripts/e2e-deploy.sh && scripts/e2e-sync.sh
    ```
 3. **Windows build.** Run the `ci` workflow by hand (Actions → ci → Run workflow).
 4. **Tag and push:**

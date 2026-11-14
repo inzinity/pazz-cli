@@ -513,7 +513,7 @@ Tests never touch your real vaults. Each test gets its own HOME, sockets and git
 | Vault isolation and bindings | `vaults` |
 | Environments | `envs` |
 | Leak guards, masking, hook | `guards` |
-| Manifest, rollback, deletion, merges | `rollback` |
+| Manifest, rollback, deletion, merges, fingerprints, sync summary | `rollback` |
 | Separate-user isolation | `broker` |
 | One regression test per security finding | `audit` |
 | import, request, scan, prompt guard, needs, expiry and exposure, doctor, history | `features` |

@@ -774,7 +774,15 @@ pub fn commit(msg: &str) {
     let git = |a: &[&str]| Command::new("git").arg("-C").arg(store_dir()).args(a).output();
     let _ = git(&["add", "-A"]);
     if pending_changes() {
-        match git(&["commit", "-q", "-m", msg]) {
+        // a machine with no git identity (a fresh server or container) still commits, as "pazz"
+        let named = git(&["config", "user.email"]).is_ok_and(|o| !o.stdout.is_empty());
+        let mut args = if named {
+            vec![]
+        } else {
+            vec!["-c", "user.name=pazz", "-c", "user.email=pazz@localhost"]
+        };
+        args.extend(["commit", "-q", "-m", msg]);
+        match git(&args) {
             Ok(o) if o.status.success() => {}
             Ok(o) => eprintln!(
                 "pazz: the change is saved but git could not commit it ({}); `pazz sync` will commit it, or see `pazz git status`",
@@ -987,6 +995,34 @@ pub fn resolve_any(query: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_round_trip_and_reject_nonsense() {
+        assert_eq!(parse_date("1970-01-01"), Some(0));
+        assert_eq!(parse_date("2000-03-01"), Some(11017));
+        for d in [0, 59, 60, 11016, 11017, 20406, 47482] {
+            assert_eq!(parse_date(&date_string(d)), Some(d), "{}", date_string(d));
+        }
+        assert_eq!(date_string(20406), "2025-11-14");
+        for bad in ["", "2026-13-01", "2026-00-10", "2026-1-1", "soon", "2026-02-32"] {
+            assert_eq!(parse_date(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn fingerprints_compare_however_they_are_pasted() {
+        assert!(same_fingerprint("3f2a 9c1d", "SHA256:3F2A9C1D"));
+        assert!(same_fingerprint(" 3f2a9c1d\n", "3f2a 9c1d"));
+        assert!(!same_fingerprint("3f2a 9c1e", "3f2a 9c1d"));
+        assert!(!same_fingerprint("", ""));
+    }
+
+    #[test]
+    fn deploy_markers_apply_to_the_next_key_only() {
+        let (m, d) = parse_recipients("age1member\n# pazz deploy ci\n\nage1deploy\nage1other\n");
+        assert_eq!(m, vec!["age1member", "age1other"]);
+        assert_eq!(d, vec!["age1deploy"]);
+    }
 
     #[test]
     fn keywords_split_trim_lowercase() {

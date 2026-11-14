@@ -562,3 +562,25 @@ fn autosync_schedules_an_unattended_sync_and_can_be_turned_off() {
     let r = app(&e, &["sync", "--all", "--unattended"], None, &[]);
     assert!(r.err.contains("[pazz autosync]"), "{}", r.err);
 }
+
+#[test]
+fn a_machine_without_a_git_identity_still_commits() {
+    let e = Env::ready();
+    let none = [
+        ("GIT_AUTHOR_NAME", UNSET),
+        ("GIT_AUTHOR_EMAIL", UNSET),
+        ("GIT_COMMITTER_NAME", UNSET),
+        ("GIT_COMMITTER_EMAIL", UNSET),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("EMAIL", UNSET),
+    ];
+    let r = app(&e, &["insert", "x"], Some("v"), &none);
+    assert!(r.ok && !r.err.contains("could not commit"), "{}", r.err);
+    let o = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%an %s"])
+        .current_dir(e.store())
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).contains("pazz add proj/app/x"));
+}

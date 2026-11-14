@@ -18,6 +18,7 @@ cargo deny check             # advisories (accepted ones are justified in deny.t
 scripts/e2e-agents.sh        # real Claude Code and Codex sessions; run from a normal terminal
 scripts/e2e-container.sh     # a real dev container
 scripts/e2e-deploy.sh        # a real deployment sidecar and agent
+scripts/e2e-sync.sh          # several machines: fingerprint trust, sync summary, autosync
 ```
 
 Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and broker.
@@ -42,6 +43,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `dotenv.rs` | `pazz import` parser | errors never echo values |
 | `scan.rs` | `pazz scan`: stored values in files, staged changes, transcripts | git in untrusted repos, human-only |
 | `needs.rs`, `doctor.rs` | `.pazz-needs`, `pazz doctor` | untrusted project file |
+| `autosync.rs` | scheduled unattended sync (launchd, systemd user timer) | runs without a person; must never prompt, pick a side or accept trust changes |
 | `admin.rs` | init/clone, sync and manifest merge, verify | merge logic, TOFU |
 | `ops.rs` | user commands | agent scope confinement |
 
@@ -70,7 +72,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 
 ## Questions we would like answered
 
-1. Can a party with push access to the remote get a machine to accept content, metadata, a deletion or an older state that the vault key did not sign for that machine's current state? Look closely at `admin::sync_one` (merge of local and remote manifests) and the TOFU in `init --remote`.
+1. Can a party with push access to the remote get a machine to accept content, metadata, a deletion or an older state that the vault key did not sign for that machine's current state? Look closely at `admin::sync_one` (merge of local and remote manifests) and `init --remote` (trust on first use, or `--fingerprint`, which compares `store::fingerprint`). Can an unattended `sync --unattended` (autosync) be made to do anything a manual sync wouldn't?
 2. Can a process running as a *different* user obtain any secret, or influence which secret is released, through the agent socket, the broker, `/tmp` paths or files in the store?
 3. Can a cloned project directory, or a hostile `.gitattributes`, `.age-recipients`, `.pazz-signers` or metadata in the remote, change which vault, scope or recipients are used?
 4. Is the signing-key derivation from the age identity sound (domain separation, no cross-protocol use)?

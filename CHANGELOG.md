@@ -14,6 +14,8 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 - `--confirm` for `pazz claude`, `pazz codex` and `pazz container`: approve each release in a dialog, once or for the session, before anything is decrypted.
 - `pazz tag --expires DATE` and `--exposed WHERE`: `pazz run` and the broker warn about expired, expiring and exposed secrets; storing a new value clears the exposure, and `pazz scan --agents` records it.
 - `pazz fingerprint` and `pazz init --remote URL --fingerprint CODE`: a new machine refuses a vault whose readers or signers differ from your other machines'.
+- A machine with no git identity (a fresh server or container) commits as "pazz" instead of failing every commit.
+- `scripts/e2e-sync.sh`: fingerprints, the sync summary and autosync across several machines, with the real scheduler.
 - `pazz sync` lists what arrived from other machines: added, changed and removed entries, by name.
 - `pazz autosync on|off|status`: every vault synced in the background by launchd or a systemd timer; it stops at anything that needs you, and `pazz doctor` says so.
 - `--allow-protected ENV` for `pazz claude`, `pazz codex`, `pazz container` and `pazz broker`: opens a protected environment such as `prod` for that session only, to run with and never change, with each release approved.

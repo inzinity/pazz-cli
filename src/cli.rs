@@ -65,9 +65,7 @@ pub enum Cmd {
         path: Option<std::path::PathBuf>,
     },
     /// Remove a directory binding
-    Unbind {
-        path: Option<std::path::PathBuf>,
-    },
+    Unbind { path: Option<std::path::PathBuf> },
     /// Print the vault that applies to the current directory (--scope: the scope name instead)
     Which {
         #[arg(long)]
@@ -85,9 +83,7 @@ pub enum Cmd {
     },
     /// List secrets in the current scope (use / for the whole store)
     #[command(alias = "list")]
-    Ls {
-        path: Option<String>,
-    },
+    Ls { path: Option<String> },
     /// Print a secret; walks up parent scopes to find it
     Show {
         name: String,
@@ -96,13 +92,9 @@ pub enum Cmd {
     },
     /// Find secrets by name, keyword or description (never decrypts)
     #[command(alias = "search")]
-    Find {
-        pattern: String,
-    },
+    Find { pattern: String },
     /// Search decrypted secret contents
-    Grep {
-        pattern: String,
-    },
+    Grep { pattern: String },
     /// Add a secret (stdin if piped, hidden prompt on a terminal)
     #[command(alias = "add")]
     Insert {
@@ -154,14 +146,9 @@ pub enum Cmd {
         agents: bool,
     },
     /// Every change to a secret (commits, never values)
-    History {
-        name: String,
-    },
+    History { name: String },
     /// Put back a secret's value from an earlier commit (see `pazz history`)
-    Restore {
-        name: String,
-        commit: String,
-    },
+    Restore { name: String, commit: String },
     /// What agents and containers asked for and changed (names, never values)
     Log {
         /// Lines per log
@@ -169,9 +156,7 @@ pub enum Cmd {
         lines: usize,
     },
     /// Edit a secret in $EDITOR
-    Edit {
-        name: String,
-    },
+    Edit { name: String },
     /// Generate a random secret
     Generate {
         name: String,
@@ -214,9 +199,7 @@ pub enum Cmd {
         exposed: Option<String>,
     },
     /// Show a secret's path, keywords and description without revealing it
-    Info {
-        name: String,
-    },
+    Info { name: String },
     /// Remove a secret or directory
     #[command(alias = "remove", alias = "delete")]
     Rm {
@@ -401,18 +384,12 @@ pub enum Cmd {
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         cmd: Vec<String>,
     },
-    Completions {
-        shell: clap_complete::Shell,
-    },
+    /// Print shell completions (bash, zsh, fish, …)
+    Completions { shell: clap_complete::Shell },
     #[command(hide = true, name = "__agent")]
-    AgentServe {
-        ttl: u64,
-        vault: String,
-    },
+    AgentServe { ttl: u64, vault: String },
     #[command(hide = true, name = "__clip")]
-    ClipHold {
-        secs: u64,
-    },
+    ClipHold { secs: u64 },
     #[command(external_subcommand)]
     External(Vec<String>),
 }
@@ -424,6 +401,7 @@ pub enum AutosyncCmd {
         #[arg(long, default_value_t = 15, value_name = "MINUTES")]
         every: u64,
     },
+    /// Stop and remove the scheduled sync
     Off,
     /// Whether it's on, and its recent log
     Status,
@@ -436,18 +414,14 @@ pub enum EnvCmd {
         env: String,
         path: Option<std::path::PathBuf>,
     },
-    Unset {
-        path: Option<std::path::PathBuf>,
-    },
+    /// Remove the default environment for PATH (default: here)
+    Unset { path: Option<std::path::PathBuf> },
     /// Defaults, protected environments, and environments present in this vault
     Ls,
     /// Agents may never use this environment
-    Protect {
-        env: String,
-    },
-    Unprotect {
-        env: String,
-    },
+    Protect { env: String },
+    /// Let agents use this environment again
+    Unprotect { env: String },
 }
 
 #[derive(Subcommand)]
@@ -457,9 +431,9 @@ pub enum ScopeCmd {
         name: String,
         path: Option<std::path::PathBuf>,
     },
-    Unset {
-        path: Option<std::path::PathBuf>,
-    },
+    /// Remove the scope name for PATH (default: here)
+    Unset { path: Option<std::path::PathBuf> },
+    /// Scope names and the directories they apply to
     Ls,
 }
 
@@ -518,9 +492,8 @@ pub enum VaultCmd {
         #[arg(long)]
         path: Option<String>,
     },
+    /// Vaults and where they are stored
     Ls,
     /// Forget a vault (its repo and identity files are left in place)
-    Rm {
-        name: String,
-    },
+    Rm { name: String },
 }

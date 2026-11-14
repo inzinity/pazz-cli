@@ -510,7 +510,7 @@ src/
 
 ## License
 
-Created by [Stefan Zvonar](https://github.com/stefanzvonar). Copyright (c) 2026 Stefan Zvonar.
+Created by [Stefan Zvonar](https://github.com/stefanzvonar).
 
 Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution you intentionally submit for inclusion is dual-licensed as above, without additional terms or conditions.
 

@@ -110,6 +110,17 @@ pub(crate) fn project_scope(project: &Path) -> Result<String> {
 }
 
 /// Every environment in this vault the agent may use: the ones asked for, or all unprotected ones.
+/// `--allow-protected`: environments that are protected, opened for one session or container.
+pub(crate) fn check_protected(names: &[String]) -> Result<()> {
+    for e in names {
+        envs::validate(e)?;
+        if !envs::is_protected(e) {
+            bail!("{e} isn't protected; use --allow-env {e}");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
     let protected = envs::protected(&vault::load()?);
     if !explicit.is_empty() {
@@ -284,9 +295,11 @@ pub(crate) fn claude_version_ok() -> Result<bool> {
     ) >= CLAUDE_MASKING)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_broker(
     project: &Path,
     envs: &[String],
+    protected: &[String],
     kind: Kind,
     sock: &Path,
     log: &Path,
@@ -304,6 +317,9 @@ fn start_broker(
         .args(["--session", &std::process::id().to_string()]);
     for e in envs {
         c.args(["--allow-env", e]);
+    }
+    for e in protected {
+        c.args(["--allow-protected", e]);
     }
     if kind == Kind::Claude {
         c.arg("--no-hosted");
@@ -532,7 +548,7 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
     std::process::exit(code)
 }
 
-pub fn run(kind: Kind, allow_env: &[String], confirm: bool, args: &[String]) -> Result<()> {
+pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm: bool, args: &[String]) -> Result<()> {
     guard::require_human(kind.name())?;
     check_args(kind, args)?;
     let project = std::env::current_dir()?.canonicalize()?;
@@ -547,7 +563,10 @@ pub fn run(kind: Kind, allow_env: &[String], confirm: bool, args: &[String]) -> 
         let id = store::load_identity()?;
         agent::unlock(&id, Duration::from_secs(12 * 3600))?;
     }
-    let envs_ok = allowed_envs(allow_env)?;
+    check_protected(allow_protected)?;
+    let confirm = confirm || !allow_protected.is_empty();
+    let mut envs_ok = allowed_envs(allow_env)?;
+    envs_ok.extend(allow_protected.iter().cloned());
     // the directory's default environment carries over when the agent may use it
     let env = envs::current().filter(|e| envs_ok.contains(e));
     // host-tagged tokens follow the same rules as the broker: this environment only if allowed,
@@ -574,7 +593,7 @@ pub fn run(kind: Kind, allow_env: &[String], confirm: bool, args: &[String]) -> 
     crate::broker::secure_dir(sock.parent().context("bad socket path")?)?;
     let state = vault::current().identity.with_file_name("");
     let log = state.join("broker.log");
-    let broker = start_broker(&project, &envs_ok, kind, &sock, &log, lock, confirm)?;
+    let broker = start_broker(&project, &envs_ok, allow_protected, kind, &sock, &log, lock, confirm)?;
     let mut session = Session {
         broker,
         sock: sock.clone(),
@@ -618,7 +637,8 @@ pub fn run(kind: Kind, allow_env: &[String], confirm: bool, args: &[String]) -> 
     };
     c.env("PAZZ_AGENT", "1");
 
-    let protected = envs::protected(&vault::load()?);
+    let mut protected = envs::protected(&vault::load()?);
+    protected.retain(|e| !allow_protected.contains(e));
     eprintln!("[pazz] starting {} in its sandbox", kind.name());
     eprintln!(
         "  project       {}  (scope {}, vault {})",
@@ -629,6 +649,12 @@ pub fn run(kind: Kind, allow_env: &[String], confirm: bool, args: &[String]) -> 
     eprintln!("  agent can     find, use, create, store, tag and remove this project's secrets; never shown a value");
     if confirm {
         eprintln!("  approval      you approve each release in a dialog (once, or for the session)");
+    }
+    if !allow_protected.is_empty() {
+        eprintln!(
+            "  protected     {} open to this session: run only, never changed, each release approved",
+            allow_protected.join(", ")
+        );
     }
     eprintln!(
         "  environments  shared{}{}",

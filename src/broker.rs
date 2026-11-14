@@ -149,6 +149,8 @@ pub struct Options {
     pub users: Vec<String>,
     pub allow: Vec<PathBuf>,
     pub confirm: Confirm,
+    /// Protected environments allowed anyway, only with approval of each release
+    pub allow_protected: Vec<String>,
     pub include_parents: bool,
     pub allow_env: Vec<String>,
     pub socket: Option<PathBuf>,
@@ -177,10 +179,15 @@ pub fn secure_dir(dir: &Path) -> Result<()> {
 
 pub fn serve(o: Options) -> Result<()> {
     let protected = crate::envs::protected(&vault::load()?);
+    if !o.allow_protected.is_empty() && o.confirm == Confirm::Off {
+        bail!("--allow-protected needs --confirm: every release of a protected environment is approved");
+    }
     for e in &o.allow_env {
         crate::envs::validate(e)?;
-        if protected.contains(e) {
-            bail!("{e} is a protected environment; agents never get it (`pazz env unprotect {e}` to change that)");
+        if protected.contains(e) && !o.allow_protected.contains(e) {
+            bail!(
+                "{e} is a protected environment; agents never get it (`--allow-protected {e}` for one session, or `pazz env unprotect {e}`)"
+            );
         }
     }
     guard::require_human("broker")?;
@@ -352,6 +359,14 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     match &req.env {
         Some(e) if !policy.envs.contains(e) => bail!("environment {e:?} is not allowed by this broker"),
         e => crate::envs::set(e.clone()),
+    }
+    // a protected environment opened to this session (`--allow-protected`) is for running with,
+    // never for changing
+    if matches!(req.op.as_str(), "request" | "generate" | "insert" | "tag" | "rm")
+        && let Some(e) = crate::envs::current()
+        && crate::envs::is_protected(&e)
+    {
+        bail!("{e} is protected: this session may run with it, not change it");
     }
     // every operation stays inside the served directory's scope, in the requested environment
     let served = store::scope_prefix_at(root);

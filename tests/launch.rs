@@ -689,3 +689,72 @@ exit 0"#,
     // api-token is host-tagged: Claude Code gets it, the broker doesn't release it
     assert!(read(out.join("only")).contains("no secret API_TOKEN"));
 }
+
+#[test]
+fn a_protected_environment_can_be_opened_for_one_session_to_run_with_only() {
+    let e = seeded();
+    let dbin = approver(&e, "Allow once");
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"pazz --env prod run -- sh -c '[ "$DB_URL" = prod-db ] && echo prod-ok' > $OUT/run 2>&1
+pazz --env prod generate -q new-prod 2> $OUT/err
+pazz --env prod rm -f db-url 2>> $OUT/err
+exit 0"#,
+    );
+    let path = format!(
+        "{}:{}:{}",
+        bin.display(),
+        dbin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let envs = [("PATH", path.as_str()), ("DISPLAY", ":0")];
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude", "--allow-protected", "prod"],
+        None,
+        &envs,
+    );
+    let banner = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        o.status.success() && banner.contains("prod open to this session"),
+        "{banner}"
+    );
+    assert!(read(out.join("run")).contains("prod-ok"));
+    // approval is forced on: the release above was asked for
+    assert_eq!(read(e.dir("asked")).lines().count(), 1);
+    let err = read(out.join("err"));
+    assert_eq!(err.matches("may run with it, not change it").count(), 2, "{err}");
+    assert_eq!(e.ok(&["--env", "prod", "show", "db-url"], None).trim(), "prod-db");
+
+    // without the flag, prod stays closed; the flag is only for protected environments
+    let (bin, out) = fake(&e, "claude", "pazz --env prod run -- true 2> $OUT/err; exit 0");
+    assert!(launch(&e, &bin, &["claude"]).ok);
+    assert!(read(out.join("err")).contains("not allowed"));
+    let r = launch(&e, &bin, &["claude", "--allow-protected", "dev"]);
+    assert!(!r.ok && r.err.contains("isn't protected"), "{}", r.err);
+}
+
+#[test]
+fn the_broker_opens_a_protected_environment_only_with_approval() {
+    let e = seeded();
+    let app = e.dir("proj/app");
+    let app = app.to_str().unwrap();
+    let r = e.raw_env(
+        &e.dir("proj/app"),
+        &[
+            "broker",
+            "--for",
+            "nobody",
+            "--allow",
+            app,
+            "--allow-env",
+            "prod",
+            "--allow-protected",
+            "prod",
+        ],
+        None,
+        &[],
+    );
+    assert!(String::from_utf8_lossy(&r.stderr).contains("needs --confirm"));
+}

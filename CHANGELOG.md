@@ -13,6 +13,7 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 - `pazz doctor`, `pazz history`, `pazz restore` (signed versions only), `pazz log`.
 - `--confirm` for `pazz claude`, `pazz codex` and `pazz container`: approve each release in a dialog, once or for the session, before anything is decrypted.
 - `pazz tag --expires DATE` and `--exposed WHERE`: `pazz run` and the broker warn about expired, expiring and exposed secrets; storing a new value clears the exposure, and `pazz scan --agents` records it.
+- `--allow-protected ENV` for `pazz claude`, `pazz codex`, `pazz container` and `pazz broker`: opens a protected environment such as `prod` for that session only, to run with and never change, with each release approved.
 - Deployment tokens expire (`pazz deploy add --days N`, 90 by default), and a deployment refuses a vault checkout older than the vault was when its token was made.
 - `.pazz-needs` and `pazz needs`: a project names the secrets it needs; pazz says which are missing.
 - `pazz codex` adds the prompt guard too, and refuses `--dangerously-bypass-hook-trust`. Codex runs pazz's hooks once you trust them in Codex.

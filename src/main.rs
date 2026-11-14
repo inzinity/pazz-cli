@@ -474,6 +474,7 @@ fn run() -> Result<()> {
             allow,
             confirm,
             confirm_dialog,
+            allow_protected,
             include_parents,
             allow_env,
             socket,
@@ -489,6 +490,7 @@ fn run() -> Result<()> {
                 (true, _) => broker::Confirm::Terminal,
                 _ => broker::Confirm::Off,
             },
+            allow_protected,
             include_parents,
             allow_env,
             socket,
@@ -499,15 +501,17 @@ fn run() -> Result<()> {
         #[cfg(unix)]
         Some(Cmd::Claude {
             allow_env,
+            allow_protected,
             confirm,
             args,
-        }) => launch::run(launch::Kind::Claude, &allow_env, confirm, &args),
+        }) => launch::run(launch::Kind::Claude, &allow_env, &allow_protected, confirm, &args),
         #[cfg(unix)]
         Some(Cmd::Codex {
             allow_env,
+            allow_protected,
             confirm,
             args,
-        }) => launch::run(launch::Kind::Codex, &allow_env, confirm, &args),
+        }) => launch::run(launch::Kind::Codex, &allow_env, &allow_protected, confirm, &args),
         #[cfg(not(unix))]
         Some(Cmd::Claude { .. } | Cmd::Codex { .. }) => anyhow::bail!("sandboxed agents need macOS or Linux"),
         #[cfg(unix)]
@@ -517,6 +521,7 @@ fn run() -> Result<()> {
             wait,
             background,
             confirm,
+            allow_protected,
             lock_on_exit,
         }) => container::connect(container::Options {
             name,
@@ -524,6 +529,7 @@ fn run() -> Result<()> {
             wait,
             background,
             confirm,
+            allow_protected,
             lock_on_exit,
         }),
         #[cfg(not(unix))]

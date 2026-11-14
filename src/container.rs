@@ -171,6 +171,7 @@ pub struct Options {
     pub wait: bool,
     pub background: bool,
     pub confirm: bool,
+    pub allow_protected: Vec<String>,
     pub lock_on_exit: bool,
 }
 
@@ -178,7 +179,9 @@ pub fn connect(o: Options) -> Result<()> {
     guard::require_human("container")?;
     let project = std::env::current_dir()?.canonicalize()?;
     let scope = launch::project_scope(&project)?;
-    let envs = launch::allowed_envs(&o.allow_env)?;
+    launch::check_protected(&o.allow_protected)?;
+    let mut envs = launch::allowed_envs(&o.allow_env)?;
+    envs.extend(o.allow_protected.iter().cloned());
     // unlocking needs the terminal, so it happens before going to the background
     let lock = o.lock_on_exit || !agent::is_unlocked();
     if !agent::is_unlocked() {
@@ -197,7 +200,7 @@ pub fn connect(o: Options) -> Result<()> {
     let policy = broker::Policy {
         uids: Vec::new(),
         allow: vec![project.clone()],
-        confirm: if o.confirm {
+        confirm: if o.confirm || !o.allow_protected.is_empty() {
             broker::Confirm::Dialog
         } else {
             broker::Confirm::Off
@@ -223,7 +226,8 @@ pub fn connect(o: Options) -> Result<()> {
     // Ctrl-C reaches the exec session too; its end is what stops this loop and tidies up
     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
 
-    let protected = crate::envs::protected(&vault::load()?);
+    let mut protected = crate::envs::protected(&vault::load()?);
+    protected.retain(|e| !o.allow_protected.contains(e));
     let what = output(&engine, &["inspect", "--format", "{{.Name}} ({{.Config.Image}})", &id]).unwrap_or_default();
     eprintln!(
         "[pazz] serving container {short} {} ({engine})",
@@ -251,6 +255,12 @@ pub fn connect(o: Options) -> Result<()> {
             format!("  (never: {})", protected.join(", "))
         }
     );
+    if !o.allow_protected.is_empty() {
+        eprintln!(
+            "  protected     {} open while serving: run only, never changed, each release approved",
+            o.allow_protected.join(", ")
+        );
+    }
     eprintln!("  in container  PAZZ_BROKER={RELAY_SOCKET}");
     eprintln!(
         "  vault         {}",
@@ -315,6 +325,9 @@ fn detach(o: &Options, lock: bool, log: &Path) -> Result<()> {
         c.args(["--allow-env", e]);
     }
     // a dev container's initializeCommand runs before the container exists
+    for e in &o.allow_protected {
+        c.args(["--allow-protected", e]);
+    }
     if o.confirm {
         c.arg("--confirm");
     }

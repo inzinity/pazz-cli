@@ -170,6 +170,14 @@ pazz claude --allow-env dev                      # shared values and dev only
 pazz codex --allow-env dev --allow-env test
 ```
 
+**Production, for one session**
+
+```sh
+pazz claude --allow-protected prod               # prod values for this session; never changed; you approve each release
+```
+
+It ends with the session, unlike `pazz env unprotect prod`, which stays until you protect it again.
+
 **Approve each release**
 
 ```sh

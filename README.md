@@ -33,7 +33,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 ```
 
 - **Agents use secrets without being shown them, enforced rather than requested.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where the vault, the key and the unlock socket are out of reach and a per-session broker is the only way to secrets. Commands get values; the conversation doesn't.
-- **Production stays yours.** `dev`, `test` and `prod` live side by side, and protected environments (`prod` by default) are refused to agents, including the shared values `prod` would inherit.
+- **Production is off-limits to agents, unless you open it.** `dev`, `test` and `prod` live side by side, and protected environments (`prod` by default) are refused to agents, including the shared values `prod` would inherit. When an agent should use prod, `--allow-protected prod` opens it for that one session: to run with, never to change, and you approve each release.
 - **The whole lifecycle, no value in the chat.** The agent finds, uses, generates and stores secrets, moves `.env` files into the vault (`pazz import`), and asks you for a key it needs in a dialog it can't read (`pazz request`). A prompt guard stops you pasting a credential by mistake, and `--confirm` lets you approve each release.
 - **Finds real leaks.** `pazz scan` looks for your actual stored values, and their encodings, in project files, staged commits and agent transcripts, not for patterns that merely look secret.
 - **Nothing to sign up for.** Your secrets are plain [age](https://age-encryption.org) files in a git repo you own, recoverable without pazz. An Ed25519-signed manifest catches tampering, rollback and silent deletion on every sync.
@@ -195,7 +195,7 @@ An environment is an `@name` level inside a scope:
 
 Environments also give you access control:
 - Recipients can differ per environment: `pazz init -p @prod -r <ops-team-key>`.
-- `prod`, `production` and `live` are **protected** by default. Agents can't read, run with, or modify them. Change the list with `pazz env protect` and `pazz env unprotect`.
+- `prod`, `production` and `live` are **protected** by default. Agents can't read, run with, or modify them. Change the list with `pazz env protect` and `pazz env unprotect`, or open one for a single session with `--allow-protected` (run only, each release approved).
 - `pazz info db-url` lists the environments a secret exists in.
 
 ### Keywords and descriptions
@@ -229,6 +229,7 @@ Start the agent through pazz:
 cd ~/Projects/myapp
 pazz claude                 # or: pazz codex; anything after -- goes to the agent
 pazz claude --confirm       # approve each release in a dialog: once, or for the rest of the session
+pazz claude --allow-protected prod   # prod for this session only: run with it, never change it, each release approved
 ```
 
 The agent runs inside its OS sandbox. Without prompting you, it can:
@@ -405,8 +406,8 @@ rm key.txt
 | `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; verified sync |
 | `trust [-y]`, `resign [-y]`, `verify` | review trust changes; re-sign after review; check integrity |
 | `vault add/ls/rm`, `bind`, `unbind`, `scope set/unset/ls`, `which [--scope]` | vaults, bindings, scope names |
-| `claude [--allow-env E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |
-| `container [NAME] [--allow-env E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |
+| `claude [--allow-env E] [--allow-protected E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |
+| `container [NAME] [--allow-env E] [--allow-protected E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |
 | `deploy add NAME --path P [--out F] [--days N]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder (you, on your machine) |
 | `deploy serve [--socket S] [--for UID]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`) |
 | `broker --for USER --allow DIR… [--allow-env E] [--include-parents] [--confirm] [--no-hosted]` | serve an agent running as another OS user |

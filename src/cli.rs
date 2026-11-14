@@ -293,6 +293,9 @@ pub enum Cmd {
         /// Ask in a desktop dialog instead (for brokers started by `pazz claude --confirm`)
         #[arg(long, hide = true)]
         confirm_dialog: bool,
+        /// Also serve these protected environments (with --allow-env), each release approved
+        #[arg(long = "allow-protected")]
+        allow_protected: Vec<String>,
         /// Also release scopes above the allowed directories (default: only the allowed trees)
         #[arg(long)]
         include_parents: bool,
@@ -316,6 +319,10 @@ pub enum Cmd {
         /// Environments the agent may use besides the shared values (default: every unprotected one)
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
+        /// A protected environment (e.g. prod) for this session only, to run with, never change;
+        /// you approve each release (implies --confirm)
+        #[arg(long = "allow-protected")]
+        allow_protected: Vec<String>,
         /// Approve each release of secrets in a dialog (once, or for the rest of the session)
         #[arg(long)]
         confirm: bool,
@@ -327,6 +334,10 @@ pub enum Cmd {
     Codex {
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
+        /// A protected environment (e.g. prod) for this session only, to run with, never change;
+        /// you approve each release (implies --confirm)
+        #[arg(long = "allow-protected")]
+        allow_protected: Vec<String>,
         #[arg(long)]
         confirm: bool,
         /// Arguments passed to codex
@@ -349,6 +360,9 @@ pub enum Cmd {
         /// Approve each release of secrets in a dialog (once, or while serving)
         #[arg(long)]
         confirm: bool,
+        /// A protected environment for this container while served, each release approved
+        #[arg(long = "allow-protected")]
+        allow_protected: Vec<String>,
         #[arg(long, hide = true)]
         lock_on_exit: bool,
     },

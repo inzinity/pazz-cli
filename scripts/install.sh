@@ -1,12 +1,12 @@
 #!/bin/sh
 # Install pazz from a GitHub release, verifying its SHA-256 checksum.
 #
-#   curl -fsSL https://raw.githubusercontent.com/stefanzvonar/pazz-cli/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/inzinity/pazz-cli/main/scripts/install.sh | sh
 #
 # PAZZ_VERSION=v0.1.0    a specific release (default: latest)
 # PAZZ_INSTALL_DIR=DIR   where to put the binary (default: ~/.local/bin)
 set -eu
-REPO=stefanzvonar/pazz-cli
+REPO=inzinity/pazz-cli
 VERSION=${PAZZ_VERSION:-latest}
 DEST=${PAZZ_INSTALL_DIR:-$HOME/.local/bin}
 

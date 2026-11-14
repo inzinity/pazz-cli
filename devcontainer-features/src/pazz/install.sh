@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the pazz client from a GitHub release, verifying its SHA-256 checksum.
 set -eu
-REPO=stefanzvonar/pazz-cli
+REPO=inzinity/pazz-cli
 VERSION=${VERSION:-latest}
 command -v pazz >/dev/null 2>&1 && { echo "pazz already installed"; exit 0; }
 case $(uname -m) in

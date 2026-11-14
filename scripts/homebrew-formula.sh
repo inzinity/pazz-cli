@@ -3,7 +3,7 @@
 #   scripts/homebrew-formula.sh v0.1.0 > ../homebrew-tap/Formula/pazz.rb
 set -eu
 V=${1:?usage: scripts/homebrew-formula.sh vX.Y.Z}
-REPO=stefanzvonar/pazz-cli
+REPO=inzinity/pazz-cli
 SUMS=$(curl -fsSL "https://github.com/$REPO/releases/download/$V/SHA256SUMS")
 sum() { echo "$SUMS" | grep "pazz-$1.tar.gz" | cut -d' ' -f1; }
 url() { echo "https://github.com/$REPO/releases/download/$V/pazz-$1.tar.gz"; }

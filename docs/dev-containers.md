@@ -14,7 +14,7 @@ Work inside a dev container and let the agent in there use this project's secret
   "image": "mcr.microsoft.com/devcontainers/base:bookworm",
   "features": {
     // the pazz client only; also sets PAZZ_BROKER=/tmp/pazz-relay/broker.sock
-    "ghcr.io/stefanzvonar/pazz-cli/pazz:0": {}
+    "ghcr.io/inzinity/pazz-cli/pazz:0": {}
   },
   // runs on your machine when the container starts; serves it until it stops
   "initializeCommand": "pazz container --background"

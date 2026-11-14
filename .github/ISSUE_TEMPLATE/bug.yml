@@ -4,7 +4,7 @@ labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: "**Never paste secrets, keys, tokens or passphrases.** Security problems belong in a [private advisory](https://github.com/stefanzvonar/pazz-cli/security/advisories/new)."
+      value: "**Never paste secrets, keys, tokens or passphrases.** Security problems belong in a [private advisory](https://github.com/inzinity/pazz-cli/security/advisories/new)."
   - type: textarea
     id: what
     attributes:

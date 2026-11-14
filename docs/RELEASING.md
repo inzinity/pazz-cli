@@ -42,7 +42,7 @@ Every archive has a checksum and a build-provenance attestation, which ties it t
 
 ```sh
 shasum -a 256 -c pazz-aarch64-apple-darwin.tar.gz.sha256
-gh attestation verify pazz-aarch64-apple-darwin.tar.gz -R stefanzvonar/pazz-cli
+gh attestation verify pazz-aarch64-apple-darwin.tar.gz -R inzinity/pazz-cli
 ```
 
 `scripts/install.sh` checks the checksum automatically.

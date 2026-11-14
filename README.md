@@ -11,7 +11,7 @@
   <a href="#license"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue"></a>
   <img alt="Platforms: macOS, Linux, WSL2" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20WSL2-555">
   <img alt="Status: pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-orange">
-  <a href="https://github.com/stefanzvonar/pazz-cli/releases"><img alt="Release" src="https://img.shields.io/github/v/release/stefanzvonar/pazz-cli?include_prereleases&sort=semver"></a>
+  <a href="https://github.com/inzinity/pazz-cli/releases"><img alt="Release" src="https://img.shields.io/github/v/release/inzinity/pazz-cli?include_prereleases&sort=semver"></a>
 </p>
 
 <p align="center">
@@ -128,9 +128,9 @@ Further reading:
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/stefanzvonar/pazz-cli/main/scripts/install.sh | sh   # macOS, Linux, WSL2
-brew install stefanzvonar/tap/pazz                                                                # Homebrew
-cargo install --git https://github.com/stefanzvonar/pazz-cli                                      # from source (Rust 1.88+)
+curl -fsSL https://raw.githubusercontent.com/inzinity/pazz-cli/main/scripts/install.sh | sh   # macOS, Linux, WSL2
+brew install inzinity/tap/pazz                                                                # Homebrew
+cargo install --git https://github.com/inzinity/pazz-cli                                      # from source (Rust 1.88+)
 ```
 
 The installer picks the right build, checks its SHA-256 and installs to `~/.local/bin`. The release binaries and the Homebrew tap appear with the first tagged release. Every archive carries a build-provenance attestation ([verifying a download](docs/RELEASING.md#verifying-a-download)).
@@ -263,7 +263,7 @@ Working in a dev container? The container gets a connection to `pazz container` 
 
 ```jsonc
 // .devcontainer/devcontainer.json
-"features": { "ghcr.io/stefanzvonar/pazz-cli/pazz:0": {} },
+"features": { "ghcr.io/inzinity/pazz-cli/pazz:0": {} },
 "initializeCommand": "pazz container --background"
 ```
 

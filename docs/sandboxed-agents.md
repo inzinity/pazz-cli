@@ -231,7 +231,6 @@ nono run --allow-cwd --allow-unix-socket "$HOME/.pazz-run/myapp.sock" -- \
 ```
 
 Use nono's own profile for the agent (`nono pull`) so the agent can reach its config; the socket is the only thing pazz needs.
-```
 
 Inside, `pazz run`, `ls`, `find` and the rest work as in a `pazz claude` session, and host-tagged secrets are placeholders through pazz's proxy. The vault and pazz's config stay out of reach as long as the sandbox doesn't grant them; verified with nono 0.82 on macOS, where reading the vault fails with `Operation not permitted`. pazz's own launchers (`pazz claude`, `pazz codex`) remain the tested path: they also set up the agent's tool rules and hooks.
 

@@ -11,7 +11,7 @@ Please report vulnerabilities privately to the maintainer through a GitHub secur
 
 ## Assets
 
-- **Secret values.** They are stored in `*.age` files and are plaintext only in memory.
+- **Secret values.** In a git vault they are stored in `*.age` files and are plaintext only in memory. A backend vault leaves them in its store ([below](#vaults-in-another-store-pazz-vault-add---backend)).
 - **The age identity** (an X25519 key). It is wrapped with your passphrase (scrypt) and stored in the config dir and, as `.identity.age`, in the vault repo.
 - **The vault's integrity.** This covers which entries exist, what they contain and what they are called, who can read them, and who signs them.
 
@@ -22,9 +22,11 @@ Please report vulnerabilities privately to the maintainer through a GitHub secur
 | **Another OS user** on the machine | **Strong.** <ul><li>Agent sockets are 0600 in a 0700 directory, and both sides verify ownership and mode.</li><li>The broker authenticates peers by the uid the kernel reports.</li><li>Every pazz directory (store, config, per-vault state) is kept 0700, so files git checks out as 0644 stay unreadable to other users.</li></ul> |
 | **The git remote** (GitHub, or anyone with push access) | **Strong** for confidentiality, integrity, deletion and rollback of states this machine has synced. **No protection** for availability. A fresh clone trusts what it receives (trust on first use). |
 | **A cloned or untrusted project directory** | **Strong.** Nothing inside a project can select a vault or a scope. Bindings and scope aliases live only in your config. |
+| **A coding agent in a sandboxed session** (`pazz claude`, `pazz codex`, or another sandbox reaching `pazz broker`) | **As strong as the agent's sandbox, except for the scopes you allow.** Commands get those scopes' values; host-tagged API keys only as placeholders. The vault, key, config and other scopes stay out of reach. See [docs/sandboxed-agents.md](docs/sandboxed-agents.md). |
 | **A coding agent running as a separate OS user through `pazz broker`** | **Strong for everything except the scopes you allow.** It can obtain the values of those scopes, because its code uses them. It cannot obtain anything else. See [docs/agent-isolation.md](docs/agent-isolation.md). |
 | **A coding agent running as your own OS user** | **Weak, by design.** Layered guards stop accidents and prompt-injected commands. An agent that deliberately evades them can read any secret in an unlocked vault, for example by talking to the agent socket directly. |
 | **Malware running as your OS user** | **None** while a vault is unlocked. |
+| **A backend store and whoever can write to it** | **Trusted** for values and their integrity; pazz's manifest checks don't apply. |
 
 ## Controls
 
@@ -139,6 +141,12 @@ What the manifest guarantees:
 - **Made by a human.** `deploy add` and `deploy rm` require a human. The token is written once to a new 0600 file, or printed only to a terminal.
 - **Revocation.** `deploy rm` removes the key from every recipients file and re-encrypts, then lists the values to rotate.
 
+### Vaults in another store (`pazz vault add --backend`)
+- **The store owns values and their integrity.** pazz's manifest, recipients, trust pin and rollback checks apply to its git vaults only; a backend vault relies on the store's access control, versioning and audit log. Anyone who can write to the store's path can change what pazz releases.
+- **pazz's rules still apply.** Scopes, protected environments, placeholders, approvals, masking and the reveal gate work on backend vaults as on git vaults. Names the store lists are validated as pazz names; others are ignored. An unreachable or failing store is an error, never an empty vault.
+- **Only a human configures a backend** (`vault add` is refused to agents). The helper, or the built-in Vault/OpenBao client, runs in your account or in the broker, outside any agent sandbox, and signs in with the store's own credentials, which pazz never reads. The built-in client accepts plain `http://` only for `127.0.0.1` or `localhost`, and verifies `https://` against Mozilla's root store.
+- See [docs/backends.md](docs/backends.md).
+
 ### Broker (`pazz broker`)
 - **Who can ask:**
   - The peer is identified by the uid the kernel reports, checked before anything is read.
@@ -158,7 +166,7 @@ What the manifest guarantees:
 
 ### Leak guards for agents running as you (best effort)
 - **Reveal gate.** These commands refuse to run inside an agent session: `show`, `grep`, `edit`, clipboard copy, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.
-- **Protected environments.** Agents cannot select, read, run with or modify entries of protected environments (default `prod`, `production`, `live`), whether they come from `--env`, `PAZZ_ENV`, a directory default or an `@env` path, and `--allow-env` refuses them. The exception is yours to make: `--allow-protected E` on `pazz claude`, `pazz codex`, `pazz container` (or with `--confirm` on `pazz broker`) opens E for that session only, forces approval of each release, and refuses every change to it (`generate`, `insert`, `request`, `tag`, `rm`). Host-tagged secrets of an opened environment reach Claude Code as masked placeholders, without a dialog. Only a human can change the list. Shared values reach every environment that doesn't override them, so where a protected environment would inherit an entry (any project with `@prod` values), agents create, change and remove only environment values (`--env dev`), never shared ones.
+- **Protected environments.** Agents cannot select, read, run with or modify entries of protected environments (default `prod`, `production`, `live`), whether they come from `--env`, `PAZZ_ENV`, a directory default or an `@env` path, and `--allow-env` refuses them. The exception is yours to make: `--allow-protected E` on `pazz claude`, `pazz codex`, `pazz container` (or with `--confirm` on `pazz broker`) opens E for that session only, forces approval of each release, and refuses every change to it (`generate`, `insert`, `request`, `tag`, `rm`). Host-tagged secrets of an opened environment reach Claude Code as masked placeholders without a dialog; placeholders released by pazz's broker are approved like any other release. Only a human can change the list. Shared values reach every environment that doesn't override them, so where a protected environment would inherit an entry (any project with `@prod` values), agents create, change and remove only environment values (`--env dev`), never shared ones.
 - **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /`, and removing or moving directories, are refused. Commands that change access rules or need a human are refused: `init`, `bind`, `unbind`, `scope`, `env set/unset/protect/unprotect`, `vault add/rm`, `trust`, `resign`, `tag --host`, `sync --prefer`, `restore`, `scan`, `autosync`, `broker`, `container`, `claude`, `codex`, `deploy add/rm`.
 - **Masked `run`.** The command's output is rewritten byte for byte, hiding each value, each line of a multi-line value, and their reversed, base64, URL-encoded, hex and JSON-escaped forms.
 - **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV` are never exported. Nor are proxy, CA-bundle and toolchain variables, or variables that make a tool load and run code: `YARN_YARN_PATH`, `PHPRC`, `AWS_CONFIG_FILE`, `LESSOPEN`, `SSH_ASKPASS`, `MAKEFLAGS` and others.

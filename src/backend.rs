@@ -1,0 +1,586 @@
+//! Vaults whose values live in another secrets store. pazz speaks one small JSON protocol to it:
+//! either a helper program (`pazz-backend-*`, anything that reads one request on stdin and writes
+//! one response on stdout) or the built-in client for HashiCorp Vault and OpenBao. Everything pazz
+//! does around values (scopes, environments, protected environments, the agent sandbox, the broker,
+//! placeholders, masking) works the same; signing, history and sync belong to the store.
+//!
+//! Protocol v1, one request per run of the helper:
+//! - `{"op":"hello"}` → `{"version":1,"write":bool,"meta":bool}`
+//! - `{"op":"list"}` → `{"paths":["proj/app/db-url","proj/app/@prod/db-url",...]}`
+//! - `{"op":"get","paths":[...]}` → `{"values":{"proj/app/db-url":"..."}}`
+//! - `{"op":"put","path":"...","value":"..."}`, `{"op":"delete","path":"..."}` → `{}`
+//! - `{"op":"meta-get","paths":[...]}` → `{"meta":{"<path>":{"keywords":[],"description":"",...}}}`
+//! - `{"op":"meta-put","path":"...","meta":{...}}` → `{}`
+//!
+//! A helper fails with a non-zero exit and a message on stderr.
+use crate::store::Meta;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use zeroize::Zeroizing;
+
+/// `command` is `vault` for the built-in Vault/OpenBao client, otherwise a helper program.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Backend {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+pub struct Caps {
+    #[serde(default)]
+    pub write: bool,
+    #[serde(default)]
+    pub meta: bool,
+    /// Files and directories holding the store's credentials or data, which an agent's sandbox
+    /// must not reach (a token file, a local cache)
+    #[serde(default)]
+    pub private_paths: Vec<String>,
+    /// Environment variables holding the store's credentials, kept from agents
+    #[serde(default)]
+    pub private_env: Vec<String>,
+}
+
+/// What this process has learnt from the store, per vault: its names, values and metadata. A broker
+/// clears it for each request, so a rotated or newly tagged secret is never answered from memory.
+#[derive(Default)]
+struct Cache {
+    vault: String,
+    caps: Option<Caps>,
+    paths: Option<Vec<String>>,
+    values: BTreeMap<String, Zeroizing<String>>,
+    meta: BTreeMap<String, Value>,
+}
+
+static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+fn with_cache<T>(f: impl FnOnce(&mut Cache) -> T) -> T {
+    let name = crate::vault::current().name;
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_none_or(|c| c.vault != name) {
+        *g = Some(Cache {
+            vault: name,
+            ..Default::default()
+        });
+    }
+    f(g.as_mut().unwrap())
+}
+
+/// Forget everything read from any store.
+pub fn invalidate() {
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn backend() -> Result<Backend> {
+    crate::vault::current().backend.context("not a backend vault")
+}
+
+/// A helper program, by absolute path: never looked up on a PATH an agent may have written to.
+pub fn resolve_command(cmd: &str) -> Result<String> {
+    if cmd == "vault" {
+        return Ok(cmd.into());
+    }
+    let p = std::path::Path::new(cmd);
+    let found = if p.is_absolute() || cmd.contains('/') {
+        Some(p.to_path_buf())
+    } else {
+        std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .filter(|d| d.is_absolute())
+                .map(|d| d.join(cmd))
+                .find(|f| f.is_file())
+        })
+    };
+    let f = found.with_context(|| format!("backend helper {cmd} not found"))?;
+    Ok(f.canonicalize()
+        .with_context(|| format!("backend helper {}", f.display()))?
+        .display()
+        .to_string())
+}
+
+fn call(req: Value) -> Result<Value> {
+    call_with(&backend()?, req)
+}
+
+fn call_with(b: &Backend, req: Value) -> Result<Value> {
+    if b.command == "vault" {
+        return vault_kv::handle(&b.args, &req);
+    }
+    if !std::path::Path::new(&b.command).is_absolute() {
+        bail!(
+            "backend helper {} must be an absolute path; add the vault again",
+            b.command
+        );
+    }
+    let mut c = Command::new(&b.command)
+        .args(&b.args)
+        .env("PAZZ_BACKEND_PROTOCOL", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("running the vault's backend helper {}", b.command))?;
+    let mut input = Zeroizing::new(serde_json::to_vec(&req)?);
+    input.push(b'\n');
+    let mut stdin = c.stdin.take().context("helper stdin")?;
+    let mut stdout = c.stdout.take().context("helper stdout")?;
+    let mut stderr = c.stderr.take().context("helper stderr")?;
+    // each pipe on its own thread, so a helper filling one can't stall on the other
+    let w = std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    let r = std::thread::spawn(move || {
+        let mut out = Zeroizing::new(Vec::new());
+        let _ = (&mut stdout).take(64 << 20).read_to_end(&mut out);
+        out
+    });
+    let e = std::thread::spawn(move || {
+        let mut err = Vec::new();
+        let _ = (&mut stderr).take(64 << 10).read_to_end(&mut err);
+        String::from_utf8_lossy(&err).into_owned()
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let status = loop {
+        if let Some(s) = c.try_wait()? {
+            break s;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = c.kill();
+            let _ = c.wait();
+            bail!("backend helper {} took longer than 2 minutes; stopped", b.command);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let _ = w.join();
+    let out = r.join().unwrap_or_default();
+    let err = e.join().unwrap_or_default();
+    if !status.success() {
+        // the helper's own words go to whoever runs pazz, never into an answer for an agent: a
+        // helper could quote a value in its error
+        eprintln!(
+            "[pazz] backend helper {}: {}",
+            b.command,
+            crate::guard::clean(err.trim().lines().last().unwrap_or("failed"))
+        );
+        bail!("the vault's backend helper failed (its message is in pazz's output or the broker log)");
+    }
+    serde_json::from_slice(&out).with_context(|| format!("backend helper {} gave no JSON answer", b.command))
+}
+
+fn hello(b: &Backend) -> Result<Caps> {
+    let v = call_with(b, json!({"op": "hello"}))?;
+    if v["version"] != 1 {
+        bail!("the backend speaks protocol {}, pazz speaks 1", v["version"]);
+    }
+    Ok(serde_json::from_value(v)?)
+}
+
+pub fn caps() -> Result<Caps> {
+    if let Some(c) = with_cache(|c| c.caps.clone()) {
+        return Ok(c);
+    }
+    let c = hello(&backend()?)?;
+    with_cache(|cache| cache.caps = Some(c.clone()));
+    Ok(c)
+}
+
+/// What a sandbox must keep from agents for this backend: its credential and data paths (with
+/// `~/` expanded) and its credential variables. Asks the helper, so an unreachable one is an error.
+pub fn private(b: &Backend) -> Result<(Vec<std::path::PathBuf>, Vec<String>)> {
+    let c = hello(b)?;
+    let home = dirs::home_dir().unwrap_or_default();
+    let paths = c
+        .private_paths
+        .iter()
+        .map(|p| match p.strip_prefix("~/") {
+            Some(r) => home.join(r),
+            None => std::path::PathBuf::from(p),
+        })
+        .filter(|p| p.is_absolute())
+        .collect();
+    Ok((paths, c.private_env))
+}
+
+/// Every name in the store, validated as pazz names so a store can't hand pazz a path to misuse.
+pub fn paths() -> Result<Vec<String>> {
+    if let Some(p) = with_cache(|c| c.paths.clone()) {
+        return Ok(p);
+    }
+    let v = call(json!({"op": "list"}))?;
+    let mut out: Vec<String> = v["paths"]
+        .as_array()
+        .context("backend list: no paths")?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|p| crate::store::check_name(p).is_ok())
+        .map(String::from)
+        .collect();
+    out.sort();
+    out.dedup();
+    with_cache(|c| c.paths = Some(out.clone()));
+    Ok(out)
+}
+
+/// Fetches these values, and their metadata, in one request each; later reads come from memory.
+pub fn prefetch(paths: &[String]) -> Result<()> {
+    prefetch_meta(paths)?;
+    prefetch_values(paths)
+}
+
+/// Metadata decides whether a secret is a placeholder: failing to read it must stop a release,
+/// never make a host-tagged secret look untagged.
+pub fn prefetch_meta(paths: &[String]) -> Result<()> {
+    if !caps()?.meta {
+        return Ok(());
+    }
+    let missing: Vec<&String> = with_cache(|c| paths.iter().filter(|p| !c.meta.contains_key(*p)).collect());
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let v = call(json!({"op": "meta-get", "paths": missing}))?;
+    with_cache(|c| {
+        for p in missing {
+            c.meta.insert(p.clone(), v["meta"][p.as_str()].clone());
+        }
+    });
+    Ok(())
+}
+
+fn prefetch_values(paths: &[String]) -> Result<()> {
+    let missing: Vec<String> = with_cache(|c| paths.iter().filter(|p| !c.values.contains_key(*p)).cloned().collect());
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let v = call(json!({"op": "get", "paths": missing}))?;
+    let values = v["values"].as_object().context("backend get: no values")?;
+    with_cache(|c| {
+        // only what was asked for
+        for p in &missing {
+            if let Some(s) = values.get(p).and_then(Value::as_str) {
+                c.values.insert(p.clone(), Zeroizing::new(s.to_string()));
+            }
+        }
+    });
+    Ok(())
+}
+
+pub fn get(path: &str) -> Result<Zeroizing<String>> {
+    prefetch_values(&[path.to_string()])?;
+    with_cache(|c| c.values.get(path).cloned()).with_context(|| format!("{} not found", crate::guard::clean(path)))
+}
+
+fn writable() -> Result<()> {
+    if !caps()?.write {
+        bail!("this vault's backend is read-only; change values in the store itself");
+    }
+    Ok(())
+}
+
+pub fn put(path: &str, value: &[u8]) -> Result<()> {
+    writable()?;
+    let value = Zeroizing::new(String::from_utf8(value.to_vec()).context("backend values must be text")?);
+    call(json!({"op": "put", "path": path, "value": value.as_str()}))?;
+    with_cache(|c| {
+        c.values.insert(path.to_string(), value.clone());
+        if let Some(p) = c.paths.as_mut()
+            && !p.iter().any(|x| x == path)
+        {
+            p.push(path.to_string());
+            p.sort();
+        }
+    });
+    Ok(())
+}
+
+/// Removes an entry from the store. Agents never can: the store may keep no history to undo it.
+pub fn delete(path: &str) -> Result<()> {
+    if crate::guard::agent_session() {
+        bail!(
+            "removing from {}'s store is for you, not an agent",
+            crate::vault::current().name
+        );
+    }
+    writable()?;
+    call(json!({"op": "delete", "path": path}))?;
+    with_cache(|c| {
+        c.values.remove(path);
+        c.meta.remove(path);
+        if let Some(p) = c.paths.as_mut() {
+            p.retain(|x| x != path);
+        }
+    });
+    Ok(())
+}
+
+pub fn meta_get(path: &str) -> Meta {
+    if prefetch_meta(&[path.to_string()]).is_err() {
+        return Meta::default();
+    }
+    with_cache(|c| c.meta.get(path).cloned())
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+pub fn meta_put(path: &str, meta: &Meta) -> Result<()> {
+    writable()?;
+    if !caps()?.meta {
+        bail!("this vault's backend keeps no keywords, descriptions or hosts");
+    }
+    call(json!({"op": "meta-put", "path": path, "meta": meta}))?;
+    with_cache(|c| c.meta.insert(path.to_string(), json!(meta)));
+    Ok(())
+}
+
+/// Commands that work on the git repo itself have nothing to do in a backend vault.
+pub fn refuse(what: &str) -> Result<()> {
+    if crate::vault::current().backend.is_some() {
+        bail!(
+            "`pazz {what}` works on pazz's own git vault; {} keeps its values in another store, which owns versions, access and sync",
+            crate::vault::current().name
+        );
+    }
+    Ok(())
+}
+
+/// HashiCorp Vault and OpenBao, KV version 2, over their HTTP API. Arguments: `addr=URL` (or
+/// `VAULT_ADDR`/`BAO_ADDR`), `mount=secret`, `prefix=` (a folder for pazz inside the mount),
+/// `namespace=`. The token comes from `VAULT_TOKEN`/`BAO_TOKEN` or `~/.vault-token`, as the
+/// store's own CLI uses it. Metadata is kept as the secret's `custom_metadata`.
+mod vault_kv {
+    use super::*;
+
+    struct Cfg {
+        addr: String,
+        mount: String,
+        prefix: String,
+        namespace: Option<String>,
+        cacert: Option<std::path::PathBuf>,
+        token: Zeroizing<String>,
+    }
+
+    fn cfg(args: &[String]) -> Result<Cfg> {
+        let arg = |k: &str| {
+            args.iter()
+                .find_map(|a| a.strip_prefix(&format!("{k}=")).map(String::from))
+        };
+        let env = |names: &[&str]| {
+            names
+                .iter()
+                .find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()))
+        };
+        let addr = arg("addr")
+            .or_else(|| env(&["VAULT_ADDR", "BAO_ADDR"]))
+            .context("give the store's address: --backend-arg addr=https://vault.example.com")?;
+        let token = env(&["VAULT_TOKEN", "BAO_TOKEN"])
+            .or_else(|| {
+                std::fs::read_to_string(dirs::home_dir()?.join(".vault-token"))
+                    .ok()
+                    .map(|t| t.trim().to_string())
+            })
+            .context("no token: sign in with the store's CLI (`vault login`/`bao login`) or set VAULT_TOKEN")?;
+        Ok(Cfg {
+            addr: addr.trim_end_matches('/').to_string(),
+            mount: arg("mount").unwrap_or_else(|| "secret".into()),
+            prefix: arg("prefix").unwrap_or_default().trim_matches('/').to_string(),
+            namespace: arg("namespace").or_else(|| env(&["VAULT_NAMESPACE"])),
+            cacert: arg("cacert")
+                .or_else(|| env(&["VAULT_CACERT", "BAO_CACERT"]))
+                .map(std::path::PathBuf::from),
+            token: Zeroizing::new(token),
+        })
+    }
+
+    fn seg(s: &str) -> String {
+        s.split('/')
+            .map(|p| {
+                p.bytes()
+                    .map(|c| match c {
+                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'@' => {
+                            (c as char).to_string()
+                        }
+                        _ => format!("%{c:02X}"),
+                    })
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    impl Cfg {
+        fn url(&self, kind: &str, path: &str) -> String {
+            let full = [self.prefix.as_str(), path]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join("/");
+            format!("/v1/{}/{kind}/{}", seg(&self.mount), seg(&full))
+        }
+
+        fn req(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
+            let body = body.map(serde_json::to_vec).transpose()?;
+            let mut headers = vec![("X-Vault-Token", self.token.to_string())];
+            if let Some(ns) = &self.namespace {
+                headers.push(("X-Vault-Namespace", ns.clone()));
+            }
+            let (status, bytes) = crate::proxy::http(
+                method,
+                &self.addr,
+                path,
+                &headers,
+                body.as_deref(),
+                self.cacert.as_deref(),
+            )?;
+            let v = if bytes.is_empty() {
+                Value::Null
+            } else {
+                match serde_json::from_slice(&bytes) {
+                    Ok(v) => v,
+                    // a cut-off or garbled answer must not read as "no secrets"
+                    Err(_) if status < 300 => bail!("{} sent an answer that isn't JSON", self.addr),
+                    Err(_) => Value::Null,
+                }
+            };
+            if status >= 400 && status != 404 {
+                let why = v["errors"]
+                    .as_array()
+                    .and_then(|e| e.first()?.as_str().map(String::from));
+                bail!(
+                    "{} answered {status}: {}",
+                    self.addr,
+                    crate::guard::clean(&why.unwrap_or_default())
+                );
+            }
+            Ok((status, v))
+        }
+
+        fn list(&self, dir: &str, out: &mut Vec<String>) -> Result<()> {
+            let (status, v) = self.req("LIST", &(self.url("metadata", dir) + "/"), None)?;
+            if status == 404 {
+                return Ok(());
+            }
+            let keys = v["data"]["keys"]
+                .as_array()
+                .context("the store's list answer has no keys")?;
+            for k in keys.iter().filter_map(Value::as_str) {
+                let p = if dir.is_empty() {
+                    k.to_string()
+                } else {
+                    format!("{dir}/{k}")
+                };
+                match p.strip_suffix('/') {
+                    Some(d) => self.list(d, out)?,
+                    None => out.push(p),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    const META: [&str; 5] = ["keywords", "description", "hosts", "expires", "exposed"];
+
+    pub fn handle(args: &[String], req: &Value) -> Result<Value> {
+        let op = req["op"].as_str().unwrap_or("");
+        if op == "hello" {
+            return Ok(json!({
+                "version": 1, "write": true, "meta": true,
+                "private_paths": ["~/.vault-token"],
+                "private_env": ["VAULT_TOKEN", "BAO_TOKEN"],
+            }));
+        }
+        let c = cfg(args)?;
+        let paths = || -> Vec<&str> {
+            req["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect()
+        };
+        let path = req["path"].as_str().unwrap_or("");
+        match op {
+            "list" => {
+                let mut out = Vec::new();
+                c.list("", &mut out)?;
+                Ok(json!({ "paths": out }))
+            }
+            "get" => {
+                let mut values = serde_json::Map::new();
+                for p in paths() {
+                    let (status, v) = c.req("GET", &c.url("data", p), None)?;
+                    if status != 404
+                        && let Some(s) = v["data"]["data"]["value"].as_str()
+                    {
+                        values.insert(p.to_string(), json!(s));
+                    }
+                }
+                Ok(json!({ "values": values }))
+            }
+            "put" => {
+                c.req(
+                    "POST",
+                    &c.url("data", path),
+                    Some(&json!({"data": {"value": req["value"]}})),
+                )?;
+                Ok(json!({}))
+            }
+            "delete" => {
+                c.req("DELETE", &c.url("metadata", path), None)?;
+                Ok(json!({}))
+            }
+            "meta-get" => {
+                let mut meta = serde_json::Map::new();
+                for p in paths() {
+                    let (_, v) = c.req("GET", &c.url("metadata", p), None)?;
+                    let cm = &v["data"]["custom_metadata"];
+                    let field = |k: &str| cm[format!("pazz_{k}")].as_str().unwrap_or("").to_string();
+                    let list = |k: &str| -> Vec<String> {
+                        field(k)
+                            .split(',')
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .collect()
+                    };
+                    meta.insert(
+                        p.to_string(),
+                        json!({
+                            "keywords": list("keywords"),
+                            "description": field("description"),
+                            "hosts": list("hosts"),
+                            "expires": field("expires"),
+                            "exposed": field("exposed"),
+                        }),
+                    );
+                }
+                Ok(json!({ "meta": meta }))
+            }
+            "meta-put" => {
+                let m = &req["meta"];
+                let mut cm = serde_json::Map::new();
+                for k in META {
+                    let v = match &m[k] {
+                        Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","),
+                        Value::String(s) => s.clone(),
+                        _ => String::new(),
+                    };
+                    // the store limits each value to 512 bytes
+                    if v.len() > 512 {
+                        bail!("{k} is longer than this store keeps (512 bytes)");
+                    }
+                    // the store refuses empty values; a field left out is an empty one
+                    if !v.is_empty() {
+                        cm.insert(format!("pazz_{k}"), json!(v));
+                    }
+                }
+                c.req("POST", &c.url("metadata", path), Some(&json!({"custom_metadata": cm})))?;
+                Ok(json!({}))
+            }
+            _ => bail!("unknown backend request {op:?}"),
+        }
+    }
+}

@@ -380,6 +380,8 @@ fn proxy(mut conn: UnixStream, policy: &Policy) -> Result<()> {
 /// Decides one request. `who` names the caller in the log. Shared by the local socket and the
 /// container relay, so both enforce exactly the same rules.
 pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
+    // a store may have changed since the last request: rotated, removed or newly tagged
+    crate::backend::invalidate();
     if let Some(folder) = &policy.fixed {
         return answer_fixed(who, &req, folder, policy);
     }
@@ -457,7 +459,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     match req.op.as_str() {
         "env" => {
             // withheld secrets go first, so `--only` one of them is reported missing, not dropped
-            let releasable: Vec<(String, String)> = runner::scope_entries(&scope, &floor)?
+            let all = runner::scope_entries(&scope, &floor)?;
+            store::prefetch_meta(&all.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
+            let releasable: Vec<(String, String)> = all
                 .into_iter()
                 .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
                 .collect();
@@ -468,6 +472,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             if !approved(policy, who, &scope, &req.argv, &names, &paths)? {
                 bail!("the user declined");
             }
+            store::prefetch(&paths)?;
             let notes: Vec<String> = entries.iter().flat_map(|(k, p)| store::warnings(p, k)).collect();
             let (secrets, placeholders) = release(&entries, policy)?;
             eprintln!(
@@ -577,6 +582,12 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             })
         }
         "rm" => {
+            if vault::current().backend.is_some() {
+                bail!(
+                    "removing from {}'s store is for the user, not an agent",
+                    vault::current().name
+                );
+            }
             let p = existing(&scope, &req.name)?;
             crate::envs::check_shared_write(&p)?;
             store::remove(&p)?;
@@ -649,6 +660,7 @@ type Released = (Vec<(String, Zeroizing<String>)>, Vec<Placeholder>);
 /// Values for `(variable, store path)` entries; host-tagged ones as placeholders where this broker
 /// issues them.
 fn release(entries: &[(String, String)], policy: &Policy) -> Result<Released> {
+    store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     let (mut env, mut ph) = (Vec::new(), Vec::new());
     for (k, p) in entries {
         let hosts = store::read_meta(p).hosts;

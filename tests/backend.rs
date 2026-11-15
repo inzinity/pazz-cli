@@ -1,0 +1,222 @@
+//! Vaults kept in another store, through the reference helper (contrib/backends/pazz-backend-dir).
+#![cfg(unix)]
+mod common;
+use common::*;
+use std::fs;
+use std::path::PathBuf;
+
+const AGENT: &[(&str, &str)] = &[("CLAUDECODE", "1")];
+
+fn helper() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("contrib/backends/pazz-backend-dir")
+        .display()
+        .to_string()
+}
+
+/// A backend vault named `team`, stored by the helper in `<home>/remote`, bound to proj.
+fn team() -> Env {
+    let e = Env::new();
+    let dir = e.home.join("remote");
+    fs::create_dir_all(&dir).unwrap();
+    let r = e.run(
+        &e.home,
+        &[
+            "vault",
+            "add",
+            "team",
+            "--backend",
+            &helper(),
+            "--backend-arg",
+            dir.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert!(r.ok, "{}", r.err);
+    let proj = e.dir("proj");
+    e.ok(&["bind", "team", proj.to_str().unwrap()], None);
+    e
+}
+
+#[test]
+fn a_backend_vault_stores_lists_and_runs_with_values_from_its_store() {
+    let e = team();
+    e.ok(&["insert", "db-url"], Some("postgres://from-the-store"));
+    e.ok(&["--env", "prod", "insert", "db-url"], Some("prod-db"));
+    // the values are where the store keeps them, not in a pazz repo
+    assert_eq!(
+        fs::read_to_string(e.home.join("remote/proj/app/db-url.value")).unwrap(),
+        "postgres://from-the-store"
+    );
+    assert!(!e.store().exists());
+    assert!(e.ok(&["ls"], None).contains("db-url"));
+    let out = e.ok(
+        &[
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "[ \"$DB_URL\" = postgres://from-the-store ] && echo $DB_URL",
+        ],
+        None,
+    );
+    assert_eq!(out.trim(), "***");
+    let out = e.ok(
+        &[
+            "--env",
+            "prod",
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "[ \"$DB_URL\" = prod-db ] && echo ok",
+        ],
+        None,
+    );
+    assert_eq!(out.trim(), "ok");
+    // metadata lives in the store too
+    e.ok(&["tag", "db-url", "postgres", "-d", "main database"], None);
+    assert!(e.ok(&["find", "postgres"], None).contains("main database"));
+    e.ok(&["rm", "-f", "db-url"], None);
+    assert!(!e.home.join("remote/proj/app/db-url.value").exists());
+}
+
+#[test]
+fn values_put_in_the_store_by_others_are_used_and_protections_still_apply() {
+    let e = team();
+    // another tool (or person) writes straight into the store
+    let d = e.home.join("remote/proj/app/@prod");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("api-key.value"), "prod-key").unwrap();
+    let r = pz(&e, &["--env", "prod", "run", "--", "true"], None, AGENT);
+    assert!(!r.ok && r.err.contains("protected"), "{}", r.err);
+    let r = pz(&e, &["show", "--env", "prod", "api-key"], None, AGENT);
+    assert!(!r.ok && !r.out.contains("prod-key"));
+}
+
+#[test]
+fn git_vault_commands_explain_they_dont_apply() {
+    let e = team();
+    for args in [
+        &["history", "x"][..],
+        &["sync"],
+        &["verify"],
+        &["trust", "--yes"],
+        &["fingerprint"],
+        &["git", "log"],
+        &["init"],
+    ] {
+        let err = e.fail(args, None);
+        assert!(err.contains("another store"), "{args:?}: {err}");
+    }
+    // nothing to unlock: the store handles sign-in
+    let r = e.run(&e.dir("proj/app"), &["unlock"], None);
+    assert!(r.ok && r.err.contains("nothing to unlock"), "{}", r.err);
+}
+
+#[test]
+fn a_store_cannot_hand_pazz_a_path_outside_its_names() {
+    let e = team();
+    fs::write(e.home.join("remote/.hidden.value"), "x").unwrap();
+    fs::create_dir_all(e.home.join("remote/proj/app")).unwrap();
+    fs::write(e.home.join("remote/proj/app/ok.value"), "v").unwrap();
+    let ls = e.ok(&["ls", "/"], None);
+    assert!(ls.contains("ok") && !ls.contains("hidden"), "{ls}");
+}
+
+#[test]
+fn a_failing_helper_is_an_error_not_an_empty_vault() {
+    let e = Env::new();
+    // answers while it is being set up, then the store goes away
+    let h = e.home.join("flaky");
+    fs::write(
+        &h,
+        format!(
+            "#!/bin/sh\n[ -e {0}/down ] && {{ echo 'store unreachable' >&2; exit 1; }}\ncat >/dev/null; echo '{{\"version\":1,\"paths\":[]}}'\n",
+            e.home.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&h, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    e.ok(&["vault", "add", "team", "--backend", h.to_str().unwrap()], None);
+    e.ok(&["bind", "team", e.dir("proj").to_str().unwrap()], None);
+    fs::write(e.home.join("down"), "").unwrap();
+    let r = e.run(&e.dir("proj/app"), &["run", "--", "echo", "ran"], None);
+    assert!(
+        !r.ok && !r.out.contains("ran") && r.err.contains("store unreachable"),
+        "{} {}",
+        r.out,
+        r.err
+    );
+}
+
+#[test]
+fn agents_cannot_remove_from_a_store() {
+    let e = team();
+    e.ok(&["insert", "k"], Some("v"));
+    let r = pz(&e, &["rm", "-f", "k"], None, AGENT);
+    assert!(!r.ok && r.err.contains("not an agent"), "{}", r.err);
+    assert!(e.home.join("remote/proj/app/k.value").exists());
+}
+
+#[test]
+fn the_helper_is_kept_by_absolute_path() {
+    let e = Env::new();
+    let dir = e.home.join("remote");
+    fs::create_dir_all(&dir).unwrap();
+    let bin = e.home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(helper(), bin.join("pazz-backend-dir")).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let o = e.raw_env(
+        &e.home,
+        &[
+            "vault",
+            "add",
+            "team",
+            "--backend",
+            "pazz-backend-dir",
+            "--backend-arg",
+            dir.to_str().unwrap(),
+        ],
+        None,
+        &[("PATH", &path)],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let ls = e.ok(&["vault", "ls"], None);
+    // the real file, so a later PATH (an agent's ./bin) can't swap in another program
+    assert!(ls.contains("contrib/backends/pazz-backend-dir"), "{ls}");
+}
+
+#[test]
+fn an_agent_session_cannot_reach_the_store_s_data_or_credentials() {
+    let e = team();
+    e.ok(&["insert", "k"], Some("v"));
+    let bin = e.dir("fakebin");
+    fs::create_dir_all(&bin).unwrap();
+    let out = e.dir("out");
+    fs::create_dir_all(&out).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_pazz"), bin.join("pazz")).unwrap();
+    let claude = bin.join("claude");
+    fs::write(
+        &claude,
+        format!("#!/bin/sh\n[ \"$1\" = --version ] && {{ echo '2.1.322 (Claude Code)'; exit 0; }}\ncp \"$2\" {0}/settings.json\nenv > {0}/env\n", out.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude"],
+        None,
+        &[("PATH", &path), ("VAULT_TOKEN", "hvs.store-token")],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let settings = fs::read_to_string(out.join("settings.json")).unwrap();
+    let remote = e.home.join("remote").canonicalize().unwrap();
+    assert!(
+        settings.contains(remote.to_str().unwrap()),
+        "the store's data is denied: {settings}"
+    );
+    assert!(!fs::read_to_string(out.join("env")).unwrap().contains("hvs.store-token"));
+}

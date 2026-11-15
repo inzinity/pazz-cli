@@ -94,7 +94,7 @@ The engine is found automatically (`docker`, then `podman`); set `PAZZ_CONTAINER
 
 - **The container is the boundary.** Every process in the container can use the relay: the agent, its tools, your build. That's the point, and also the limit. A secret `pazz run` gives a command is visible to that command and could be sent anywhere the container's network allows. Use the container's network policy for that.
 - **The agent's own sandbox isn't required in the container.** pazz can't rely on it there, because dev container images often disable the user namespaces it needs. `pazz claude` / `pazz codex` in a container start the agent with the hook and pre-approved `pazz` commands. They don't require a sandbox, because the vault isn't there to protect.
-- **No token placeholders in containers yet.** Claude Code's credential masking needs its own sandbox. Host-tagged tokens (`pazz tag --host`) reach the container like other secrets.
+- **No placeholders in containers yet.** The relay carries one request per line, not the stream pazz's placeholder proxy needs, and Claude Code's own masking needs its sandbox. Host-tagged tokens (`pazz tag --host`) reach the container like other secrets.
 - **The relay socket is open to every user in the container** (mode 0666), because the container, not the user, is the boundary.
 - **The host logs names and command lines, never stored values.** Don't type secret values into commands; a value on a command line is logged like any other argument. Requests appear as `container <id>` in `pazz container`'s output, or in `container.log` in pazz's config directory with `--background`.
 
@@ -117,4 +117,4 @@ Run it from a normal terminal, not from inside an agent.
 ## Roadmap
 
 - **Cloud dev environments** (Codespaces, Gitpod, Coder) have no machine of yours to serve from. Use a deployment instead: `pazz deploy serve` as a companion container, with a token for a dev folder. See [deployed-agents.md](deployed-agents.md).
-- **Token placeholders in containers.** A pazz credential proxy that the container uses through `HTTPS_PROXY` (see [agents-and-credentials-2026.md](agents-and-credentials-2026.md#roadmap)).
+- **Placeholders in containers.** Carry the [placeholder proxy](sandboxed-agents.md#placeholders) over the relay, as brokers and sidecars already do (see [agents-and-credentials-2026.md](agents-and-credentials-2026.md#roadmap)).

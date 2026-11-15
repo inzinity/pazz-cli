@@ -153,6 +153,7 @@ pub fn run_with_secrets(cmd: &[String], mask: bool, only: &[String]) -> Result<(
         crate::needs::warn(&all.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
     }
     let entries = select(all, only)?;
+    store::prefetch(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     for (k, p) in &entries {
         for w in store::warnings(p, k) {
             eprintln!("[pazz] {w}");

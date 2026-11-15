@@ -95,6 +95,10 @@ fn call(req: &Req) -> Result<Resp> {
 }
 
 pub fn is_unlocked() -> bool {
+    // a vault kept in another store has no key of pazz's to unlock: its store handles sign-in
+    if crate::vault::current().backend.is_some() {
+        return true;
+    }
     call(&Req {
         op: "ping".into(),
         data: String::new(),

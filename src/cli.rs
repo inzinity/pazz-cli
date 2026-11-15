@@ -187,8 +187,8 @@ pub enum Cmd {
         /// Remove the given keywords (and hosts) instead of adding
         #[arg(short, long)]
         remove: bool,
-        /// Host this secret may be sent to; with `pazz claude` the agent only ever sees a placeholder
-        /// that the sandbox proxy swaps for the value on requests to these hosts (repeatable)
+        /// Host this secret may be sent to; agents only ever get a placeholder, swapped for the value on
+        /// requests to these hosts (repeatable)
         #[arg(long = "host")]
         hosts: Vec<String>,
         /// Date the credential stops working (YYYY-MM-DD, or `none`); pazz warns two weeks ahead
@@ -301,7 +301,8 @@ pub enum Cmd {
         allow_env: Vec<String>,
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
-        /// Never release secrets tagged with --host (the agent's sandbox proxy injects those)
+        /// Never release secrets tagged with --host, not even as placeholders (Claude Code's own proxy
+        /// injects them in `pazz claude` sessions)
         #[arg(long)]
         no_hosted: bool,
         /// Agent session: answer only this process and its descendants; stop when it exits
@@ -487,8 +488,16 @@ pub enum VaultCmd {
     Add {
         name: String,
         /// Store location (default ~/.pazz-stores/NAME)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "backend")]
         path: Option<String>,
+        /// Keep values in another store: `vault` (HashiCorp Vault or OpenBao, built in) or a helper
+        /// program speaking pazz's backend protocol (see docs/backends.md)
+        #[arg(long)]
+        backend: Option<String>,
+        /// Argument for the backend, repeatable: `addr=https://…`, `mount=secret`, `prefix=team` for
+        /// `vault`; passed as is to a helper
+        #[arg(long = "backend-arg", requires = "backend")]
+        backend_args: Vec<String>,
     },
     /// Vaults and where they are stored
     Ls,

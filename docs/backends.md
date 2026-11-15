@@ -1,0 +1,80 @@
+# Vaults in another secrets store
+
+By default a pazz vault is a git repo of age-encrypted files that you own. A vault can instead keep its values in a secrets store your organisation already runs: HashiCorp Vault, OpenBao, a commercial password manager or your own server. pazz then fronts that store for agents. The values, access control, versions and audit log stay in the store; pazz adds what agents need:
+
+- the OS sandbox around `pazz claude` and `pazz codex`, with a per-session broker as the only way to secrets;
+- scopes per project, environments, and protected environments that agents never get;
+- placeholders for host-tagged API keys, masking, approval dialogs;
+- `import`, `request`, `needs`, `scan` and the rest of the everyday commands.
+
+You can mix both: your own git vault for personal projects, a store-backed vault for a client or a team.
+
+## Set up
+
+**HashiCorp Vault or OpenBao** (built in, KV version 2):
+
+```sh
+vault login                                   # or `bao login`; pazz uses the CLI's token
+pazz vault add team --backend vault \
+  --backend-arg addr=https://vault.example.com \
+  --backend-arg mount=secret \
+  --backend-arg prefix=pazz                   # a folder for pazz's secrets inside the mount
+pazz bind team ~/Clients/acme
+```
+
+The token comes from `VAULT_TOKEN` (or `BAO_TOKEN`), or `~/.vault-token`, exactly as the store's own CLI finds it. `addr` can come from `VAULT_ADDR`; `namespace=` (or `VAULT_NAMESPACE`) selects an enterprise namespace. `pazz vault add` reaches the store once, so a wrong address or a missing sign-in shows up straight away.
+
+A secret `acme/api/db-url` lives at `secret/pazz/acme/api/db-url` with its value in the field `value`; its production value at `secret/pazz/acme/api/@prod/db-url`. Keywords, description, hosts and expiry are kept as the secret's `custom_metadata` (`pazz_keywords`, `pazz_hosts`, …). Values written with `vault kv put` show up in pazz like any other.
+
+**Any other store**, through a helper program:
+
+```sh
+pazz vault add work --backend /usr/local/bin/pazz-backend-mystore --backend-arg https://secrets.internal
+```
+
+## Using it
+
+Nothing changes in day-to-day use. In a directory bound to the vault:
+
+```sh
+pazz insert db-url                            # stored in the backend
+pazz --env prod insert db-url
+pazz tag stripe-key --host api.stripe.com     # agents get a placeholder
+pazz run -- npm run migrate
+pazz claude                                   # the session's broker reads from the backend
+```
+
+There's nothing to unlock: the store handles sign-in. Commands that work on pazz's own git repo explain that they don't apply: `init`, `sync`, `history`, `restore`, `verify`, `trust`, `resign`, `fingerprint`, `git`, `deploy`. Use the store's own versioning, policies and audit log for those.
+
+## Writing a helper
+
+A helper is any executable. For each request pazz runs it with the configured arguments and `PAZZ_BACKEND_PROTOCOL=1`, writes one JSON object to its stdin, and reads one JSON object from its stdout. To fail, exit non-zero with a one-line message on stderr; pazz shows the last line.
+
+| Request | Response |
+|---|---|
+| `{"op":"hello"}` | `{"version":1,"write":true,"meta":true}` |
+| `{"op":"list"}` | `{"paths":["acme/api/db-url","acme/api/@prod/db-url"]}` |
+| `{"op":"get","paths":["acme/api/db-url"]}` | `{"values":{"acme/api/db-url":"postgres://…"}}` (leave out paths that don't exist) |
+| `{"op":"put","path":"…","value":"…"}` | `{}` |
+| `{"op":"delete","path":"…"}` | `{}` |
+| `{"op":"meta-get","paths":[…]}` | `{"meta":{"<path>":{"keywords":[],"description":"","hosts":[],"expires":"","exposed":""}}}` |
+| `{"op":"meta-put","path":"…","meta":{…}}` | `{}` |
+
+- **Paths** are pazz names: folders separated by `/`, an environment level as `@env`. Map them to whatever your store uses. pazz ignores any listed path that isn't a valid name.
+- **`write: false`** makes the vault read-only in pazz: values are managed in the store, and pazz only reads them.
+- **`meta: false`** means the store keeps no keywords, descriptions or hosts. `pazz tag` then fails, and placeholders (`--host`) aren't available for that vault.
+- **Batching:** `pazz run` asks for every value it needs in one `get` request, so a helper with network round trips stays fast.
+- **Sign-in** is the helper's job: read a token from the environment or a file, call the store's CLI, use the machine's workload identity. pazz never sees the store's credentials, and agents never reach the helper; it runs in your account or in the broker, outside the sandbox.
+
+[`contrib/backends/pazz-backend-dir`](../contrib/backends/pazz-backend-dir) is a complete helper in about 80 lines of Python that keeps secrets as files in a directory. It is the template to start from: replace its file operations with calls to your server. pazz's own tests use it.
+
+## What changes in the security model
+
+- **The store is trusted for values and their integrity.** pazz's signed manifest, recipient lists and rollback checks belong to its git vault; a backend vault relies on the store's access control and versioning instead. Whoever can write to the store's path can change what pazz hands to commands.
+- **Agents still never reach the store.** In a sandboxed session the broker runs the helper or the built-in client outside the sandbox; the sandbox denies pazz's config, which names the backend. Scopes, protected environments, placeholders and approvals are enforced by pazz exactly as for a git vault.
+- **The helper runs as you.** It is configured by a human only (`vault add` is refused to agents) and receives values on stdout. Keep it, and the store's token, as private as the store itself.
+- **Plain `http://` is only accepted for a dev server on this machine** (`127.0.0.1`, `localhost`); anything else must be `https://`, verified against Mozilla's root store.
+
+## Verify it yourself
+
+`scripts/e2e-backend.sh` starts an OpenBao dev server (`brew install openbao`), adds a vault through the built-in backend, and checks values, environments, metadata in `custom_metadata`, values written with `bao kv put`, protected environments for agents, placeholders through the broker, and that the broker's log has no values. `tests/backend.rs` covers the helper protocol with the reference helper.

@@ -8,6 +8,9 @@ How pazz is put together, how secrets move, and where each security decision com
 - [Keys](#keys)
 - [Using a secret](#using-a-secret)
 - [Agent sessions](#agent-sessions)
+- [Placeholders](#placeholders)
+- [Deployments](#deployments)
+- [Backend vaults](#backend-vaults)
 - [Sync](#sync)
 - [Trust boundaries](#trust-boundaries)
 - [Best practice, and where it comes from](#best-practice-and-where-it-comes-from) (and [the 2026 norm](agents-and-credentials-2026.md))
@@ -15,17 +18,26 @@ How pazz is put together, how secrets move, and where each security decision com
 
 ## Goals, and how they're met
 
-The goals are listed in the [README](../README.md#goals). This is where each one is enforced.
+1. **An agent can use a secret without seeing it.** Values reach the commands that need them, never the conversation, which goes to the model provider.
+2. **The key stays out of the agent's reach, wherever it runs:** on your machine the agent's OS sandbox keeps the vault and key out; in a dev container they stay on the host; in a deployment a sidecar holds a machine key, never the agent.
+3. **Reach follows the work.** An agent gets one project's secrets, in the environments you allow, for as long as its session lasts. A deployment gets one folder, read-only.
+4. **No standing access.** Sessions lock the vault again when they end, session and container brokers stop with them, and deployments expire and are revoked by re-encrypting.
+5. **The safe path is the convenient one.** Finding, using, creating and storing secrets needs no approval prompts. Only access rules and protected environments need you.
+6. **Enforced, not requested.** Boundaries come from the OS sandbox, the container and the broker, not from asking the model to behave.
+7. **Your data, your format.** By default a git repo you own, standard age files, recoverable without pazz, with tampering, rollback and deletion detected; or the secrets store you already run.
+8. **Following the vendors, honest about limits.** Where Anthropic and OpenAI document how agents should handle credentials, pazz uses their mechanisms ([sources](agents-and-credentials-2026.md)). Every limitation is written down ([SECURITY.md](../SECURITY.md#known-limitations)).
+
+Where each one is enforced:
 
 | Goal | Enforced by | See |
 |---|---|---|
-| 1. An agent uses a secret without seeing it | `pazz run` puts values into one command's environment and masks its output; no other broker operation returns a value; Claude Code gets host-tagged tokens only as proxy-masked placeholders | [Using a secret](#using-a-secret), [Agent sessions](#agent-sessions) |
+| 1. An agent uses a secret without seeing it | `pazz run` puts values into one command's environment and masks its output; no other broker operation returns a value; host-tagged API keys reach agents only as placeholders, swapped in by Claude Code's proxy or pazz's broker | [Using a secret](#using-a-secret), [Placeholders](#placeholders) |
 | 2. The key stays out of the agent's reach | Your machine: the agent's OS sandbox denies the vault, config and sockets, and the unlock agent refuses sandboxed callers. Dev container: the key stays on the host. Deployment: a sidecar holds a machine key | [Trust boundaries](#trust-boundaries) |
 | 3. Reach follows the work | The broker serves one directory's scope and allowed environments, and only its own session's processes. A deployment gets one folder, read-only | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
 | 4. No standing access | Sessions re-lock the vault they unlocked; session and container brokers stop with them; deployment tokens expire and are revoked by re-encryption | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
 | 5. The safe path is convenient | `pazz` commands are pre-approved in agent sessions; the agent can find, create, store and import secrets without prompts, and `pazz request` asks you for a value through a dialog instead of the chat | [sandboxed-agents.md](sandboxed-agents.md) |
 | 6. Enforced, not requested | Every boundary above is the OS, a container or the broker; the hook and `AGENTS.md` text are conveniences on top | [Trust boundaries](#trust-boundaries) |
-| 7. Your data, your format | Standard age files in your git repo; a signed manifest with rollback detection; recovery without pazz is tested in CI | [Secrets at rest](#secrets-at-rest), [Sync](#sync) |
+| 7. Your data, your format | Git vault: standard age files, a signed manifest with rollback detection, recovery without pazz tested in CI. Backend vault: values stay in your store | [Secrets at rest](#secrets-at-rest), [Sync](#sync), [Backend vaults](#backend-vaults) |
 | 8. Following the vendors, honest about limits | Anthropic's and OpenAI's own sandbox, permission and credential mechanisms; limitations listed in SECURITY.md | [Best practice](#best-practice-and-where-it-comes-from) |
 
 ## Components
@@ -36,13 +48,14 @@ flowchart LR
         cli["pazz CLI"]
         unlock["Unlock agent<br/>(holds the key in memory)"]
         broker["Broker<br/>(per agent session)"]
-        store[("Vault<br/>~/.pazz-store<br/>age files + signed manifest")]
+        store[("Git vault<br/>~/.pazz-store<br/>age files + signed manifest")]
         subgraph sandbox["Agent sandbox (Claude Code / Codex)"]
             agent["Coding agent"]
             cmd["Commands it runs<br/>pazz run -- npm test"]
         end
     end
     remote[("Git remote<br/>(e.g. private GitHub repo)")]
+    backend[("Or a backend store<br/>Vault, OpenBao, helper")]
 
     cli -- "decrypt / sign" --> unlock
     cli -- "read / write" --> store
@@ -51,6 +64,7 @@ flowchart LR
     agent --> cmd
     cmd -- "only route to secrets<br/>(unix socket)" --> broker
     store <-- "pazz sync<br/>(verified)" --> remote
+    broker -. "backend vault" .-> backend
 
     cmd -. "denied by the sandbox" .-x store
     cmd -. "refused: sandboxed caller" .-x unlock
@@ -59,11 +73,13 @@ flowchart LR
 | Component | Source | Role |
 |---|---|---|
 | CLI | `main.rs`, `cli.rs`, `ops.rs`, `admin.rs` | every command |
-| Store | `store.rs`, `manifest.rs` | paths, names, metadata, the signed manifest, the trust pin |
+| Store | `store.rs`, `manifest.rs` | paths, names, metadata, the signed manifest, the trust pin; routes a backend vault's reads and writes to its backend |
+| Backends | `backend.rs` | vaults in another store: the JSON helper protocol, a per-process cache, the built-in HashiCorp Vault / OpenBao KV v2 client |
 | Crypto | `crypto.rs` | age encryption, the passphrase-wrapped key, the Ed25519 signing key |
 | Unlock agent | `agent.rs` | holds the decrypted key for a TTL; decrypts and signs over a unix socket; refuses sandboxed callers |
-| Runner | `runner.rs` | `pazz run`: secrets as environment variables, output masking |
-| Broker | `broker.rs` | serves an agent that must not touch the vault: releases and stores secrets by policy |
+| Runner | `runner.rs` | `pazz run`: secrets as environment variables, output masked as it streams |
+| Broker | `broker.rs` | serves an agent that must not touch the vault: releases and stores secrets by policy; issues placeholders for host-tagged secrets |
+| Placeholder proxy | `proxy.rs` | token registry, the loopback `NAME_BASE_URL` port tunnelled to the broker, request rewrite, TLS to the tagged host, echo masking |
 | Launchers | `launch.rs` | `pazz claude` / `pazz codex`: sandbox configuration, a per-session broker, refusal of unsafe flags and settings |
 | Containers | `container.rs` | `pazz container` serves a dev container over the engine's exec pipe; `pazz relay` inside it |
 | Deployments | `deploy.rs` | machine keys for one folder (`deploy add/rm`); the sidecar and CI runner (`deploy serve/run`) with pinned signers |
@@ -74,6 +90,8 @@ flowchart LR
 | Background sync | `autosync.rs` | `pazz autosync`: a launchd job or systemd user timer running an unattended `sync --all` |
 
 ## Secrets at rest
+
+This is the default git vault. A backend vault keeps values elsewhere ([Backend vaults](#backend-vaults)).
 
 ```
 ~/.pazz-store/                       a git repo
@@ -126,7 +144,7 @@ sequenceDiagram
     A-->>P: plaintext (in memory)
     P->>C: start with DB_URL=… in its environment
     C-->>P: output
-    P-->>U: output with every value (and its base64, hex, URL and JSON forms) replaced by ***
+    P-->>U: output, streamed, with every value (and its base64, hex, URL and JSON forms) replaced by ***
 ```
 
 The secret is exported as an environment variable named after it (`db-url` becomes `DB_URL`). Names that would change how programs run, such as `PATH`, `LD_*`, `NODE_OPTIONS` or proxy and CA variables, are never exported.
@@ -162,7 +180,30 @@ What the agent can do through the broker: `run` (optionally `--only` some names)
 
 When the session ends, the broker stops. If the session unlocked the vault, the vault is locked again, so no access is left standing.
 
-In a dev container, `pazz container` serves the same broker over the container engine's `exec` pipe, with container paths mapped to the host ([dev-containers.md](dev-containers.md)). For agents without a sandbox, or for kernel-level separation, the same broker can serve an agent running as a separate OS user ([agent-isolation.md](agent-isolation.md)). If you start an agent directly, pazz still detects the session and applies best-effort guards: a reveal gate, scope confinement, protected environments and a PreToolUse hook. Those are guards against accidents and prompt injection, not a boundary.
+Inside another agent sandbox, such as nono, `pazz broker` serves the same way: the sandbox allows its socket and nothing else of pazz's ([sandboxed-agents.md](sandboxed-agents.md#inside-another-agent-sandbox)). In a dev container, `pazz container` serves the same broker over the container engine's `exec` pipe, with container paths mapped to the host ([dev-containers.md](dev-containers.md)). For agents without a sandbox, or for kernel-level separation, the same broker can serve an agent running as a separate OS user ([agent-isolation.md](agent-isolation.md)). If you start an agent directly, pazz still detects the session and applies best-effort guards: a reveal gate, scope confinement, protected environments and a PreToolUse hook. Those are guards against accidents and prompt injection, not a boundary.
+
+## Placeholders
+
+A secret tagged with `pazz tag NAME --host H` never enters an agent's sandbox. There are two ways it is swapped for the value on requests to `H`:
+
+- **Claude Code** (`pazz claude`): the broker withholds the secret (`--no-hosted`), and pazz passes it to Claude Code as a `mask` credential with `H` as its inject host. Claude Code's TLS-terminating sandbox proxy does the swap, as in the diagram above.
+- **Everyone else behind a broker** (Codex, `pazz broker`, deployment sidecars): the broker releases a random token instead of the value.
+
+```mermaid
+sequenceDiagram
+    participant C as Command (sandboxed)
+    participant R as pazz run (loopback port)
+    participant B as Broker (outside sandbox)
+    participant API as api.stripe.com
+    C->>R: GET $STRIPE_KEY_BASE_URL/v1/charges, Authorization: token
+    R->>B: tunnel over the broker socket
+    B->>B: token issued to this run? strict HTTP parse, no smuggling
+    B->>API: TLS to the tagged host only, token replaced by the value
+    API-->>B: response
+    B-->>C: response, any echo of the value masked
+```
+
+`OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set when those keys are placeholders, so the SDKs work unchanged. Tokens end with their `pazz run`. Dev containers get values: the relay carries one request per line, not a stream. Limits are in [SECURITY.md](../SECURITY.md#known-limitations).
 
 ## Deployments
 
@@ -185,6 +226,12 @@ sequenceDiagram
 ```
 
 Revoking (`pazz deploy rm`) removes the key and re-encrypts the folder. Details and examples: [deployed-agents.md](deployed-agents.md).
+
+## Backend vaults
+
+`pazz vault add NAME --backend vault|HELPER` makes a vault whose values live in another store: HashiCorp Vault or OpenBao through the built-in KV v2 client, or anything a helper program reaches through a JSON protocol on stdin and stdout. Everything above the store is unchanged: scopes, environments, protected environments, the broker, placeholders, masking and approvals. The store replaces what the git vault provides: values, versions, access control, audit, sign-in. There is nothing to unlock and nothing to sync, and the manifest, recipients and trust pin don't apply.
+
+The helper or built-in client runs in your account or in the broker, always outside the agent's sandbox, which denies pazz's config naming the backend. Protocol and setup: [backends.md](backends.md).
 
 ## Sync
 
@@ -218,6 +265,8 @@ The same secret changed differently on two machines is reported, never merged si
 | Key vs. other local users | 0700 directories, 0600 socket, peer checks | using your unlocked key |
 | Key and vault vs. a sandboxed agent | the agent's OS sandbox (deny-read, socket allow-list) and the unlock agent's sandbox check | reading the vault, the key or other projects; protected environments |
 | Host-tagged token vs. a sandboxed agent (Claude Code) | Claude Code's credential masking and TLS-terminating proxy | the token entering the sandbox at all |
+| Host-tagged token vs. an agent behind a broker (Codex, other sandboxes, sidecars) | pazz's placeholder proxy in the broker: issued tokens only, strict parsing, TLS to the tagged host only | the token entering the sandbox; sending it to another host |
+| Backend vault vs. a sandboxed agent | the helper or client runs outside the sandbox; pazz's config is denied | reaching the store or its credentials directly |
 | A folder vs. a deployment | age recipients per folder; no signing key; signers pinned in the token | reading other folders; changing the vault; a repo that signs in its own key |
 | Agent vs. other users' files | a separate OS user, with the broker (optional) | everything the kernel separates |
 | Values vs. an agent running unsandboxed as you | best-effort guards only | accidents and prompt injection, **not** a determined agent |
@@ -226,7 +275,7 @@ The same secret changed differently on two machines is reported, never merged si
 
 | Practice | Recommended by | How pazz applies it | What remains |
 |---|---|---|---|
-| Keep credentials outside the agent's security boundary; inject them through a proxy | Anthropic, [Securely deploying AI agents](https://code.claude.com/docs/en/agent-sdk/secure-deployment) (credential management, "the proxy pattern") | The broker runs outside the sandbox. Host-tagged tokens reach Claude Code only as `mask` credentials, which its proxy injects per host. | Values used through `pazz run` are inside the commands the agent starts. That is inherent to letting code use them. |
+| Keep credentials outside the agent's security boundary; inject them through a proxy | Anthropic, [Securely deploying AI agents](https://code.claude.com/docs/en/agent-sdk/secure-deployment) (credential management, "the proxy pattern") | The broker runs outside the sandbox. Host-tagged tokens reach Claude Code only as `mask` credentials, which its proxy injects per host, and every other broker client only as placeholders that pazz's proxy swaps. | Values used through `pazz run` are inside the commands the agent starts. That is inherent to letting code use them. |
 | Run agent commands in an OS sandbox with filesystem and network restrictions | Anthropic, [Sandboxing](https://code.claude.com/docs/en/sandboxing); OpenAI, [Codex agent approvals & security](https://developers.openai.com/codex/agent-approvals-security) | `pazz claude` and `pazz codex` always start the agent sandboxed (`failIfUnavailable`, no unsandboxed retries; a Codex permission profile). | Codex needs sandbox networking enabled to reach the broker socket. |
 | Deny reads of credential files, not only through tools but at the OS level | Anthropic, Sandboxing (`filesystem.denyRead`, `credentials.files`); OpenAI, [Codex config reference](https://developers.openai.com/codex/config-reference) (permission profiles, `"deny"`) | The vault, the config and the unlock sockets are denied in the sandbox. For Claude, `permissions.deny` also covers its file tools, which run outside the sandbox. | |
 | Keep secrets out of the agent's subprocess environment | Anthropic, Sandboxing (`credentials.envVars`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`); OpenAI, config reference (`shell_environment_policy`) | Secrets are injected per command by `pazz run`, never into the agent's session. Codex sessions set `ignore_default_excludes = false`. | |
@@ -256,4 +305,4 @@ The same secret changed differently on two machines is reported, never merged si
 - [OWASP Top 10 for LLM applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/).
 - Simon Willison, [The lethal trifecta for AI agents](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/).
 
-These documents change as the agents change. pazz was last checked against them, and end to end against Claude Code 2.1.323 and Codex 0.159.1, in November 2026 ([sandboxed-agents.md](sandboxed-agents.md#last-verified)).
+These documents change as the agents change. pazz was last checked against them, and end to end against Claude Code 2.1.325 and Codex 0.159.1, in November 2026 ([sandboxed-agents.md](sandboxed-agents.md#last-verified)).

@@ -13,6 +13,8 @@ pub struct Vault {
     pub store: PathBuf,
     pub identity: PathBuf,
     pub pubkey: PathBuf,
+    /// Values live in another store, reached through this backend; `store` is then unused.
+    pub backend: Option<crate::backend::Backend>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -47,6 +49,8 @@ pub struct ScopeAlias {
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct VaultCfg {
     pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<crate::backend::Backend>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -58,6 +62,15 @@ pub struct Bind {
 static CURRENT: Mutex<Option<Vault>> = Mutex::new(None);
 
 pub fn use_vault(v: Vault) {
+    // a vault in another store still keeps its sessions' settings and logs here, as a git vault does
+    #[cfg(unix)]
+    if v.backend.is_some()
+        && let Some(d) = v.identity.parent()
+        && !d.exists()
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d);
+    }
     #[cfg(unix)]
     private_dirs(&v);
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
@@ -162,6 +175,7 @@ pub fn build(name: &str, cfg: &VaultCfg) -> Vault {
         store,
         identity,
         pubkey,
+        backend: cfg.backend.clone(),
     }
 }
 

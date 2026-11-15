@@ -75,14 +75,23 @@ pub(crate) fn home_relative(p: &Path) -> String {
     }
 }
 
-/// Paths the agent's commands must never read: every vault's store and pazz's config and sockets.
+/// Paths the agent's commands must never read: every vault's store, pazz's config and sockets, and
+/// whatever a backend names as holding its store's credentials or data (a token file).
 fn private_paths() -> Result<Vec<PathBuf>> {
     let mut v: Vec<PathBuf> = Vec::new();
     for vt in vault::all()? {
-        for p in [
+        let mut ps = vec![
             vt.store,
             vt.identity.parent().context("bad identity path")?.to_path_buf(),
-        ] {
+        ];
+        if let Some(b) = &vt.backend {
+            ps.extend(
+                crate::backend::private(b)
+                    .with_context(|| format!("asking vault {}'s backend", vt.name))?
+                    .0,
+            );
+        }
+        for p in ps {
             let p = p.canonicalize().unwrap_or(p);
             if !v.contains(&p) {
                 v.push(p);
@@ -147,7 +156,9 @@ pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
 
 fn hosted_secrets(scope: &str) -> Result<Vec<Hosted>> {
     let mut out = Vec::new();
-    for (var, path) in runner::scope_entries(scope, scope)? {
+    let entries = runner::scope_entries(scope, scope)?;
+    store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
+    for (var, path) in entries {
         let hosts = store::read_meta(&path).hosts;
         if !hosts.is_empty() {
             out.push(Hosted {
@@ -703,6 +714,14 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     );
     eprintln!("  log           {}", home_relative(&log));
 
+    // a backend's credentials in this environment (a store token) stay out of the agent's
+    for vt in vault::all()? {
+        if let Some(b) = &vt.backend {
+            for e in crate::backend::private(b)?.1 {
+                c.env_remove(e);
+            }
+        }
+    }
     let status = c.spawn().and_then(|mut ch| {
         // the agent handles Ctrl-C itself; this process only has to outlive it and clean up
         unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };

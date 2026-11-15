@@ -37,7 +37,7 @@ linux() {
   step "Linux ($IMAGE in $(basename "$engine")): format, lint, tests"
   # source is mounted read-only and copied in; registry and build output live in a cached volume
   "$engine" run --rm -v "$ROOT":/src:ro -v pazz-ci-cache:/cache "$IMAGE" bash -euo pipefail -c '
-    apt-get -qq update >/dev/null && apt-get -qq install -y age expect >/dev/null
+    apt-get -qq update >/dev/null && apt-get -qq install -y age expect python3 curl >/dev/null
     rustup component add rustfmt clippy >/dev/null 2>&1
     useradd -m -u 1000 ci 2>/dev/null || true
     mkdir -p /cache && chown 1000:1000 /cache

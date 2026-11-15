@@ -122,6 +122,12 @@ pub fn check_not_rolled_back(m: &Manifest) -> Result<()> {
 
 /// The current, verified manifest of the selected vault.
 pub fn load() -> Result<Manifest> {
+    // a backend vault has no manifest: the store vouches for its own values
+    if crate::vault::current().backend.is_some() {
+        // but an unreachable store must be an error, never an empty vault
+        crate::backend::paths()?;
+        return Ok(Manifest::default());
+    }
     let dir = store::store_dir();
     if let Some((d, m)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         && *d == dir

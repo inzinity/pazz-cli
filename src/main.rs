@@ -2,6 +2,7 @@ mod admin;
 mod agent;
 #[cfg(unix)]
 mod autosync;
+mod backend;
 #[cfg(unix)]
 mod broker;
 mod cli;
@@ -229,6 +230,23 @@ fn run() -> Result<()> {
             envs::set(envs::select(cli.environment.as_deref(), &vault::cwd()?)?);
         }
     }
+    // the git vault's own machinery has nothing to work on in a vault kept in another store
+    let repo_only = match &cli.cmd {
+        Some(Cmd::Init { .. }) => Some("init"),
+        Some(Cmd::Fingerprint) => Some("fingerprint"),
+        Some(Cmd::History { .. }) => Some("history"),
+        Some(Cmd::Restore { .. }) => Some("restore"),
+        Some(Cmd::Git { .. }) => Some("git"),
+        Some(Cmd::Sync { all: false, .. }) => Some("sync"),
+        Some(Cmd::Trust { .. }) => Some("trust"),
+        Some(Cmd::Verify) => Some("verify"),
+        Some(Cmd::Resign { .. }) => Some("resign"),
+        Some(Cmd::Deploy { .. }) => Some("deploy"),
+        _ => None,
+    };
+    if let Some(what) = repo_only {
+        backend::refuse(what)?;
+    }
     match cli.cmd {
         None => ls(None),
         Some(Cmd::Init {
@@ -249,6 +267,10 @@ fn run() -> Result<()> {
             let ttl_d = parse_ttl(&ttl)?;
             let targets = if all { vault::all()? } else { vec![vault::current()] };
             for t in targets {
+                if t.backend.is_some() {
+                    eprintln!("{}: its store handles sign-in; nothing to unlock", t.name);
+                    continue;
+                }
                 vault::use_vault(t);
                 let id = store::load_identity()?;
                 agent::unlock(&id, ttl_d)?;
@@ -259,6 +281,13 @@ fn run() -> Result<()> {
         Some(Cmd::Lock { all }) => {
             let targets = if all { vault::all()? } else { vec![vault::current()] };
             for t in targets {
+                if t.backend.is_some() {
+                    eprintln!(
+                        "{}: nothing to lock; access goes with your sign-in to its store (revoke or log out there)",
+                        t.name
+                    );
+                    continue;
+                }
                 vault::use_vault(t);
                 let _ = agent::lock();
             }

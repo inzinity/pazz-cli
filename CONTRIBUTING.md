@@ -36,7 +36,7 @@ Tests create their own HOME, sockets, git remotes and vaults, and never touch yo
 
 GitHub CI (`.github/workflows/ci.yml`) runs only when a pull request to `main` is approved, or when started by hand. It adds the Windows build. Contributions are checked there before they merge.
 
-Changes that touch agents, containers, deployments or syncing also need the matching end-to-end check. Each one creates a throwaway vault and refuses to run if you already have one. Run them from a normal terminal, not from inside an agent:
+Changes that touch agents, placeholders, containers, deployments, syncing or backends also need the matching end-to-end check. Each one creates a throwaway vault and refuses to run if you already have one. Run them from a normal terminal, not from inside an agent:
 
 ```sh
 cargo build
@@ -44,6 +44,7 @@ scripts/e2e-agents.sh       # real Claude Code and Codex sessions
 scripts/e2e-container.sh    # a real dev container (podman or docker)
 scripts/e2e-deploy.sh       # a real sidecar + agent pair, and the Kubernetes pod (podman kube play)
 scripts/e2e-sync.sh         # several machines: fingerprints, sync summary, autosync with the real scheduler
+scripts/e2e-backend.sh      # a vault in a real OpenBao dev server (brew install openbao), with placeholders
 ```
 
 When a change alters what the README demo shows, re-record it with `docs/demo/record.sh` (needs `vhs` and a logged-in Claude Code); it uses a throwaway vault the same way.
@@ -57,9 +58,10 @@ Add tests to the file that matches the area you changed:
 | Environments | `tests/envs.rs` |
 | Agent guards | `tests/guards.rs` |
 | Sync and integrity | `tests/rollback.rs` |
-| Broker | `tests/broker.rs` |
+| Broker, placeholders | `tests/broker.rs` |
 | `pazz claude` / `pazz codex` | `tests/launch.rs` |
 | `pazz deploy` | `tests/deploy.rs` |
+| Backend vaults, helper protocol | `tests/backend.rs` (and `scripts/e2e-backend.sh` with a real OpenBao) |
 | `pazz container`, relay | `tests/container.rs` (and `scripts/e2e-container.sh` with a real engine) |
 | import, request, scan, prompt guard, needs, expiry and exposure, doctor, history | `tests/features.rs` |
 | Security regressions | `tests/audit.rs` |

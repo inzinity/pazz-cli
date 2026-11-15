@@ -8,7 +8,8 @@ Start with the [README](../README.md). It covers installing pazz, the quick star
 
 | Guide | Read it when |
 |---|---|
-| [Sandboxed agent sessions](sandboxed-agents.md) | You run Claude Code or Codex on your own machine: `pazz claude`, `pazz codex`. |
+| [Sandboxed agent sessions](sandboxed-agents.md) | You run Claude Code or Codex on your own machine (`pazz claude`, `pazz codex`), want API keys as [placeholders](sandboxed-agents.md#placeholders), or run the agent in [another sandbox](sandboxed-agents.md#inside-another-agent-sandbox) such as nono. |
+| [Vaults in another secrets store](backends.md) | Your values live in HashiCorp Vault, OpenBao or another server, and pazz fronts it for agents: `pazz vault add --backend`. |
 | [Dev containers](dev-containers.md) | You work inside a dev container on macOS, Linux or Windows (WSL2): `pazz container`. |
 | [Deployed agents and CI](deployed-agents.md) | An agent or job runs without you, on a server, in Kubernetes, in CI or in a cloud dev environment: `pazz deploy`. |
 | [Separate OS user](agent-isolation.md) | You want kernel-level user separation, or your agent has no sandbox: `pazz broker`. |
@@ -17,8 +18,8 @@ Start with the [README](../README.md). It covers installing pazz, the quick star
 
 | Document | What's in it |
 |---|---|
-| [Architecture](architecture.md) | Components, data flows and trust boundaries, with diagrams; how each goal is met; the best practices followed, with sources. |
-| [Agents and credentials: the 2026 norm](agents-and-credentials-2026.md) | What has become standard practice, how pazz compares with 1Password and Infisical, and the roadmap. |
+| [Architecture](architecture.md) | Goals, components, data flows (including placeholders and backend vaults) and trust boundaries, with diagrams; the best practices followed, with sources. |
+| [Agents and credentials: the 2026 norm](agents-and-credentials-2026.md) | What has become standard practice, how pazz compares with 1Password, Infisical and Doppler, and the roadmap. |
 
 ## Security
 

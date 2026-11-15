@@ -161,12 +161,40 @@ pub fn file(path: &str) -> PathBuf {
     store_dir().join(format!("{path}.age"))
 }
 
+/// Reads these entries' values and metadata in one go where that saves round trips (a backend).
+pub fn prefetch(paths: &[&str]) -> Result<()> {
+    if on_backend() {
+        crate::backend::prefetch(&paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
+    }
+    Ok(())
+}
+
+/// Reads these entries' metadata now, failing if the store can't say: whether a secret is host-tagged
+/// decides whether an agent gets it as a placeholder.
+pub fn prefetch_meta(paths: &[&str]) -> Result<()> {
+    if on_backend() {
+        crate::backend::prefetch_meta(&paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
+    }
+    Ok(())
+}
+
+fn on_backend() -> bool {
+    crate::vault::current().backend.is_some()
+}
+
 pub fn exists(path: &str) -> bool {
+    if on_backend() {
+        return crate::backend::paths().is_ok_and(|p| p.iter().any(|x| x == path));
+    }
     // symlink_metadata: a symlinked entry (from a hostile remote) is never treated as a secret
     fs::symlink_metadata(file(path)).is_ok_and(|m| m.is_file())
 }
 
 pub fn is_dir(path: &str) -> bool {
+    if on_backend() {
+        let d = format!("{path}/");
+        return crate::backend::paths().is_ok_and(|p| path.is_empty() || p.iter().any(|x| x.starts_with(&d)));
+    }
     store_dir().join(path).is_dir()
 }
 
@@ -266,6 +294,9 @@ pub fn set_pin() -> Result<()> {
 
 /// A missing pin is only acceptable for an empty store; otherwise someone must review and `pazz trust`.
 pub fn pin_matches() -> bool {
+    if on_backend() {
+        return true;
+    }
     match read_pin() {
         Some(p) => p.digest == digest(&trust_files()),
         None => disk_entries("").is_empty(),
@@ -296,6 +327,10 @@ pub fn trust_diff() -> Vec<String> {
 /// Who can read (`.age-recipients`) and who can write (`.pazz-signers`) are trust decisions. If either
 /// changes outside pazz (e.g. a pull from a compromised remote), refuse to use the store until reviewed.
 pub fn check_pin() -> Result<()> {
+    // the store keeps its own access rules; there are no recipient files to pin
+    if on_backend() {
+        return Ok(());
+    }
     if !pin_matches() {
         bail!(
             "who can read or sign this vault (or its .gitattributes) changed since you last trusted it, or it was never trusted on this machine. Run `pazz trust` to see exactly what changed"
@@ -556,6 +591,9 @@ impl Drop for VaultLock {
 }
 
 pub fn write(path: &str, plaintext: &[u8]) -> Result<()> {
+    if on_backend() {
+        return crate::backend::put(path, plaintext);
+    }
     let _lock = vault_lock();
     let ct = crypto::encrypt(&recipients_for(path)?, plaintext)?;
     let f = file(path);
@@ -578,6 +616,9 @@ pub fn write(path: &str, plaintext: &[u8]) -> Result<()> {
 }
 
 pub fn remove(path: &str) -> Result<()> {
+    if on_backend() {
+        return crate::backend::delete(path);
+    }
     let _lock = vault_lock();
     remove_many(&[path.to_string()])
 }
@@ -587,6 +628,12 @@ pub fn remove_dir(prefix: &str) -> Result<()> {
     let _lock = vault_lock();
     if prefix.is_empty() {
         bail!("refusing to remove the whole vault");
+    }
+    if on_backend() {
+        for p in all_secrets(prefix) {
+            crate::backend::delete(&p)?;
+        }
+        return Ok(());
     }
     // the folder may hold its own recipient list: removing it is your change, not a stranger's
     let trusted = pin_matches();
@@ -655,6 +702,9 @@ fn reject_symlinks(path: &Path) -> Result<()> {
 }
 
 pub fn read(path: &str) -> Result<Zeroizing<Vec<u8>>> {
+    if on_backend() {
+        return Ok(Zeroizing::new(crate::backend::get(path)?.as_bytes().to_vec()));
+    }
     let ct = verify_entry(path)?;
     decrypt(&ct)
 }
@@ -726,6 +776,9 @@ pub fn decrypt(ct: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 
 /// Secret files on disk under `prefix`, trusted or not.
 pub fn disk_entries(prefix: &str) -> Vec<String> {
+    if on_backend() {
+        return all_secrets(prefix);
+    }
     let root = store_dir();
     let base = if prefix.is_empty() {
         root.clone()
@@ -749,6 +802,15 @@ pub fn disk_entries(prefix: &str) -> Vec<String> {
 
 /// Entries under `prefix` that the signed manifest vouches for and that exist on disk.
 pub fn all_secrets(prefix: &str) -> Vec<String> {
+    if on_backend() {
+        let under = |p: &str| prefix.is_empty() || p.starts_with(&format!("{prefix}/"));
+        return crate::backend::paths()
+            .map(|v| v.into_iter().filter(|p| under(p)).collect())
+            .unwrap_or_else(|e| {
+                eprintln!("[pazz] {e:#}");
+                Vec::new()
+            });
+    }
     let Ok(m) = manifest::load() else {
         return Vec::new();
     };
@@ -892,6 +954,16 @@ pub struct Meta {
     pub exposed: String,
 }
 
+impl Meta {
+    pub fn is_empty(&self) -> bool {
+        self.keywords.is_empty()
+            && self.description.is_empty()
+            && self.hosts.is_empty()
+            && self.expires.is_empty()
+            && self.exposed.is_empty()
+    }
+}
+
 /// Days since 1970-01-01 of a `YYYY-MM-DD` date.
 pub fn parse_date(s: &str) -> Option<i64> {
     let mut it = s.splitn(3, '-').map(|p| p.parse::<i64>().ok());
@@ -964,6 +1036,9 @@ pub fn meta_file(path: &str) -> PathBuf {
 
 /// Metadata only counts if the entry's signature covers it; tampered metadata reads as empty.
 pub fn read_meta(path: &str) -> Meta {
+    if on_backend() {
+        return crate::backend::meta_get(path);
+    }
     if verify_entry(path).is_err() {
         return Meta::default();
     }
@@ -974,6 +1049,9 @@ pub fn read_meta(path: &str) -> Meta {
 }
 
 pub fn write_meta(path: &str, meta: &Meta) -> Result<()> {
+    if on_backend() {
+        return crate::backend::meta_put(path, meta);
+    }
     let _lock = vault_lock();
     reject_symlinks(&meta_file(path))?;
     let bytes = if meta.keywords.is_empty()

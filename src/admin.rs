@@ -134,18 +134,52 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
         guard::require_human("vault")?;
     }
     match cmd {
-        VaultCmd::Add { name, path } => {
+        VaultCmd::Add {
+            name,
+            path,
+            backend,
+            backend_args,
+        } => {
             vault::validate_name(&name)?;
             if vault::load()?.vaults.contains_key(&name) {
                 bail!("vault {name} already exists");
             }
-            vault::register(&name, vault::VaultCfg { path })?;
-            eprintln!("registered {name}; create it with `pazz init --vault {name}`");
+            let backend = backend
+                .map(|c| crate::backend::resolve_command(&c))
+                .transpose()?
+                .map(|command| crate::backend::Backend {
+                    command,
+                    args: backend_args,
+                });
+            if let Some(b) = &backend {
+                // reach the store once now, so a wrong address or a missing sign-in shows here
+                vault::use_vault(vault::build(
+                    &name,
+                    &vault::VaultCfg {
+                        path: None,
+                        backend: Some(b.clone()),
+                    },
+                ));
+                let caps = crate::backend::caps()?;
+                let n = crate::backend::paths()?.len();
+                vault::register(&name, vault::VaultCfg { path: None, backend })?;
+                eprintln!(
+                    "registered {name}: {n} secrets in its store, {}{}; bind a directory with `pazz bind <dir> {name}`",
+                    if caps.write { "read-write" } else { "read-only" },
+                    if caps.meta { ", with metadata" } else { "" }
+                );
+            } else {
+                vault::register(&name, vault::VaultCfg { path, backend: None })?;
+                eprintln!("registered {name}; create it with `pazz init --vault {name}`");
+            }
         }
         VaultCmd::Ls => {
             let cfg = vault::load()?;
             for v in vault::all()? {
-                println!("{}  {}", v.name, v.store.display());
+                match &v.backend {
+                    Some(b) => println!("{}  backend {} {}", v.name, b.command, b.args.join(" ")),
+                    None => println!("{}  {}", v.name, v.store.display()),
+                }
                 for b in cfg.bind.iter().filter(|b| b.vault == v.name) {
                     println!("  bound: {}", b.path);
                 }
@@ -340,6 +374,10 @@ pub fn sync(all: bool, prefer: Option<Side>) -> Result<()> {
     let mut failed = Vec::new();
     for t in targets {
         let name = t.name.clone();
+        if t.backend.is_some() {
+            // its store keeps every machine current by itself
+            continue;
+        }
         vault::use_vault(t);
         if !store::store_dir().join(".git").exists() {
             eprintln!("{name}: not a git repository; nothing to sync");

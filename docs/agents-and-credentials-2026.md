@@ -9,7 +9,7 @@ Over 2025 and 2026, coding agents went from autocomplete to processes that run c
 **1. The agent never holds the secret.** The strongest pattern is for an agent never to see, store or transmit a credential. The real credential is attached outside the agent, at the network boundary or in a process the agent doesn't control:
 - a credential proxy (Anthropic's "proxy pattern", Claude Code's credential masking, Infisical Agent Vault);
 - a tool or MCP server that makes the authenticated call;
-- the vendor's own injection channel (1Password for Claude, 1Password's Codex integration).
+- the vendor's own injection channel (1Password Environments, 1Password for Claude, 1Password's Codex integration).
 
 What the agent holds is a placeholder, a session token for the proxy, or nothing.
 
@@ -44,21 +44,21 @@ When a short-lived credential leaks, it is worth little.
 
 ## How the main tools compare
 
-| | pazz | 1Password (Claude, Codex) | Infisical Agent Vault | `op run` / `doppler run` / `infisical run` |
+| | pazz | 1Password (Environments, Claude, Codex) | Infisical Agent Vault | `op run` / `doppler run` / `infisical run` |
 |---|---|---|---|---|
-| Where secrets live | git repo you own, age-encrypted, signed manifest | 1Password cloud | Infisical (cloud or self-hosted) | the vendor's store |
-| Agent never holds HTTP tokens | Claude Code: yes (masked, injected per host). Codex: no | yes (injected by 1Password) | yes, any agent (proxy via `HTTPS_PROXY`) | no |
+| Where secrets live | by default a git repo you own, age-encrypted, signed manifest; or HashiCorp Vault, OpenBao or another store pazz fronts | 1Password cloud | Infisical (cloud or self-hosted) | the vendor's store |
+| Agent never holds HTTP tokens | yes, host-tagged tokens: Claude Code's proxy, or pazz's broker for Codex, other sandboxes and sidecars (not yet in dev containers) | yes (injected by 1Password) | yes, any agent (proxy via `HTTPS_PROXY`) | no |
 | Values reach code per command | yes (`pazz run`) | yes (Codex MCP) | not the focus | yes |
 | OS sandbox set up for you | yes (`pazz claude`, `pazz codex`) | no (relies on the agent) | no (relies on the agent) | no |
 | Dev containers | yes (`pazz container`; key stays on the host) | via the vendor's CLI in the container | yes (proxy) | yes (CLI in the container) |
 | Deployed agents and CI | yes (`pazz deploy`: one folder, read-only, pinned signers) | yes (service accounts) | yes | yes (service tokens) |
-| Teams and enterprise administration | small teams via git; no SSO or central policy | yes | yes | yes |
+| Teams and enterprise administration | small teams via git; or front the team's store, whose SSO and policy apply | yes | yes | yes |
 | Scope | per directory, per environment; `prod` protected | per item or environment | per service and vault | per project or config |
 | Standing access | per session if `pazz` unlocked it; otherwise the unlock TTL | per-session approval (biometric) | per session, expiring token | while the CLI is signed in |
 | Agent can create and store secrets | yes, never seeing stored values | yes (Codex MCP) | not the focus | no |
-| Tamper and rollback detection | signed manifest, verified sync | vendor-side | vendor-side | vendor-side |
-| Offline, no account | yes | no | self-hosted only | no |
-| Recover without the tool | yes, plain age files | export | export | export |
+| Tamper and rollback detection | git vault: signed manifest, verified sync; backend vault: the store's | vendor-side | vendor-side | vendor-side |
+| Offline, no account | yes (git vault) | no | self-hosted only | no |
+| Recover without the tool | yes, plain age files (git vault) | export | export | export |
 | Independent audit | **no** | yes (vendor) | yes (vendor) | yes (vendor) |
 | Cost | free, open source | subscription | open source; hosted plans | subscription or self-hosted |
 
@@ -70,7 +70,7 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 
 | Norm | pazz | Status |
 |---|---|---|
-| 1. The agent never holds the secret | Host-tagged tokens are masked in Claude Code sessions and injected only on requests to their hosts. Stored values return through the broker only to the command `pazz run` starts. | **Met for Claude Code**; Codex gets values through `pazz run` |
+| 1. The agent never holds the secret | Host-tagged HTTP tokens reach agents only as placeholders, swapped for the value on requests to their hosts: by Claude Code's proxy, or by pazz's broker for Codex, other sandboxes and deployment sidecars. Other values return through the broker only to the command `pazz run` starts. | **Met for HTTP tokens**, except in dev containers; database URLs and signing keys reach the command |
 | 2. Per-command injection | `pazz run` puts values into one command's environment and masks them in its output. | **Met** |
 | 3. OS sandbox, OS-level deny | `pazz claude` / `pazz codex` always start sandboxed: the vault, key, config and sockets are denied; the unlock agent refuses sandboxed callers. pazz refuses flags and settings that would open the sandbox. In dev containers, the container is the boundary, and the key never enters it. | **Met** |
 | 4. Least privilege | Directory scopes; environments with `prod` protected; each session's broker serves one project, and only to that session's processes. | **Met** |
@@ -78,7 +78,7 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 | 6. Short-lived credentials | pazz stores what providers issue, so store scoped or short-lived keys where providers offer them. Deployment tokens are scoped to one folder, read-only, and expire (90 days by default), though the expiry is enforced by pazz rather than by the key. | **Partly met** |
 | 7. Assume prompt injection | Boundaries are enforced by the OS sandbox and the broker. The hook and `AGENTS.md` text are conveniences, not controls. | **Met** |
 | 8. No secrets in transcripts; audit trail | Only `run` returns values, to its command, and its output is masked (best effort); the broker log records names. The real-agent end-to-end check scans transcripts for values. | **Met** |
-| 9. Recoverable and portable | Plain age files in your git repo; recovery without pazz is tested in CI. | **Met** |
+| 9. Recoverable and portable | By default plain age files in your git repo, with recovery without pazz tested in CI; or values stay in the store you already run. | **Met** |
 | 10. Secrets never typed into the chat | `pazz request` lets the agent ask for a value through a dialog it can't read; `pazz import` moves `.env` files without the agent reading them; a prompt guard stops pasted credentials. | **Met**; under Codex the prompt guard runs once you trust pazz's hooks |
 | 11. Find what already leaked | `pazz scan` searches files, staged changes and agent transcripts for the actual stored values. | **Met** |
 
@@ -86,7 +86,7 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 
 In the order they'd add most:
 1. **An independent security audit.** [AUDIT.md](AUDIT.md) is the package.
-2. **Placeholders for every agent.** A pazz credential proxy that works through `HTTPS_PROXY`, like Infisical Agent Vault. Codex sessions would then never hold HTTP tokens either. It's deferred until after the audit, because a TLS-intercepting proxy is the largest new attack surface pazz could add. Until then, if you use Codex and already run Infisical or 1Password, their proxies can carry the HTTP tokens while pazz handles the rest.
+2. **Placeholders in dev containers.** Carry the placeholder proxy over the container relay, so containers stop receiving host-tagged values.
 3. **Touch ID for approvals.** `--confirm` asks in a dialog today; a biometric check would make an approval impossible to fake from the desktop.
 
 ## Sources

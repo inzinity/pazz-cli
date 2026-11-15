@@ -42,11 +42,12 @@ Sleep 1s
 Type "pazz import && rm .env      # move them into the encrypted vault"
 Enter
 Wait
-Sleep 2s
-Type "pazz ls"
+Sleep 3s
+Type "pazz tag stripe-key --host api.stripe.com   # agents get only a placeholder"
 Enter
 Wait
-Sleep 1500ms
+Type "clear"
+Enter
 
 Type "pazz run -- ./migrate.sh     # commands get the values, output is masked"
 Enter

@@ -667,7 +667,9 @@ pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
     check_destinations(dests.iter().map(|d| ("", d.as_str())), force)?;
     for ((_, pt, meta), d) in items.iter().zip(&dests) {
         store::write(d, pt)?;
-        store::write_meta(d, meta)?;
+        if !meta.is_empty() {
+            store::write_meta(d, meta)?;
+        }
     }
     store::commit(&format!("import from vault {}", sv.name));
     if remove {
@@ -729,7 +731,11 @@ pub fn transfer_within(from: &str, to: &str, remove: bool, force: bool) -> Resul
     for (s, d) in &pairs {
         let pt = store::read(s)?;
         store::write(d, &pt)?;
-        store::write_meta(d, &store::read_meta(s))?;
+        let m = store::read_meta(s);
+        // a store without metadata has none to carry over, and would refuse the write
+        if !m.is_empty() {
+            store::write_meta(d, &m)?;
+        }
     }
     if remove {
         for (s, _) in &pairs {

@@ -4,7 +4,7 @@ Material for an external security review. [architecture.md](architecture.md) giv
 
 ## Scope
 
-In scope: everything under `src/`, the on-disk and on-wire formats below, the CLI's behaviour as a security boundary, and the claims in `README.md`, `SECURITY.md` and `docs/` (especially `sandboxed-agents.md`, `dev-containers.md`, `deployed-agents.md` and `agent-isolation.md`).
+In scope: everything under `src/`, the reference helper in `contrib/backends/`, the on-disk and on-wire formats below, the CLI's behaviour as a security boundary, and the claims in `README.md`, `SECURITY.md` and `docs/` (especially `sandboxed-agents.md`, `backends.md`, `dev-containers.md`, `deployed-agents.md` and `agent-isolation.md`).
 
 Out of scope: the `age`, `ed25519-dalek`, `sha2`, `interprocess`, `rustls` and `webpki-roots` crates themselves (but not how pazz uses them), Windows (not supported for security purposes), and the user's git host.
 
@@ -19,6 +19,7 @@ scripts/e2e-agents.sh        # real Claude Code and Codex sessions; run from a n
 scripts/e2e-container.sh     # a real dev container
 scripts/e2e-deploy.sh        # a real deployment sidecar and agent
 scripts/e2e-sync.sh          # several machines: fingerprint trust, sync summary, autosync
+scripts/e2e-backend.sh       # a vault in a real OpenBao dev server, with placeholders
 ```
 
 Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and broker.
@@ -36,6 +37,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `container.rs` | `pazz container` (host) and `pazz relay` (container): exec-pipe transport, mount mapping, lifecycle | path mapping, untrusted frames, cleanup |
 | `deploy.rs` | machine keys for one folder, token format, pinned signers, sidecar and CI runner | key scope, trust pinning, revocation |
 | `peer.rs` | who is on the other end of a socket: sandboxed or not (audit token / namespaces), process ancestry | sandbox detection, session binding |
+| `backend.rs` | vaults in another store: helper protocol, per-process cache, built-in Vault/OpenBao KV v2 client | name validation of listed paths, helper invocation, plain-http restriction, cache across vaults |
 | `proxy.rs` | placeholders: token registry, loopback port tunnelled to the broker, request rewrite, TLS to the tagged host, echo masking | token checks, header injection, host pinning, request smuggling |
 | `runner.rs` | `pazz run`: env injection, env-name denylist, output masking | injection, masking |
 | `guard.rs` | agent-session detection, reveal gate, PreToolUse hook, installers | best-effort controls |
@@ -85,6 +87,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 9. Can a process inside a dev container, which controls everything the relay sends, reach secrets outside its project, a protected environment, or the host's key, through `pazz container`? See `docs/dev-containers.md` and `scripts/e2e-container.sh`.
 10. Can a deployment (holding its token and a checkout it doesn't control) read outside its folder, change the vault, or be made to trust content its pinned signers didn't sign? Can anyone without the token get anything from its sidecar beyond what the socket's reach allows? See `docs/deployed-agents.md` and `tests/deploy.rs`.
 11. Through pazz's placeholder proxy (`proxy.rs`), can a sandboxed command get the value, send it to a host other than the tagged one (request smuggling, absolute or odd request targets, header injection, redirects, DNS tricks), or use the loopback port without a token the broker issued? Can another local user's process use it?
+12. For a backend vault (`backend.rs`), can a store or helper that lists hostile names, returns oversized or malformed responses, or fails mid-request make pazz release something outside the scope, treat an error as an empty vault, or leak values or the store's credentials into logs or the sandbox? Is the plain-`http://` restriction of the built-in client sound? See `docs/backends.md`, `tests/backend.rs` and `scripts/e2e-backend.sh`.
 
 ## Status
 

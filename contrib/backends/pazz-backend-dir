@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""A pazz backend helper that keeps secrets as files in a directory.
+
+It is the reference for writing a helper for your own secrets server: read one JSON request from
+stdin, write one JSON response to stdout, and on failure exit non-zero with a message on stderr.
+Replace the file operations with calls to your server. See docs/backends.md for the protocol.
+
+    pazz vault add local --backend /path/to/pazz-backend-dir --backend-arg ~/secrets-dir
+"""
+import json
+import os
+import sys
+
+
+def main():
+    root = os.path.expanduser(sys.argv[1]) if len(sys.argv) > 1 else sys.exit("usage: pazz-backend-dir DIR")
+    req = json.load(sys.stdin)
+    op = req.get("op")
+
+    def file(path, kind="value"):
+        # pazz validates names before sending them; refuse anything that would leave the root anyway
+        parts = path.split("/")
+        if any(p in ("", ".", "..") for p in parts):
+            sys.exit(f"bad path {path!r}")
+        return os.path.join(root, *parts) + "." + kind
+
+    def read(path, kind):
+        try:
+            with open(file(path, kind), encoding="utf-8") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+
+    def write(path, kind, text):
+        f = file(path, kind)
+        os.makedirs(os.path.dirname(f), mode=0o700, exist_ok=True)
+        fd = os.open(f + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(text)
+        os.replace(f + ".tmp", f)
+
+    if op == "hello":
+        # the directory holds the values in plain text: agents' sandboxes must not reach it
+        out = {"version": 1, "write": True, "meta": True,
+               "private_paths": [os.path.abspath(root)], "private_env": ["VAULT_TOKEN"]}
+    elif op == "list":
+        paths = []
+        for d, _, files in os.walk(root):
+            for n in files:
+                if n.endswith(".value"):
+                    rel = os.path.relpath(os.path.join(d, n[: -len(".value")]), root)
+                    paths.append(rel.replace(os.sep, "/"))
+        out = {"paths": sorted(paths)}
+    elif op == "get":
+        out = {"values": {p: v for p in req["paths"] if (v := read(p, "value")) is not None}}
+    elif op == "put":
+        write(req["path"], "value", req["value"])
+        out = {}
+    elif op == "delete":
+        for kind in ("value", "meta"):
+            try:
+                os.remove(file(req["path"], kind))
+            except FileNotFoundError:
+                pass
+        out = {}
+    elif op == "meta-get":
+        out = {"meta": {p: json.loads(m) for p in req["paths"] if (m := read(p, "meta")) is not None}}
+    elif op == "meta-put":
+        write(req["path"], "meta", json.dumps(req["meta"]))
+        out = {}
+    else:
+        sys.exit(f"unknown request {op!r}")
+    json.dump(out, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()

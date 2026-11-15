@@ -24,12 +24,15 @@ No release yet. What exists now:
 - `pazz claude` and `pazz codex`: the agent in its own OS sandbox, with a per-session broker as the only way to secrets. The sandbox denies the vault, key, config and unlock sockets; unsafe flags and settings files are refused; a vault the session unlocked is locked again when it ends.
 - `--allow-env`, `--allow-protected` (one session, run only, each release approved) and `--confirm` (approve each release in a dialog).
 - Host-tagged secrets (`pazz tag --host`) are placeholders for agents. Claude Code's proxy swaps them for the value on requests to those hosts. For Codex, `pazz broker` and deployment sidecars pazz's broker does it: `pazz run` serves `NAME_BASE_URL` (and `OPENAI_BASE_URL`/`ANTHROPIC_BASE_URL`) on a loopback port tunnelled to the broker, which sends each request over TLS to the tagged host only. `insert` and `import` suggest `--host` for recognisable API keys.
-- Works inside other agent sandboxes that allow the broker socket (verified with nono).
+- Works inside other agent sandboxes that allow the broker socket: `pazz broker` plus `PAZZ_BROKER` (verified with nono).
 - Through the broker an agent can `run`, `ls`, `find`, `info`, `needs`, `generate`, `insert`, `request`, `import`, `tag` and `rm` in its directory's scope; only `run` returns values, to its command.
 - The unlock agent refuses sandboxed callers (audit token on macOS, `no_new_privs` and namespaces on Linux).
 - Prompt guard: a `UserPromptSubmit` hook stops a message containing a credential.
 - `pazz broker`: an agent running as a separate OS user gets only the scopes of `--allow` directories.
 - Best-effort guards for unsandboxed agents: `pazz guard claude|codex`, `pazz hook`, `pazz agent-docs`, a reveal gate and scope confinement.
+
+### Vaults in another store
+- `pazz vault add NAME --backend vault|HELPER`: a vault whose values live in HashiCorp Vault or OpenBao (built-in KV v2 client) or any store reached by a helper speaking pazz's JSON protocol (`docs/backends.md`, reference helper in `contrib/backends`). Scopes, environments, protected environments, the sandbox and broker, placeholders and approvals work unchanged; the store owns values, versions, access and audit.
 
 ### Containers and deployments
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.
@@ -38,5 +41,5 @@ No release yet. What exists now:
 ### Project
 - Releases: GitHub pre-releases (macOS and static Linux binaries with build-provenance attestations) and a Homebrew tap.
 - Local CI (`scripts/ci.sh`, `.githooks/pre-push`); GitHub CI on approved pull requests adds the Windows build.
-- End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`. Last verified against Claude Code 2.1.325, Codex 0.159.1 and nono 0.82.
+- End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`, `e2e-backend.sh`. Last verified against Claude Code 2.1.325, Codex 0.159.1 and nono 0.82.
 - Licensed under MIT OR Apache-2.0.

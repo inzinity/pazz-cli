@@ -46,9 +46,6 @@ pub struct Req {
     /// `run --only`: release just these
     #[serde(default)]
     pub only: Vec<String>,
-    /// `revoke`: placeholders of a finished run
-    #[serde(default)]
-    pub tokens: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -315,15 +312,6 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
         {
             Ok(req) if req.op == "proxy" => return proxy(conn, policy),
-            Ok(req) if req.op == "revoke" => {
-                if let Some(reg) = &policy.placeholders {
-                    reg.revoke(&req.tokens);
-                }
-                Ok(Resp {
-                    ok: true,
-                    ..Default::default()
-                })
-            }
             Ok(req) => answer(&format!("uid {uid}"), req, policy),
             Err(e) => Err(e),
         }
@@ -336,17 +324,31 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         err: format!("{e:#}"),
         ..Default::default()
     });
+    let tokens: Vec<String> = resp.placeholders.iter().map(|p| p.token.clone()).collect();
     let mut out = Zeroizing::new(serde_json::to_string(&resp)?);
     out.push('\n');
-    conn.write_all(out.as_bytes())?;
+    let sent = conn.write_all(out.as_bytes());
+    // placeholders live exactly as long as the run they were issued to: it keeps this connection
+    // open, and however it ends (exit, Ctrl-C, kill -9) the connection closes and they're revoked
+    if let (Some(reg), false) = (policy.placeholders.clone(), tokens.is_empty()) {
+        if sent.is_err() {
+            reg.revoke(&tokens);
+        } else {
+            std::thread::spawn(move || {
+                let _ = conn.set_read_timeout(None);
+                let mut buf = [0u8; 64];
+                while matches!(conn.read(&mut buf), Ok(n) if n > 0) {}
+                reg.revoke(&tokens);
+            });
+        }
+    }
+    sent?;
     Ok(())
 }
 
 /// A connection from `pazz run`'s local port: accepted, then served on its own thread so a slow
 /// upstream never holds up other requests.
 fn proxy(mut conn: UnixStream, policy: &Policy) -> Result<()> {
-    use crate::proxy::{ACTIVE, MAX_ACTIVE};
-    use std::sync::atomic::Ordering;
     let refuse = |conn: &mut UnixStream, why: &str| -> Result<()> {
         let r = Resp {
             ok: false,
@@ -363,16 +365,15 @@ fn proxy(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     if let Err(e) = crate::deploy::serving_still_valid() {
         return refuse(&mut conn, &format!("{e:#}"));
     }
-    if ACTIVE.fetch_add(1, Ordering::SeqCst) >= MAX_ACTIVE {
-        ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    let Some(slot) = crate::proxy::Slot::take() else {
         return refuse(&mut conn, "too many requests in flight; try again");
-    }
+    };
     conn.write_all(b"{\"ok\":true}\n")?;
     std::thread::spawn(move || {
+        let _slot = slot;
         if let Err(e) = crate::proxy::serve(conn, &reg) {
             eprintln!("[pazz broker] placeholder request: {e:#}");
         }
-        ACTIVE.fetch_sub(1, Ordering::SeqCst);
     });
     Ok(())
 }
@@ -380,8 +381,10 @@ fn proxy(mut conn: UnixStream, policy: &Policy) -> Result<()> {
 /// Decides one request. `who` names the caller in the log. Shared by the local socket and the
 /// container relay, so both enforce exactly the same rules.
 pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
-    // a store may have changed since the last request: rotated, removed or newly tagged
+    // the vault may have changed since the last request: written by you, pulled by a sync,
+    // rotated or newly tagged in another store
     crate::backend::invalidate();
+    crate::manifest::invalidate();
     if let Some(folder) = &policy.fixed {
         return answer_fixed(who, &req, folder, policy);
     }
@@ -491,15 +494,19 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             })
         }
         // the variables `env` would release, without values: for `pazz needs`
-        "names" => Ok(Resp {
-            ok: true,
-            names: runner::scope_entries(&scope, &floor)?
-                .into_iter()
-                .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
-                .map(|(k, _)| k)
-                .collect(),
-            ..Default::default()
-        }),
+        "names" => {
+            let all = runner::scope_entries(&scope, &floor)?;
+            store::prefetch_meta(&all.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
+            Ok(Resp {
+                ok: true,
+                names: all
+                    .into_iter()
+                    .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
+                    .map(|(k, _)| k)
+                    .collect(),
+                ..Default::default()
+            })
+        }
         "ls" => Ok(Resp {
             ok: true,
             names: store::all_secrets(&scope),
@@ -553,6 +560,13 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             crate::envs::check_shared_write(&t)?;
             if store::exists(&t) && !req.force {
                 bail!("{} exists (use -f to overwrite)", guard::clean(&t));
+            }
+            // another store may keep no earlier version to go back to
+            if store::exists(&t) && vault::current().backend.is_some() {
+                bail!(
+                    "replacing a value in {}'s store is for the user, not an agent",
+                    vault::current().name
+                );
             }
             let value = if req.op == "generate" {
                 let len = req.length.unwrap_or(25);
@@ -673,9 +687,11 @@ fn release(entries: &[(String, String)], policy: &Policy) -> Result<Released> {
                         guard::clean(p)
                     );
                 };
-                ph.push(reg.issue(k, runner::value(p)?, host));
+                if let Some(v) = runner::value_if_readable(p)? {
+                    ph.push(reg.issue(k, v, host)?);
+                }
             }
-            _ => env.push((k.clone(), runner::value(p)?)),
+            _ => env.extend(runner::value_if_readable(p)?.map(|v| (k.clone(), v))),
         }
     }
     Ok((env, ph))
@@ -817,6 +833,12 @@ fn ask(who: &str, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> 
 }
 
 pub(crate) fn call(sock: &Path, req: &Req) -> Result<Resp> {
+    Ok(call_open(sock, req)?.0)
+}
+
+/// A request whose connection stays open: the broker revokes the placeholders it answered with
+/// when this end closes.
+fn call_open(sock: &Path, req: &Req) -> Result<(Resp, UnixStream)> {
     let mut s =
         UnixStream::connect(sock).with_context(|| format!("cannot reach the pazz broker at {}", sock.display()))?;
     let mut line = Zeroizing::new(serde_json::to_string(req)?);
@@ -836,13 +858,13 @@ pub(crate) fn call(sock: &Path, req: &Req) -> Result<Resp> {
     if !r.ok {
         bail!("broker: {}", r.err);
     }
-    Ok(r)
+    Ok((r, s))
 }
 
 /// Client side, used when `PAZZ_BROKER` is set (the agent's account has no vaults of its own).
 pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, only: Vec<String>) -> Result<()> {
     let req_only_empty = only.is_empty();
-    let r = call(
+    let (r, held) = call_open(
         sock,
         &Req {
             op: "env".into(),
@@ -865,18 +887,8 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
         crate::proxy::command_env(&r.placeholders, crate::proxy::listen(sock)?)
     };
     let code = runner::exec(cmd, &r.env, &plain, mask)?;
-    if !r.placeholders.is_empty() {
-        // the placeholders die with this run
-        let _ = call(
-            sock,
-            &Req {
-                op: "revoke".into(),
-                cwd: std::env::current_dir()?,
-                tokens: r.placeholders.iter().map(|p| p.token.clone()).collect(),
-                ..Default::default()
-            },
-        );
-    }
+    // closing the connection revokes this run's placeholders; the OS does it too if we're killed
+    drop(held);
     std::process::exit(code)
 }
 

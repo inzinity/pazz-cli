@@ -97,7 +97,7 @@ What the manifest guarantees:
 - **No standing access.** If the vault was locked when the session started, it is locked again when the session ends.
 - **Host-tagged secrets (Claude Code):** the broker withholds them (`--no-hosted`). They are passed to Claude Code itself as `mask` credentials whose `injectHosts` are the tagged hosts. Setting a host requires a human.
 - **Host-tagged secrets (Codex, `pazz broker`, deployment sidecars): placeholders.** The broker releases a random 256-bit token instead of the value, and `pazz run` serves `NAME_BASE_URL` on a loopback port that tunnels each connection to the broker socket. The broker:
-  - accepts a request only if it carries a token it issued, in a header, the target or Authorization's Basic credentials; tokens are revoked when their `pazz run` ends;
+  - accepts a request only if it carries a token it issued, in a header, the target or Authorization's Basic credentials; tokens are revoked when their `pazz run` ends, however it ends: the run holds its request's connection open, and the broker revokes them when it closes;
   - parses the head strictly and refuses anything two HTTP parsers could read differently: bare CR or LF, folded or malformed header names, absolute or authority-form targets, `CONNECT`, duplicate `Content-Length`, `Content-Length` with `Transfer-Encoding`, codings other than `chunked`;
   - drops the `/NAME` prefix, puts the value in place of the token, removes hop-by-hop, proxy and `Accept-Encoding` headers, sets `Host` to the tagged host and `Connection: close` (one request per connection, each one checked), and refuses values with control characters (no header injection);
   - forwards exactly the request body (64 MiB at most) and nothing after it;

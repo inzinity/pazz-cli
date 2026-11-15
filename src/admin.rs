@@ -110,8 +110,10 @@ pub fn status() -> Result<()> {
     let here = vault::resolve(None, false).ok().map(|v| v.name);
     for v in vaults {
         let name = v.name.clone();
+        let backend = v.backend.is_some();
         vault::use_vault(v);
         let state = match agent::remaining() {
+            _ if backend => "signs in through its store".to_string(),
             Some(d) => format!("unlocked ({}m left)", d.as_secs() / 60),
             None => "locked".to_string(),
         };
@@ -164,7 +166,7 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 let n = crate::backend::paths()?.len();
                 vault::register(&name, vault::VaultCfg { path: None, backend })?;
                 eprintln!(
-                    "registered {name}: {n} secrets in its store, {}{}; bind a directory with `pazz bind <dir> {name}`",
+                    "registered {name}: {n} secrets in its store, {}{}; bind a directory with `pazz bind {name} <dir>`",
                     if caps.write { "read-write" } else { "read-only" },
                     if caps.meta { ", with metadata" } else { "" }
                 );
@@ -384,6 +386,10 @@ pub fn sync(all: bool, prefer: Option<Side>) -> Result<()> {
             if !all {
                 failed.push(name);
             }
+            continue;
+        }
+        // a vault kept on this machine only has nothing to sync with; `--all` (autosync) passes it by
+        if all && git_out(&["remote"]).is_ok_and(|r| r.trim().is_empty()) {
             continue;
         }
         if let Err(e) = sync_one(prefer) {

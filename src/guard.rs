@@ -224,6 +224,10 @@ const FORBIDDEN_TEXT: &[&str] = &[
     "/pazz/",
     "recipients.pin",
     "pazz.sock",
+    // a backend vault's store credentials: as good as its values
+    ".vault-token",
+    "VAULT_TOKEN",
+    "BAO_TOKEN",
 ];
 
 fn base(t: &str) -> &str {

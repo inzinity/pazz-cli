@@ -21,8 +21,31 @@ use zeroize::Zeroizing;
 const MAX_HEAD: usize = 64 << 10;
 const MAX_BODY: u64 = 64 << 20;
 /// Requests a broker serves at once; more wait for the agent to retry.
-pub const MAX_ACTIVE: usize = 64;
-pub static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+const MAX_ACTIVE: usize = 64;
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// One of the broker's request slots, given back however the request ends.
+pub struct Slot;
+
+impl Slot {
+    pub fn take() -> Option<Slot> {
+        use std::sync::atomic::Ordering;
+        let mut n = ACTIVE.load(Ordering::SeqCst);
+        while n < MAX_ACTIVE {
+            match ACTIVE.compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(Slot),
+                Err(now) => n = now,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 /// What the command gets for one host-tagged secret.
 #[derive(Serialize, Deserialize, Clone)]
@@ -38,7 +61,7 @@ pub struct Placeholder {
 pub struct Registry(Mutex<HashMap<String, (Zeroizing<String>, String)>>);
 
 impl Registry {
-    pub fn issue(&self, var: &str, value: Zeroizing<String>, host: &str) -> Placeholder {
+    pub fn issue(&self, var: &str, value: Zeroizing<String>, host: &str) -> Result<Placeholder> {
         let token: String = format!(
             "pazz_{}",
             (0..32)
@@ -46,16 +69,16 @@ impl Registry {
                 .collect::<String>()
         );
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        // runs that end without revoking (killed) leave theirs; this bounds a long-lived sidecar
-        if m.len() > 10_000 {
-            m.clear();
+        // tokens go when their run ends; this only bounds a flood of runs held open at once
+        if m.len() >= 10_000 {
+            bail!("too many runs with placeholders at once; try again when some have finished");
         }
         m.insert(token.clone(), (value, host.to_string()));
-        Placeholder {
+        Ok(Placeholder {
             var: var.to_string(),
             token,
             host: host.to_string(),
-        }
+        })
     }
 
     pub fn revoke(&self, tokens: &[String]) {
@@ -112,7 +135,12 @@ pub fn listen(sock: &Path) -> Result<u16> {
     let port = l.local_addr()?.port();
     let sock = sock.to_path_buf();
     std::thread::spawn(move || {
-        for conn in l.incoming().flatten() {
+        for conn in l.incoming() {
+            let Ok(conn) = conn else {
+                // out of file descriptors, say: wait rather than spin
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            };
             // a token can show up in another user's `ps`; only this user's processes may use it
             if !same_user(&conn) {
                 continue;
@@ -318,31 +346,45 @@ fn reply(conn: &mut UnixStream, status: &str, msg: &str) {
 /// framing can't split an echo past the mask; compressed bodies, which hide it, are refused.
 fn respond(tls: &mut impl Read, conn: &mut UnixStream, value: &str) -> Result<()> {
     let mut m = EchoMask::new(value);
-    let mut raw = Vec::new();
     let mut buf = [0u8; 16 << 10];
-    let end = loop {
-        if let Some(i) = find(&raw, b"\r\n\r\n") {
-            break i + 4;
+    let mut pending = Vec::new();
+    // interim answers (100 Continue, 103 Early Hints) come first, each with a head of its own
+    let (raw, rest) = loop {
+        let mut raw = std::mem::take(&mut pending);
+        let end = loop {
+            if let Some(i) = find(&raw, b"\r\n\r\n") {
+                break i + 4;
+            }
+            if raw.len() > MAX_HEAD {
+                bail!("response head too large");
+            }
+            let n = read_upstream(tls, &mut buf)?;
+            if n == 0 {
+                bail!("the host closed the connection without a response");
+            }
+            raw.extend_from_slice(&buf[..n]);
+        };
+        let rest = raw.split_off(end);
+        if raw.starts_with(b"HTTP/1.1 1") || raw.starts_with(b"HTTP/1.0 1") {
+            conn.write_all(&m.push(&raw))?;
+            pending = rest;
+            continue;
         }
-        if raw.len() > MAX_HEAD {
-            bail!("response head too large");
-        }
-        let n = read_upstream(tls, &mut buf)?;
-        if n == 0 {
-            bail!("the host closed the connection without a response");
-        }
-        raw.extend_from_slice(&buf[..n]);
+        break (raw, rest);
     };
-    let rest = raw.split_off(end);
     let text = String::from_utf8_lossy(&raw).into_owned();
     let mut lines = text.trim_end().split("\r\n");
     let status = lines.next().unwrap_or("");
-    let mut chunked = false;
+    let headers: Vec<(String, &str)> = lines
+        .map(|l| (l.split(':').next().unwrap_or("").trim().to_ascii_lowercase(), l))
+        .collect();
+    let value_of = |l: &str| l.split_once(':').map_or("", |x| x.1.trim()).to_ascii_lowercase();
+    let chunked = headers
+        .iter()
+        .any(|(n, l)| n == "transfer-encoding" && value_of(l).contains("chunked"));
     let mut out = format!("{status}\r\n");
-    for l in lines {
-        let name = l.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
-        let v = l.split_once(':').map_or("", |x| x.1.trim()).to_ascii_lowercase();
-        if name == "content-encoding" && v != "identity" {
+    for (name, l) in &headers {
+        if name == "content-encoding" && value_of(l) != "identity" {
             reply(
                 conn,
                 "502 Bad Gateway",
@@ -350,11 +392,8 @@ fn respond(tls: &mut impl Read, conn: &mut UnixStream, value: &str) -> Result<()
             );
             bail!("compressed response refused");
         }
-        if name == "transfer-encoding" {
-            chunked = v.contains("chunked");
-            continue;
-        }
-        if (chunked && name == "content-length") || name == "connection" {
+        // a de-chunked body ends when the connection does
+        if name == "transfer-encoding" || (chunked && name == "content-length") || name == "connection" {
             continue;
         }
         out += &format!("{l}\r\n");
@@ -365,8 +404,7 @@ fn respond(tls: &mut impl Read, conn: &mut UnixStream, value: &str) -> Result<()
     if chunked {
         loop {
             let line = read_line(&mut body)?;
-            let size =
-                u64::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16).context("bad chunk size")?;
+            let size = chunk_size(&line)?;
             if size == 0 {
                 break;
             }
@@ -469,13 +507,13 @@ pub fn http(
             s.write_all(b)?;
         }
         s.flush()?;
-        let _ = read_upstream_all(s, &mut raw);
+        read_upstream_all(s, &mut raw)?;
         Ok(())
     };
     if tls {
         send(&mut connect_with(host, port, ca_file)?)?;
     } else {
-        let t = TcpStream::connect((host, port)).with_context(|| format!("connecting to {base}"))?;
+        let t = tcp_connect(host, port).with_context(|| format!("connecting to {base}"))?;
         t.set_read_timeout(Some(Duration::from_secs(60)))?;
         send(&mut { t })?;
     }
@@ -492,8 +530,11 @@ pub fn http(
         loop {
             let line = read_line(&mut body)?;
             let size = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16).context("bad chunk")?;
-            if size == 0 || body.len() < size {
+            if size == 0 {
                 break;
+            }
+            if body.len() < size {
+                bail!("the answer was cut short");
             }
             out.extend_from_slice(&body[..size]);
             body = &body[size..];
@@ -507,9 +548,17 @@ pub fn http(
 trait ReadWrite: Read + Write {}
 impl<T: Read + Write> ReadWrite for T {}
 
+/// The whole answer, within a minute however slowly it trickles in.
 fn read_upstream_all(s: &mut dyn ReadWrite, out: &mut Vec<u8>) -> std::io::Result<()> {
     let mut buf = [0u8; 16 << 10];
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
+        if std::time::Instant::now() > deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the store took over a minute to answer",
+            ));
+        }
         match s.read(&mut buf) {
             Ok(0) => return Ok(()),
             Ok(n) => {
@@ -522,6 +571,19 @@ fn read_upstream_all(s: &mut dyn ReadWrite, out: &mut Vec<u8>) -> std::io::Resul
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Connects within 10 seconds to the first address `host` resolves to that answers.
+fn tcp_connect(host: &str, port: u16) -> Result<TcpStream> {
+    use std::net::ToSocketAddrs;
+    let mut last = None;
+    for a in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&a, Duration::from_secs(10)) {
+            Ok(t) => return Ok(t),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.map_or_else(|| anyhow::anyhow!("{host} has no address"), Into::into))
 }
 
 fn connect(host: &str, port: u16) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>> {
@@ -549,7 +611,7 @@ fn connect_with(
         .with_root_certificates(roots)
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from(host.to_string()).context("bad host")?;
-    let tcp = TcpStream::connect((host, port)).with_context(|| format!("connecting to {host}"))?;
+    let tcp = tcp_connect(host, port).with_context(|| format!("connecting to {host}"))?;
     tcp.set_read_timeout(Some(Duration::from_secs(120)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
     let conn = rustls::ClientConnection::new(Arc::new(config), name)?;
@@ -637,8 +699,7 @@ fn copy_body(head: &Head, from: &mut impl Read, to: &mut impl Write) -> Result<(
         loop {
             let line = read_line(from)?;
             to.write_all(line.as_bytes())?;
-            let size =
-                u64::from_str_radix(line.trim_end().split(';').next().unwrap_or(""), 16).context("bad chunk size")?;
+            let size = chunk_size(&line)?;
             total = total
                 .checked_add(size)
                 .filter(|t| *t <= MAX_BODY)
@@ -653,9 +714,13 @@ fn copy_body(head: &Head, from: &mut impl Read, to: &mut impl Write) -> Result<(
                     }
                 }
             }
-            if std::io::copy(&mut from.take(size + 2), to)? != size + 2 {
+            if std::io::copy(&mut from.take(size), to)? != size {
                 bail!("request body ended early");
             }
+            if read_line(from)? != "\r\n" {
+                bail!("bad chunked body");
+            }
+            to.write_all(b"\r\n")?;
         }
     }
     let len: u64 = head.get("content-length").first().map_or(Ok(0), |v| v.parse())?;
@@ -666,6 +731,15 @@ fn copy_body(head: &Head, from: &mut impl Read, to: &mut impl Write) -> Result<(
         bail!("request body ended early");
     }
     Ok(())
+}
+
+/// A chunk-size line: hex digits only, then an optional `;extension`.
+fn chunk_size(line: &str) -> Result<u64> {
+    let hex = line.trim_end_matches("\r\n").split(';').next().unwrap_or("");
+    if hex.is_empty() || hex.len() > 16 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        bail!("bad chunk size");
+    }
+    Ok(u64::from_str_radix(hex, 16)?)
 }
 
 fn read_line(from: &mut impl Read) -> Result<String> {
@@ -818,7 +892,9 @@ mod tests {
     #[test]
     fn only_tokens_this_broker_issued_are_accepted_until_revoked() {
         let reg = Registry::default();
-        let p = reg.issue("API_KEY", Zeroizing::new("real".into()), "api.example.com");
+        let p = reg
+            .issue("API_KEY", Zeroizing::new("real".into()), "api.example.com")
+            .unwrap();
         assert!(p.token.starts_with("pazz_") && p.token.len() == 69);
         assert!(
             reg.find(&head("GET / HTTP/1.1\r\nAuthorization: Bearer pazz_00\r\n\r\n"))
@@ -895,6 +971,48 @@ mod tests {
         let mut out = String::new();
         b.read_to_string(&mut out).unwrap();
         assert!(out.starts_with("HTTP/1.1 502"));
+    }
+
+    #[test]
+    fn echoes_in_other_writers_encodings_are_masked_too() {
+        let v = "wJalr/K7+MDENG";
+        for echo in ["wJalr\\/K7+MDENG", "wJalr/K7%2BMDENG", "774A616C722F4B372B4D44454E47"] {
+            let mut m = EchoMask::new(v);
+            let mut out = m.push(echo.as_bytes());
+            out.extend(m.finish());
+            assert!(
+                out.iter().all(|c| *c == b'*'),
+                "{echo}: {}",
+                String::from_utf8_lossy(&out)
+            );
+        }
+    }
+
+    #[test]
+    fn interim_responses_and_chunk_framing_cannot_split_an_echo_past_the_mask() {
+        let resp = b"HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nsecret\r\n4\r\n-123\r\n0\r\n\r\n";
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        respond(&mut &resp[..], &mut a, "cret-12").unwrap();
+        drop(a);
+        let mut out = String::new();
+        b.read_to_string(&mut out).unwrap();
+        assert!(
+            out.ends_with("se*******3") && !out.contains("Content-Length: 99"),
+            "{out}"
+        );
+        // request chunks: hex only, each followed by CRLF
+        let h = head("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n");
+        assert!(copy_body(&h, &mut &b"3\r\nabcXX0\r\n\r\n"[..], &mut Vec::new()).is_err());
+        assert!(copy_body(&h, &mut &b"+3\r\nabc\r\n0\r\n\r\n"[..], &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_slot_is_given_back_however_the_request_ends() {
+        let slots: Vec<Slot> = std::iter::from_fn(Slot::take).take(100).collect();
+        assert_eq!(slots.len(), MAX_ACTIVE);
+        assert!(Slot::take().is_none());
+        drop(slots);
+        assert!(Slot::take().is_some());
     }
 
     #[test]

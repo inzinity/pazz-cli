@@ -724,3 +724,17 @@ fn removing_a_folder_with_its_own_recipients_keeps_the_vault_usable() {
     e.ok(&["insert", "y"], Some("w"));
     e.ok(&["ls"], None);
 }
+
+#[test]
+fn agents_cannot_reach_another_vault_by_naming_it() {
+    let e = Env::ready();
+    e.ok(&["insert", "db"], Some("v"));
+    e.ok(&["vault", "add", "other"], None);
+    e.ok(&["bind", "default", e.home.to_str().unwrap()], None);
+    let r = pz(&e, &["cp", "default:db", "default:db2"], None, AGENT);
+    assert!(r.ok || !r.err.contains("another one"), "{}", r.err);
+    for args in [&["cp", "other:x", "y"][..], &["mv", "db", "other:db"]] {
+        let r = pz(&e, args, None, AGENT);
+        assert!(!r.ok && r.err.contains("another one"), "{args:?}: {}", r.err);
+    }
+}

@@ -117,9 +117,14 @@ fn call_with(b: &Backend, req: Value) -> Result<Value> {
             b.command
         );
     }
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
     let mut c = Command::new(&b.command)
         .args(&b.args)
         .env("PAZZ_BACKEND_PROTOCOL", "1")
+        // its own process group, so anything it starts is stopped with it
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -131,34 +136,46 @@ fn call_with(b: &Backend, req: Value) -> Result<Value> {
     let mut stdout = c.stdout.take().context("helper stdout")?;
     let mut stderr = c.stderr.take().context("helper stderr")?;
     // each pipe on its own thread, so a helper filling one can't stall on the other
-    let w = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let _ = stdin.write_all(&input);
     });
-    let r = std::thread::spawn(move || {
+    let (otx, orx) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut out = Zeroizing::new(Vec::new());
         let _ = (&mut stdout).take(64 << 20).read_to_end(&mut out);
-        out
+        let _ = otx.send(out);
     });
-    let e = std::thread::spawn(move || {
+    let (etx, erx) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut err = Vec::new();
         let _ = (&mut stderr).take(64 << 10).read_to_end(&mut err);
-        String::from_utf8_lossy(&err).into_owned()
+        let _ = etx.send(String::from_utf8_lossy(&err).into_owned());
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let pgid = c.id() as libc::pid_t;
+    let stop = |c: &mut std::process::Child| {
+        unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        let _ = c.wait();
+    };
     let status = loop {
         if let Some(s) = c.try_wait()? {
             break s;
         }
-        if std::time::Instant::now() > deadline {
-            let _ = c.kill();
-            let _ = c.wait();
+        if Instant::now() > deadline {
+            stop(&mut c);
             bail!("backend helper {} took longer than 2 minutes; stopped", b.command);
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20));
     };
-    let _ = w.join();
-    let out = r.join().unwrap_or_default();
-    let err = e.join().unwrap_or_default();
+    // a process it left behind may hold the pipes open: once the helper is done it gets a moment,
+    // then its group is stopped, which closes them
+    let grace = Duration::from_secs(2);
+    let out = orx.recv_timeout(grace).or_else(|_| {
+        unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        orx.recv_timeout(grace)
+    });
+    let err = erx.recv_timeout(grace).unwrap_or_default();
+    let out = out.with_context(|| format!("backend helper {} left its output open", b.command))?;
     if !status.success() {
         // the helper's own words go to whoever runs pazz, never into an answer for an agent: a
         // helper could quote a value in its error
@@ -269,6 +286,12 @@ fn prefetch_values(paths: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Whether the store gave a value for this listed entry.
+pub fn readable(path: &str) -> Result<bool> {
+    prefetch_values(&[path.to_string()])?;
+    Ok(with_cache(|c| c.values.contains_key(path)))
+}
+
 pub fn get(path: &str) -> Result<Zeroizing<String>> {
     prefetch_values(&[path.to_string()])?;
     with_cache(|c| c.values.get(path).cloned()).with_context(|| format!("{} not found", crate::guard::clean(path)))
@@ -283,6 +306,13 @@ fn writable() -> Result<()> {
 
 pub fn put(path: &str, value: &[u8]) -> Result<()> {
     writable()?;
+    // the store may keep no earlier version to go back to
+    if crate::guard::agent_session() && paths()?.iter().any(|p| p == path) {
+        bail!(
+            "replacing a value in {}'s store is for you, not an agent",
+            crate::vault::current().name
+        );
+    }
     let value = Zeroizing::new(String::from_utf8(value.to_vec()).context("backend values must be text")?);
     call(json!({"op": "put", "path": path, "value": value.as_str()}))?;
     with_cache(|c| {
@@ -419,7 +449,11 @@ mod vault_kv {
                 .copied()
                 .collect::<Vec<_>>()
                 .join("/");
-            format!("/v1/{}/{kind}/{}", seg(&self.mount), seg(&full))
+            if full.is_empty() {
+                format!("/v1/{}/{kind}", seg(&self.mount))
+            } else {
+                format!("/v1/{}/{kind}/{}", seg(&self.mount), seg(&full))
+            }
         }
 
         fn req(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
@@ -446,7 +480,8 @@ mod vault_kv {
                     Err(_) => Value::Null,
                 }
             };
-            if status >= 400 && status != 404 {
+            // a redirect (a standby node, a proxy) did nothing: point addr at the active node
+            if status >= 300 && status != 404 {
                 let why = v["errors"]
                     .as_array()
                     .and_then(|e| e.first()?.as_str().map(String::from));
@@ -513,8 +548,14 @@ mod vault_kv {
                 let mut values = serde_json::Map::new();
                 for p in paths() {
                     let (status, v) = c.req("GET", &c.url("data", p), None)?;
+                    // pazz writes `value`; a secret written with one other field (`password=…`) reads too
+                    let data = &v["data"]["data"];
+                    let one = data
+                        .as_object()
+                        .filter(|o| o.len() == 1)
+                        .and_then(|o| o.values().next());
                     if status != 404
-                        && let Some(s) = v["data"]["data"]["value"].as_str()
+                        && let Some(s) = data["value"].as_str().or_else(|| one.and_then(Value::as_str))
                     {
                         values.insert(p.to_string(), json!(s));
                     }
@@ -561,7 +602,17 @@ mod vault_kv {
             }
             "meta-put" => {
                 let m = &req["meta"];
-                let mut cm = serde_json::Map::new();
+                // other tools' custom metadata stays; only pazz's own keys are rewritten
+                let (_, cur) = c.req("GET", &c.url("metadata", path), None)?;
+                let mut cm: serde_json::Map<String, Value> = cur["data"]["custom_metadata"]
+                    .as_object()
+                    .map(|o| {
+                        o.iter()
+                            .filter(|(k, _)| !k.starts_with("pazz_"))
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 for k in META {
                     let v = match &m[k] {
                         Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","),

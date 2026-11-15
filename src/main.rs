@@ -517,7 +517,12 @@ fn run() -> Result<()> {
             let f = store::store_dir().join(store::SIGNERS);
             let cur = std::fs::read_to_string(&f).unwrap_or_default();
             if !cur.lines().any(|l| l.trim() == own) {
-                store::write_private(&f, (cur + &own + "\n").as_bytes())?;
+                let sep = if cur.is_empty() || cur.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                store::write_private(&f, (cur + sep + &own + "\n").as_bytes())?;
             }
             store::set_pin()?;
             store::reseal_from_disk()?;

@@ -29,6 +29,19 @@ pub fn select<T>(items: Vec<(String, T)>, only: &[String]) -> Result<Vec<(String
     Ok(items.into_iter().filter(|(k, _)| want.contains(k)).collect())
 }
 
+/// A value, or none for an entry another store lists but holds nothing pazz can read (a soft-deleted
+/// secret, one with several fields): that one is skipped with a warning, the rest still run.
+pub fn value_if_readable(path: &str) -> Result<Option<Zeroizing<String>>> {
+    if crate::vault::current().backend.is_some() && !crate::backend::readable(path)? {
+        eprintln!(
+            "[pazz] {} is listed in the store but has no value pazz can read (it reads the field `value`, or the only field); skipped",
+            guard::clean(path)
+        );
+        return Ok(None);
+    }
+    value(path).map(Some)
+}
+
 pub fn value(path: &str) -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(
         String::from_utf8_lossy(&store::read(path)?)
@@ -161,7 +174,7 @@ pub fn run_with_secrets(cmd: &[String], mask: bool, only: &[String]) -> Result<(
     }
     let secrets: Vec<(String, Zeroizing<String>)> = entries
         .into_iter()
-        .map(|(k, p)| Ok((k, value(&p)?)))
+        .filter_map(|(k, p)| value_if_readable(&p).transpose().map(|v| v.map(|v| (k, v))))
         .collect::<Result<_>>()?;
     if vault::is_multi() {
         eprintln!("[pazz] vault: {}", vault::current().name);
@@ -240,20 +253,27 @@ pub fn mask_needles<'a>(values: impl Iterator<Item = &'a str>) -> Vec<Vec<u8>> {
             ] {
                 set.insert(e.into_bytes());
             }
-            let pct = |upper: bool| {
+            // URL-encoded every common way: either case, with or without `/` left as it is
+            let pct = |upper: bool, slash: bool| {
                 b.iter()
                     .map(|c| match c {
                         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (*c as char).to_string(),
+                        b'/' if slash => "/".to_string(),
                         _ if upper => format!("%{c:02X}"),
                         _ => format!("%{c:02x}"),
                     })
                     .collect::<String>()
             };
-            set.insert(pct(true).into_bytes());
-            set.insert(pct(false).into_bytes());
+            for (upper, slash) in [(true, false), (false, false), (true, true), (false, true)] {
+                set.insert(pct(upper, slash).into_bytes());
+            }
             set.insert(b.iter().map(|c| format!("{c:02x}")).collect::<String>().into_bytes());
+            set.insert(b.iter().map(|c| format!("{c:02X}")).collect::<String>().into_bytes());
             if let Ok(j) = serde_json::to_string(piece) {
-                set.insert(j.as_bytes()[1..j.len() - 1].to_vec());
+                let inner = &j[1..j.len() - 1];
+                set.insert(inner.as_bytes().to_vec());
+                // some JSON writers (PHP) escape `/` too
+                set.insert(inner.replace('/', "\\/").into_bytes());
             }
         }
     }

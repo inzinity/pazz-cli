@@ -178,3 +178,14 @@ fn agents_cannot_move_protected_entries_with_their_directory() {
     assert!(!r.ok && r.err.contains("protected"), "{}", r.err);
     assert!(e.store().join("proj/app/@prod/db-url.age").is_file());
 }
+
+#[test]
+fn folder_commands_mean_the_folder_whatever_the_default_environment() {
+    let e = seeded();
+    e.ok(&["insert", "sub/a"], Some("1"));
+    let app = e.dir("proj/app");
+    e.ok(&["env", "set", "dev", app.to_str().unwrap()], None);
+    assert!(e.ok(&["ls", "sub"], None).contains('a'));
+    e.ok(&["rm", "-r", "-f", "sub"], None);
+    assert!(!e.store().join("proj/app/sub/a.age").exists());
+}

@@ -9,7 +9,7 @@ pub fn ls(path: Option<String>) -> Result<()> {
     let prefix = match path.as_deref() {
         None => store::scope_prefix(),
         Some("/") => String::new(),
-        Some(p) => store::target(p)?,
+        Some(p) => store::target_dir(p)?,
     };
     if guard::agent_session() && !store::within_scope(&prefix) {
         bail!("agents can only list this scope and below; run `pazz ls` without a path");
@@ -562,7 +562,7 @@ pub fn generate(
 /// The entry a destructive command acts on: exactly this scope's, never a parent's that `show` or
 /// `run` would fall back to (other projects inherit it). A parent's needs its /absolute path.
 fn here(name: &str) -> Result<String> {
-    let t = store::target(name)?;
+    let t = store::target_dir(name)?;
     if !store::exists(&t)
         && !store::is_dir(&t)
         && let Ok(found) = store::resolve(name)
@@ -578,12 +578,12 @@ fn here(name: &str) -> Result<String> {
 }
 
 pub fn rm(name: &str, recursive: bool, force: bool) -> Result<()> {
+    if name.trim_matches('/').is_empty() {
+        bail!("refusing to remove the whole vault");
+    }
     let t = scoped(here(name)?)?;
     if guard::agent_session() {
         crate::envs::check_shared_write(&t)?;
-    }
-    if t.is_empty() {
-        bail!("refusing to remove the whole vault");
     }
     if !force && !confirm(&format!("remove {t}?"))? {
         bail!("aborted (use -f)");
@@ -632,6 +632,12 @@ pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
     let (sv, from_p) = split_spec(from);
     let (dv, to_p) = split_spec(to);
     let cur = vault::current();
+    // naming another vault is choosing it, which needs you, as `--vault` does
+    if (sv.as_ref().is_some_and(|v| v.name != cur.name) || dv.as_ref().is_some_and(|v| v.name != cur.name))
+        && guard::agent_session()
+    {
+        bail!("agents use the vault this directory is bound to; copying from or into another one is for you");
+    }
     let (sv, dv) = (sv.unwrap_or(cur.clone()), dv.unwrap_or(cur));
     if sv.name == dv.name {
         vault::use_vault(sv);
@@ -642,7 +648,11 @@ pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
         bail!("cross-vault {verb} needs a terminal and your confirmation");
     }
     vault::use_vault(sv.clone());
-    let src = store::resolve(&from_p).unwrap_or(store::target(&from_p)?);
+    let src = if from_p.trim_matches('/').is_empty() {
+        String::new()
+    } else {
+        store::resolve(&from_p).unwrap_or(store::target(&from_p)?)
+    };
     let mut items: Vec<(String, Zeroizing<Vec<u8>>, store::Meta)> = Vec::new();
     if store::exists(&src) {
         items.push((String::new(), store::read(&src)?, store::read_meta(&src)));
@@ -653,7 +663,7 @@ pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
     } else {
         bail!("{from_p} not found in vault {}", sv.name);
     }
-    vault::use_vault(dv);
+    vault::use_vault(dv.clone());
     let dst = store::target(&to_p)?;
     let dests: Vec<String> = items
         .iter()
@@ -665,10 +675,22 @@ pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
         .collect();
     // different vaults: the same path is a different entry, so only existence matters
     check_destinations(dests.iter().map(|d| ("", d.as_str())), force)?;
+    // a host tag that couldn't follow would turn a placeholder-only key into a plain value
+    if dv.backend.is_some() && items.iter().any(|(_, _, m)| !m.is_empty()) && !crate::backend::caps()?.meta {
+        bail!(
+            "vault {} keeps no keywords, descriptions or hosts; these secrets have some",
+            dv.name
+        );
+    }
     for ((_, pt, meta), d) in items.iter().zip(&dests) {
         store::write(d, pt)?;
-        if !meta.is_empty() {
-            store::write_meta(d, meta)?;
+        if !meta.is_empty()
+            && let Err(e) = store::write_meta(d, meta)
+        {
+            let _ = store::remove(d);
+            return Err(e.context(format!(
+                "{d}: its metadata couldn't be stored, so the value was taken out again"
+            )));
         }
     }
     store::commit(&format!("import from vault {}", sv.name));
@@ -693,6 +715,9 @@ pub fn transfer_within(from: &str, to: &str, remove: bool, force: bool) -> Resul
     // copying from a parent scope is fine; moving one away would take it from everyone
     let src = scoped(if remove {
         here(from)?
+    } else if from.trim_matches('/').is_empty() {
+        // the whole vault, copied somewhere
+        String::new()
     } else {
         store::resolve(from).unwrap_or(store::target(from)?)
     })?;
@@ -721,6 +746,13 @@ pub fn transfer_within(from: &str, to: &str, remove: bool, force: bool) -> Resul
     check_destinations(pairs.iter().map(|(s, d)| (s.as_str(), d.as_str())), force)?;
     if guard::agent_session() && remove && !store::exists(&src) {
         bail!("agents cannot move directories; ask the user");
+    }
+    // a move removes the original, which agents may not do in another store
+    if guard::agent_session() && remove && vault::current().backend.is_some() {
+        bail!(
+            "moving within {}'s store is for you, not an agent",
+            vault::current().name
+        );
     }
     // a directory names only its top: every entry it carries (sibling projects under a shared
     // parent, environment levels) must be reachable too

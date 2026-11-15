@@ -81,8 +81,23 @@ pub fn target(name: &str) -> Result<String> {
         join(&scope_prefix(), name)
     };
     let n = n.trim_end_matches('/').to_string();
+    // the root is a folder, never an entry: a secret named "" would break the manifest
+    if n.is_empty() {
+        bail!("give the secret a name");
+    }
     check_name(&n)?;
     Ok(n)
+}
+
+/// A directory name: with an environment selected, the folder itself unless only its `@env`
+/// level exists (`ls sub`, `rm -r sub` mean the folder, not `sub/@dev`).
+pub fn target_dir(name: &str) -> Result<String> {
+    let t = target(name)?;
+    if exists(&t) || is_dir(&t) {
+        return Ok(t);
+    }
+    let plain = target_without_env(name)?;
+    Ok(if exists(&plain) || is_dir(&plain) { plain } else { t })
 }
 
 /// Like `target`, but never puts the entry under the directory's default environment: for folders
@@ -570,6 +585,9 @@ pub fn vault_lock() -> VaultLock {
         use std::os::fd::AsRawFd;
         unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
     }
+    // whoever held the lock before may have changed the manifest: build on what's on disk now,
+    // never on a copy a long-running broker read earlier
+    crate::manifest::invalidate();
     *g = Some((path, f, 1));
     VaultLock(true)
 }

@@ -667,3 +667,20 @@ fn insert_before_init_says_to_init() {
     let err = e.fail(&["insert", "x"], Some("v"));
     assert!(err.contains("pazz init"), "{err}");
 }
+
+#[test]
+fn the_vault_root_is_never_a_secret() {
+    let e = Env::ready();
+    for args in [&["insert", "/"][..], &["generate", "-q", "/"]] {
+        assert!(e.fail(args, Some("x")).contains("name"), "{args:?}");
+    }
+    e.ok(&["ls"], None);
+}
+
+#[test]
+fn sync_all_passes_by_vaults_kept_on_this_machine_only() {
+    let e = Env::ready();
+    e.ok(&["insert", "x"], Some("v"));
+    let r = e.run(&e.dir("proj/app"), &["sync", "--all"], None);
+    assert!(r.ok, "{}", r.err);
+}

@@ -220,3 +220,15 @@ fn an_agent_session_cannot_reach_the_store_s_data_or_credentials() {
     );
     assert!(!fs::read_to_string(out.join("env")).unwrap().contains("hvs.store-token"));
 }
+
+#[test]
+fn agents_cannot_move_or_overwrite_in_a_store() {
+    let e = team();
+    e.ok(&["insert", "k"], Some("v"));
+    let r = pz(&e, &["mv", "k", "k2"], None, AGENT);
+    assert!(!r.ok && r.err.contains("not an agent"), "{}", r.err);
+    let r = pz(&e, &["insert", "-f", "k"], Some("new"), AGENT);
+    assert!(!r.ok && r.err.contains("not an agent"), "{}", r.err);
+    assert_eq!(fs::read_to_string(e.home.join("remote/proj/app/k.value")).unwrap(), "v");
+    assert!(!e.home.join("remote/proj/app/k2.value").exists());
+}

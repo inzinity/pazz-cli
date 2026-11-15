@@ -438,6 +438,31 @@ curl -s -H 'Authorization: Bearer pazz_not-issued' "$API_KEY_BASE_URL/v1/x""#;
     // the local port answers only requests carrying a token this broker issued
     assert!(r.out.contains("no placeholder from this session"), "{}", r.out);
     assert!(!r.out.contains("sk-live-real-value") && !r.err.contains("sk-live-real-value"));
+    // a run that is killed outright loses its placeholders too
+    let f = e.home.join("killed-token");
+    agent(
+        &e,
+        &b,
+        &e.dir("proj/app"),
+        &[
+            "run",
+            "--",
+            "sh",
+            "-c",
+            &format!("echo $API_KEY > {}; kill -9 $PPID", f.display()),
+        ],
+    );
+    let killed = std::fs::read_to_string(&f).unwrap().trim().to_string();
+    assert!(killed.starts_with("pazz_"), "{killed}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let script = format!(r#"curl -s -H 'Authorization: Bearer {killed}' "$API_KEY_BASE_URL/v1/x""#);
+    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "sh", "-c", &script]);
+    assert!(
+        r.out.contains("no placeholder from this session"),
+        "{} {}",
+        r.out,
+        r.err
+    );
     // once its run is over, a placeholder is worthless even through a new run's port
     let script = format!(
         r#"curl -s -H 'Authorization: Bearer {}' "$API_KEY_BASE_URL/v1/x""#,
@@ -450,4 +475,18 @@ curl -s -H 'Authorization: Bearer pazz_not-issued' "$API_KEY_BASE_URL/v1/x""#;
         r.out,
         r.err
     );
+}
+
+#[test]
+fn a_running_broker_never_writes_over_changes_made_meanwhile() {
+    let e = seeded();
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    assert!(agent(&e, &b, &e.dir("proj/app"), &["ls"]).ok);
+    // you add a secret in your terminal while the session runs
+    e.ok(&["insert", "added-by-you"], Some("v1"));
+    let r = agent(&e, &b, &e.dir("proj/app"), &["insert", "added-by-agent"]);
+    assert!(r.ok, "{}", r.err);
+    e.ok(&["verify"], None);
+    let ls = e.ok(&["ls"], None);
+    assert!(ls.contains("added-by-you") && ls.contains("added-by-agent"), "{ls}");
 }

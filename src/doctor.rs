@@ -41,28 +41,39 @@ pub fn doctor() -> Result<()> {
     let mut r = Report { problems: 0 };
     let v = vault::current();
     println!("vault {}", v.name);
-    if !store::store_dir().exists() {
-        r.fail("no store; run `pazz init` (or `pazz init --remote <url>` on another machine)");
-        return finish(r);
-    }
-    r.ok(&format!("store at {}", store::store_dir().display()));
-    match agent::remaining() {
-        Some(d) => r.ok(&format!("unlocked, {} min left", d.as_secs() / 60)),
-        None => r.warn("locked: commands will ask for the passphrase (`pazz unlock`)"),
-    }
-    if store::pin_matches() {
-        r.ok("who can read and sign the vault is as you last trusted it");
+    if let Some(b) = &v.backend {
+        // another store: reaching it is the check; its own tools cover versions and access
+        match crate::backend::paths() {
+            Ok(p) => r.ok(&format!("backend {} reachable, {} secrets", b.command, p.len())),
+            Err(e) => {
+                r.fail(&format!("backend {}: {e:#}", b.command));
+                return finish(r);
+            }
+        }
     } else {
-        r.fail("recipients or signers changed since you last trusted them; review with `pazz trust`");
-    }
-    match manifest::load() {
-        Ok(m) => match manifest::audit(&m).len() {
-            0 => r.ok(&format!("{} entries, all match the signed manifest", m.entries.len())),
-            n => r.fail(&format!(
-                "{n} entries differ from the signed manifest; see `pazz verify`"
-            )),
-        },
-        Err(e) => r.fail(&format!("{e:#}")),
+        if !store::store_dir().exists() {
+            r.fail("no store; run `pazz init` (or `pazz init --remote <url>` on another machine)");
+            return finish(r);
+        }
+        r.ok(&format!("store at {}", store::store_dir().display()));
+        match agent::remaining() {
+            Some(d) => r.ok(&format!("unlocked, {} min left", d.as_secs() / 60)),
+            None => r.warn("locked: commands will ask for the passphrase (`pazz unlock`)"),
+        }
+        if store::pin_matches() {
+            r.ok("who can read and sign the vault is as you last trusted it");
+        } else {
+            r.fail("recipients or signers changed since you last trusted them; review with `pazz trust`");
+        }
+        match manifest::load() {
+            Ok(m) => match manifest::audit(&m).len() {
+                0 => r.ok(&format!("{} entries, all match the signed manifest", m.entries.len())),
+                n => r.fail(&format!(
+                    "{n} entries differ from the signed manifest; see `pazz verify`"
+                )),
+            },
+            Err(e) => r.fail(&format!("{e:#}")),
+        }
     }
     let today = store::today();
     for s in store::all_secrets("") {

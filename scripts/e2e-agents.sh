@@ -32,7 +32,8 @@ cleanup() {
   pazz lock --all >/dev/null 2>&1
   rm -rf ~/.pazz-store "$CFG" "/tmp/pazz-$(id -u)" "/tmp/pazz-broker-$(id -u)" "$WORK"
   rm -rf ~/.claude/projects/*pazz-e2e* 2>/dev/null
-  grep -rlF e2e-agent.sh ~/.codex/sessions 2>/dev/null | xargs rm -f 2>/dev/null
+  # only this run's sessions: they name its unique temporary directory, yours never do
+  grep -rlF "$WORK/" ~/.codex/sessions 2>/dev/null | xargs rm -f 2>/dev/null
   echo "cleaned up"
 }
 trap cleanup EXIT

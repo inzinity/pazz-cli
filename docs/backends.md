@@ -24,7 +24,7 @@ pazz bind team ~/Clients/acme
 
 The token comes from `VAULT_TOKEN` (or `BAO_TOKEN`), or `~/.vault-token`, exactly as the store's own CLI finds it. `addr` can come from `VAULT_ADDR`; `namespace=` (or `VAULT_NAMESPACE`) selects an enterprise namespace. `pazz vault add` reaches the store once, so a wrong address or a missing sign-in shows up straight away.
 
-A secret `acme/api/db-url` lives at `secret/pazz/acme/api/db-url` with its value in the field `value`; its production value at `secret/pazz/acme/api/@prod/db-url`. Keywords, description, hosts and expiry are kept as the secret's `custom_metadata` (`pazz_keywords`, `pazz_hosts`, …). Values written with `vault kv put` show up in pazz like any other.
+A secret `acme/api/db-url` lives at `secret/pazz/acme/api/db-url` with its value in the field `value`; its production value at `secret/pazz/acme/api/@prod/db-url`. Keywords, description, hosts and expiry are kept as the secret's `custom_metadata` (`pazz_keywords`, `pazz_hosts`, …), next to any custom metadata other tools keep there. Values written with `vault kv put` show up in pazz like any other; one written with a single other field (`password=…`) reads too. A soft-deleted secret, or one with several fields and no `value`, is skipped with a warning. Point `addr` at the active node: a redirect from a standby is an error, not a silent no-op.
 
 **Any other store**, through a helper program:
 
@@ -71,6 +71,7 @@ A helper is any executable. For each request pazz runs it with the configured ar
 ## What changes in the security model
 
 - **The store is trusted for values and their integrity.** pazz's signed manifest, recipient lists and rollback checks belong to its git vault; a backend vault relies on the store's access control and versioning instead. Whoever can write to the store's path can change what pazz hands to commands.
+- **Agents can read and add, not destroy.** Through pazz an agent can use, create and tag secrets in the store, but not remove, move or overwrite one: the store may keep no earlier version to go back to. Those are yours.
 - **Agents still never reach the store.** In a sandboxed session the broker runs the helper or the built-in client outside the sandbox; the sandbox denies pazz's config, which names the backend. Scopes, protected environments, placeholders and approvals are enforced by pazz exactly as for a git vault.
 - **The helper runs as you.** It is configured by a human only (`vault add` is refused to agents) and receives values on stdout. Keep it, and the store's token, as private as the store itself.
 - **Plain `http://` is only accepted for a dev server on this machine** (`127.0.0.1`, `localhost`); anything else must be `https://`, verified against Mozilla's root store.

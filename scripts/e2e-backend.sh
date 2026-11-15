@@ -68,6 +68,16 @@ D="  … and other values as usual";             is "$(agent run -- sh -c 'echo 
 D="the broker log has names, never values";     no grep -q 'tok-E2E-777\|from-bao' "$WORK/broker.log"
 [ $FAILS = 0 ] || sed 's/^/       broker: /' "$WORK/broker.log" | tail -5
 
+echo "== living alongside the store's own tools"
+"$BAO" kv metadata put -custom-metadata=owner=alice secret/pazz/proj/app/added-elsewhere >/dev/null
+a tag added-elsewhere from-ops
+D="pazz keeps other tools' metadata";           is "$("$BAO" kv metadata get -format=json secret/pazz/proj/app/added-elsewhere | grep -o '"owner": "[^"]*"')" '"owner": "alice"'
+"$BAO" kv put secret/pazz/proj/app/one-field password=single >/dev/null
+D="a secret stored in one other field reads";   is "$(a run -- sh -c '[ "$ONE_FIELD" = single ] && echo ok')" ok
+"$BAO" kv put secret/pazz/proj/app/gone value=x >/dev/null && "$BAO" kv delete secret/pazz/proj/app/gone >/dev/null
+D="a soft-deleted secret is skipped, the rest runs"; is "$(a run -- sh -c 'echo ok' 2>/dev/null)" ok
+D="a vault without a prefix works too";         ok a vault add whole --backend vault --backend-arg "addr=$VAULT_ADDR"
+
 echo "== removing"
 a rm -f db-url
 D="rm removes it from OpenBao";                 no "$BAO" kv get secret/pazz/proj/app/db-url

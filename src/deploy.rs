@@ -86,10 +86,10 @@ pub fn add(name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()
     if list().iter().any(|(n, _, _)| n == name) {
         bail!("deployment {name} exists; remove it first with `pazz deploy rm {name}`");
     }
-    let folder = store::target_without_env(path)?;
-    if folder.is_empty() {
+    if path.trim_matches('/').is_empty() {
         bail!("a deployment gets one folder, never the whole vault");
     }
+    let folder = store::target_without_env(path)?;
     // where the token goes is settled before anything changes
     if out.is_none() && !std::io::stdout().is_terminal() {
         bail!("give --out <file> for the token (it is printed only to a terminal)");

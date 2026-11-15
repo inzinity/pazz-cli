@@ -9,6 +9,10 @@ pazz is a local-first password manager whose aim is to let AI coding agents *use
 
 Please report vulnerabilities privately to the maintainer through a GitHub security advisory on this repository, not in a public issue.
 
+The maintainer aims to acknowledge reports within 7 days and to publish a fix and advisory within 90 days, sooner when a fix is ready. These are goals, not promises. Reporters are credited in the advisory unless they ask not to be.
+
+**Safe harbour.** Good-faith security research on pazz is welcome. If you test only your own installation and data, report privately, and give a reasonable time to fix before disclosing, the maintainer will not pursue or support legal action against you for that research.
+
 ## Assets
 
 - **Secret values.** In a git vault they are stored in `*.age` files and are plaintext only in memory. A backend vault leaves them in its store ([below](#vaults-in-another-store-pazz-vault-add---backend)).

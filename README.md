@@ -255,7 +255,7 @@ pazz broker --for "$(id -u)" --allow ~/Projects/myapp --socket ~/.pazz-run/myapp
 PAZZ_BROKER="$HOME/.pazz-run/myapp.sock" pazz run -- npm test
 ```
 
-This is how pazz works with [nono](https://nono.sh), if you want it: nono sandboxes the agent and every tool it runs, pazz supplies the secrets. `pazz claude` and `pazz codex` alone are simpler and use each agent's own sandbox; nono adds one policy across any agent, per-tool network rules and an audit trail ([with or without nono](docs/sandboxed-agents.md#with-or-without-nono)).
+This is how pazz works with [nono](https://nono.sh), if you want it: nono sandboxes the agent and every tool it runs, pazz supplies the secrets. `pazz claude` and `pazz codex` alone are simpler and use each agent's own sandbox; nono adds one policy across any agent, per-tool network rules and an audit trail ([with or without nono](docs/sandboxed-agents.md#with-or-without-nono)). For an agent without a sandbox of its own, use nono.
 
 The same works for an agent running as its own OS user (`--for pazzagent`). See [inside another agent sandbox](docs/sandboxed-agents.md#inside-another-agent-sandbox) and [docs/agent-isolation.md](docs/agent-isolation.md).
 

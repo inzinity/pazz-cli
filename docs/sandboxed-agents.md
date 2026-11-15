@@ -257,7 +257,7 @@ Both keep the vault, the key and pazz's config out of the agent's reach, and bot
 | Extras from pazz | Tool rules, hooks and the prompt guard written for the session; Claude Code's own placeholder proxy; vault locked again when the session ends; broker bound to that session | Broker serves your account (not one session); `--confirm` approvals and `--allow-env` as usual |
 | Extras from nono | | Signed skills and instructions, a tamper-evident audit log, file rollback |
 
-Use `pazz claude` or `pazz codex` for the simplest setup with Claude Code or Codex. Add nono when you want one sandbox policy across several agents and tools, finer network control, or an audit trail of what the agent did.
+Use `pazz claude` or `pazz codex` for the simplest setup with Claude Code or Codex. Add nono when you want one sandbox policy across several agents and tools, finer network control, or an audit trail of what the agent did. For an agent without a sandbox of its own, use nono (or another sandbox) with `pazz broker`: without one, pazz's guards catch accidents and prompt injection but are not a boundary.
 
 ## What the agent cannot do
 

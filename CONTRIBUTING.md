@@ -79,3 +79,5 @@ Add tests to the file that matches the area you changed:
 ## License
 
 By contributing, you agree that your contributions are dual-licensed under MIT OR Apache-2.0, as described in the README.
+
+Sign off every commit (`git commit -s`) to certify the [Developer Certificate of Origin](https://developercertificate.org): that you wrote the change or otherwise have the right to submit it under these licences.

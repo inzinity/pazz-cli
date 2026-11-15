@@ -107,6 +107,12 @@ fn call(req: Value) -> Result<Value> {
     call_with(&backend()?, req)
 }
 
+#[cfg(not(unix))]
+fn call_with(_: &Backend, _: Value) -> Result<Value> {
+    bail!("vaults in another store need macOS or Linux; on Windows, use WSL2")
+}
+
+#[cfg(unix)]
 fn call_with(b: &Backend, req: Value) -> Result<Value> {
     if b.command == "vault" {
         return vault_kv::handle(&b.args, &req);
@@ -381,6 +387,7 @@ pub fn refuse(what: &str) -> Result<()> {
 /// `VAULT_ADDR`/`BAO_ADDR`), `mount=secret`, `prefix=` (a folder for pazz inside the mount),
 /// `namespace=`. The token comes from `VAULT_TOKEN`/`BAO_TOKEN` or `~/.vault-token`, as the
 /// store's own CLI uses it. Metadata is kept as the secret's `custom_metadata`.
+#[cfg(unix)]
 mod vault_kv {
     use super::*;
 

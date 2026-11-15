@@ -263,6 +263,11 @@ fn codex_sandbox_reaches_the_broker_but_not_the_vault() {
     let Some(real) =
         std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("codex")).find(|c| c.is_file()))
     else {
+        // CI installs Codex on purpose: there a missing one is a failure, not a skip
+        assert!(
+            std::env::var_os("PAZZ_TEST_CODEX").is_none(),
+            "PAZZ_TEST_CODEX is set but codex isn't on PATH"
+        );
         eprintln!("codex not installed; skipped");
         return;
     };

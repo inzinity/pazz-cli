@@ -128,7 +128,7 @@ pazz passes `-c` overrides:
 | Override | Value |
 |---|---|
 | `default_permissions` | a `pazz` permission profile |
-| `permissions.pazz.filesystem` | read everywhere, write in the workspace and temp dirs, `deny` on the store, config, unlock sockets and broker socket directory |
+| `permissions.pazz.filesystem` | read everywhere, write in the workspace and temp dirs, `deny` on the store, config and unlock sockets; the broker socket directory `deny` on macOS, `read` on Linux (whose sandbox refuses connecting to a socket in a denied directory), so no session can replace another's socket |
 | `permissions.pazz.network.enabled` | `true` (see the limitations below) |
 | `shell_environment_policy.set` | `PAZZ_BROKER` (and `PAZZ_ENV` if the directory has an allowed default) |
 | `shell_environment_policy.ignore_default_excludes` | `false`: variables named like `*KEY*`, `*SECRET*`, `*TOKEN*` don't reach commands |
@@ -302,6 +302,7 @@ Re-run it after upgrading either agent. Sandbox settings are vendor configuratio
 
 ## Limitations
 
+- **On Ubuntu 24.04 and later, Codex's sandbox needs unprivileged user namespaces,** which AppArmor blocks by default (`sysctl kernel.apparmor_restrict_unprivileged_userns`); see Codex's own documentation.
 - **Codex needs networking on in its sandbox to reach the broker socket.** As of Codex 0.159, a sandboxed command can connect to a unix socket only when the permission profile enables networking, and that opens the network too. Restrict it with Codex's own `features.network_proxy` domain rules if you need to. The unlock socket stays closed either way, because the unlock agent refuses sandboxed callers.
 - **Claude Code's masking needs version 2.1.224 or newer with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks.
 - **Elsewhere, placeholders need a client that honours `HTTPS_PROXY`, or the base URL.** Programs that honour `HTTPS_PROXY` reach the API at its normal address; others send requests to `<NAME>_BASE_URL` (pazz sets `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` itself). A tool that uses neither sends the bare placeholder to the real host, which refuses it; nothing leaks. The token is swapped in headers, Basic credentials and the query string, not in request bodies. Only public certificate authorities are trusted for the onward connection.

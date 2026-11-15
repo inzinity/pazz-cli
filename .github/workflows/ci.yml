@@ -25,10 +25,17 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y age expect
       - if: runner.os == 'macOS'
         run: brew install age
+      # the real Codex, for the test that runs pazz's generated profile through its sandbox; on
+      # Ubuntu its bubblewrap sandbox needs unprivileged user namespaces, which AppArmor blocks
+      - run: npm install -g @openai/codex@0.159.1
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       # fast-kdf: a cheap scrypt work factor, for tests only
       - run: cargo test --locked --features fast-kdf
+        env:
+          PAZZ_TEST_CODEX: "1"
       - run: cargo test --locked --bin pazz release_builds_use_the_full_work_factor
   build-windows:
     if: github.event_name == 'workflow_dispatch' || (github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main')

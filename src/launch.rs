@@ -554,9 +554,14 @@ fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str
     {
         fs.push(format!("{}=\"write\"", toml_str(t.trim_end_matches('/'))));
     }
-    // the broker socket directory too: connecting still works, listing and replacing sockets doesn't
-    for p in private.iter().map(|p| p.as_path()).chain(sock.parent()) {
+    for p in private {
         fs.push(format!("{}=\"deny\"", toml_str(&p.display().to_string())));
+    }
+    // the broker socket's directory: no replacing sockets. On macOS no listing either, and
+    // connecting still works; Linux's sandbox refuses connecting to a socket in a denied directory
+    if let Some(d) = sock.parent() {
+        let access = if cfg!(target_os = "macos") { "deny" } else { "read" };
+        fs.push(format!("{}=\"{access}\"", toml_str(&d.display().to_string())));
     }
     let mut set = vec![format!("PAZZ_BROKER={}", toml_str(&sock.display().to_string()))];
     if let Some(e) = env {

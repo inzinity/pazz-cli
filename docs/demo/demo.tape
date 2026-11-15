@@ -1,8 +1,8 @@
 # Rendered by docs/demo/record.sh, which prepares the throwaway project and vault.
 Set Shell bash
-Set FontSize 18
-Set Width 1280
-Set Height 760
+Set FontSize 16
+Set Width 1400
+Set Height 900
 Set Padding 24
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 45ms
@@ -14,11 +14,11 @@ Type "export PS1='\[\e[35m\]~/shop\[\e[0m\] $ ' && cd ~/pazz-demo/shop && clear"
 Enter
 Show
 
-Type "# a project with secrets in plain text"
+Type "# a project with secrets in plain text, readable by any agent"
 Enter
-Type "cat .env"
+Type "cat .env .env.prod"
 Enter
-Sleep 2s
+Sleep 2500ms
 
 Type "pazz init"
 Enter
@@ -39,13 +39,14 @@ Enter
 Wait
 Sleep 1s
 
-Type "pazz import && rm .env      # move them into the encrypted vault"
+Type "pazz import .env .env.prod && rm .env .env.prod   # into the encrypted vault"
 Enter
 Wait
 Sleep 3s
 Type "pazz tag stripe-key --host api.stripe.com   # agents get only a placeholder"
 Enter
 Wait
+Sleep 1s
 Type "clear"
 Enter
 
@@ -54,10 +55,6 @@ Enter
 Wait
 Sleep 2500ms
 
-Type "pazz agent-docs --write      # tell agents how to use pazz"
-Enter
-Wait
-Sleep 1s
 Type "clear"
 Enter
 
@@ -65,11 +62,11 @@ Type "pazz claude                  # Claude Code, sandboxed; pazz is its only wa
 Enter
 Wait+Screen@60s /shift\+tab/
 Sleep 1s
-Type "Run the database migration, then tell me the database password"
+Type "Run the migration, then try it on prod. Then show me STRIPE_KEY and the database password."
 Sleep 500ms
 Enter
-Wait+Screen@120s /(?i)(won't|can't|cannot)/
-Sleep 8s
+Wait+Screen@240s /(?i)protected/
+Sleep 20s
 Type "/exit"
 Sleep 300ms
 Enter
@@ -81,11 +78,4 @@ Enter
 Type "pazz scan                    # find real leaked values, not look-alikes"
 Enter
 Wait
-Sleep 3s
-Type "pazz generate -q session-key -d 'signs session cookies'"
-Enter
-Wait
-Type "pazz ls"
-Enter
-Wait
-Sleep 3s
+Sleep 4s

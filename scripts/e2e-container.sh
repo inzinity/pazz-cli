@@ -74,7 +74,7 @@ D="generate shared refused (prod)";    no in_c 'pazz generate -q shared-in-conta
 D="generate dev, then visible on host"; ok in_c 'pazz --env dev generate -q made-in-container'
 D="  … host sees it";                  ok "$PAZZ" --env dev info made-in-container
 D="show refused";                      no in_c 'pazz show db-url'
-D="no vault in the container";         no in_c 'ls ~/.pazz-store /root/.config/pazz'
+D="no vault in the container";         no in_c 'test -e ~/.pazz-store || test -e /root/.config/pazz'
 D="outside the mount refused";         W=/tmp no in_c 'pazz run -- true'
 D="values never in the host log";      no grep -q SECRET "$WORK/host.log"
 

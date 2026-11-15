@@ -39,6 +39,44 @@ fn sock_path() -> PathBuf {
     base.join("pazz").join(format!("{}.sock", crate::vault::current().name))
 }
 
+/// Marks a running agent session of this vault, next to its unlock socket.
+#[cfg(unix)]
+pub struct SessionMark(PathBuf);
+
+#[cfg(unix)]
+impl SessionMark {
+    pub fn new() -> Result<Self> {
+        // a vault in another store has no unlock agent, so the directory may not exist yet
+        secure_dirs(true)?;
+        let p = sock_path().with_extension(format!("session-{}", std::process::id()));
+        std::fs::write(&p, b"")?;
+        Ok(Self(p))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SessionMark {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Whether a session of this vault other than `own` is still running: the one that unlocked the
+/// vault leaves it unlocked for those still using it.
+#[cfg(unix)]
+pub fn other_sessions(own: u32) -> bool {
+    let prefix = format!("{}.session-", crate::vault::current().name);
+    let Ok(dir) = std::fs::read_dir(sock_dir()) else {
+        return false;
+    };
+    dir.flatten().any(|f| {
+        f.file_name()
+            .to_str()
+            .and_then(|n| n.strip_prefix(&prefix)?.parse::<i32>().ok())
+            .is_some_and(|pid| pid as u32 != own && unsafe { libc::kill(pid, 0) } == 0)
+    })
+}
+
 /// Where unlock sockets live; sandboxed agents are denied this directory.
 #[cfg(unix)]
 pub fn sock_dir() -> PathBuf {
@@ -104,6 +142,17 @@ pub fn is_unlocked() -> bool {
         data: String::new(),
     })
     .is_ok_and(|r| r.ok)
+}
+
+/// Why a running agent turns this process away (it is sandboxed), if it does.
+pub fn refusal() -> Option<String> {
+    call(&Req {
+        op: "ping".into(),
+        data: String::new(),
+    })
+    .ok()
+    .filter(|r| !r.ok)
+    .map(|r| r.err)
 }
 
 pub fn remaining() -> Option<Duration> {

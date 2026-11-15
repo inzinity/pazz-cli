@@ -136,6 +136,9 @@ pub struct Policy {
     pub envs: Vec<String>,
     /// Withhold secrets tagged with hosts: the agent's sandbox proxy injects them instead.
     pub no_hosted: bool,
+    /// In a `pazz claude` session, the host-tagged entries Claude Code's proxy holds: those are
+    /// withheld, and any other host-tagged one is refused rather than silently missing.
+    pub held: Option<Vec<String>>,
     /// Agent session (`pazz claude`/`pazz codex`): only processes descending from this pid are
     /// answered, so one session cannot use another session's broker.
     pub session: Option<libc::pid_t>,
@@ -162,6 +165,7 @@ pub struct Options {
     pub allow_env: Vec<String>,
     pub socket: Option<PathBuf>,
     pub no_hosted: bool,
+    pub held: Option<Vec<String>>,
     pub session: Option<libc::pid_t>,
     pub lock_on_exit: bool,
     pub vault: Option<String>,
@@ -215,6 +219,7 @@ pub fn serve(o: Options) -> Result<()> {
         // a protected environment opened for this broker is one it serves, as in `pazz claude`
         envs: o.allow_env.iter().chain(&o.allow_protected).cloned().collect(),
         no_hosted: o.no_hosted,
+        held: o.held,
         session: o.session,
         map: Vec::new(),
         fixed: None,
@@ -241,7 +246,7 @@ pub fn serve(o: Options) -> Result<()> {
                 std::thread::sleep(Duration::from_millis(500));
             }
             let _ = std::fs::remove_file(&sock);
-            if lock {
+            if lock && !crate::agent::other_sessions(pid as u32) {
                 let _ = crate::agent::lock();
             }
             std::process::exit(0);
@@ -264,14 +269,27 @@ pub fn serve(o: Options) -> Result<()> {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        for conn in listener.incoming().flatten() {
-            if let Err(e) = handle(conn, &policy) {
-                eprintln!("[pazz broker] error: {e:#}");
-            }
-        }
+        serve_connections(&listener, &policy, "broker");
     }
     Ok(())
 }
+
+/// Each connection on its own thread, so a slow client, an open dialog or a long upstream request
+/// doesn't hold up the rest; answers themselves still run one at a time (see `ANSWER`).
+pub(crate) fn serve_connections(listener: &UnixListener, policy: &Policy, who: &str) {
+    std::thread::scope(|s| {
+        for conn in listener.incoming().flatten() {
+            s.spawn(move || {
+                if let Err(e) = handle(conn, policy) {
+                    eprintln!("[pazz {who}] error: {e:#}");
+                }
+            });
+        }
+    });
+}
+
+/// Answering switches the process-wide vault and environment, so answers never overlap.
+static ANSWER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Reads one request line within an overall deadline, so a slow client cannot hold the broker.
 pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<String> {
@@ -313,7 +331,10 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
         {
             Ok(req) if req.op == "proxy" || req.op == "pg" => return proxy(conn, policy, &req.op),
-            Ok(req) => answer(&format!("uid {uid}"), req, policy),
+            Ok(req) => {
+                let _one = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
+                answer(&format!("uid {uid}"), req, policy)
+            }
             Err(e) => Err(e),
         }
     } else {
@@ -510,7 +531,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                     .into_iter()
                     // in a Claude session its proxy holds tagged API keys; databases still come from here
                     .filter(|(_, p)| {
-                        !policy.no_hosted
+                        !(policy.no_hosted || policy.held.is_some())
                             || store::read_meta(p).hosts.is_empty()
                             || runner::value_if_readable(p)
                                 .ok()
@@ -695,9 +716,13 @@ fn release(entries: &[(String, String)], policy: &Policy, only: &[String]) -> Re
     for (k, p) in entries {
         let hosts = store::read_meta(p).hosts;
         // in a Claude session its own proxy holds tagged API keys; only databases come from here
-        if policy.no_hosted && !hosts.is_empty() {
+        if (policy.no_hosted || policy.held.is_some()) && !hosts.is_empty() {
             match runner::value_if_readable(p)? {
                 Some(v) if crate::pg::is_url(&v) => {}
+                _ if policy.held.as_ref().is_some_and(|h| !h.contains(p)) => bail!(
+                    "{} is tagged with a host, and Claude Code holds only the host-tagged secrets of this project's own scope and the session's environment; start `pazz claude` with that environment, or from that directory",
+                    guard::clean(p)
+                ),
                 _ => {
                     withheld.push(k.clone());
                     continue;
@@ -863,7 +888,9 @@ fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&
                     160
                 ),
             );
-            Ok(match ops::ask_approval(&msg) {
+            // a protected environment's secrets are approved one release at a time
+            let protected = crate::envs::current().is_some_and(|e| crate::envs::is_protected(&e));
+            Ok(match ops::ask_approval(&msg, !protected) {
                 ops::Approval::Session => {
                     ok.extend(paths.iter().map(|p| p.to_string()));
                     true

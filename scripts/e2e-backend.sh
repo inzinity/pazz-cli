@@ -11,6 +11,8 @@ PAZZ=${PAZZ_BIN:-$ROOT/target/debug/pazz}
 for v in CLAUDECODE CLAUDE_CODE_ENTRYPOINT AI_AGENT CODEX_SANDBOX PAZZ_AGENT; do
   [ -n "${!v:-}" ] && { echo "$v is set: run this from a normal terminal, not from an agent session"; exit 1; }
 done
+# your own pazz settings must not steer a test vault (or the test to your vault)
+unset PAZZ_DIR PAZZ_VAULT PAZZ_ENV PAZZ_BROKER PAZZ_DEPLOY PAZZ_DEPLOY_FILE
 BAO=$(command -v bao || command -v vault) || { echo "needs bao (brew install openbao) or vault"; exit 1; }
 
 WORK=$(cd "$(mktemp -d /tmp/pazz-e2e-backend.XXXXXX)" && pwd -P)

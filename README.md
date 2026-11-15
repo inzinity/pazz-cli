@@ -29,7 +29,7 @@
 
 More and more agents do real work with real access: coding agents beside you, and deployed agents in CI, containers and servers that need current credentials, as they change, to do their job. Developers need the same access to troubleshoot, debug and analyse real data until a problem is solved. pazz lets both use secrets safely, without them ending up in chat logs, transcripts or the wrong hands.
 
-pazz is opinionated: it is built on Anthropic's and OpenAI's published guidance and best practice for agents and credentials. Sandbox the agent, keep credential files out of its reach, give it the least it needs for no longer than it needs it, and keep credentials outside its boundary, adding them on the way out. An [industry review in September 2026](https://riptides.io/blog/ai-coding-agent-sandboxes-compared/) found that in every coding agent's built-in sandbox the credentials still reach the commands the agent runs. pazz's gatekeeper and placeholders address exactly that.
+pazz is opinionated: it is built on Anthropic's and OpenAI's published guidance and best practice for agents and credentials. Sandbox the agent, keep credential files out of its reach, give it the least it needs for no longer than it needs it, and keep credentials outside its boundary, adding them on the way out. An [industry review in September 2026](https://riptides.io/blog/ai-coding-agent-sandboxes-compared/) found that in every coding agent's built-in sandbox the credentials still reach the commands the agent runs. pazz's broker and placeholders address exactly that.
 
 Your agent needs the database URL to run migrations. It shouldn't see it, print it into the chat log, or wander into your other clients' credentials. pazz makes the safe path the easy one:
 
@@ -38,17 +38,18 @@ pazz claude                      # Claude Code in its sandbox; pazz is its only 
 pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out as ***
 ```
 
-**Why pazz**
+## Why pazz
 
 - **No more `.env` files.** Plaintext `.env` files are readable by every agent, script and stray commit. pazz keeps secrets encrypted and injects them only into the command that needs them; `pazz import` moves your existing ones in.
-- **Agents use secrets without seeing them.** A sandboxed session, output masked as `***`, and placeholders for API keys and Postgres that work only where they belong.
-- **Production stays out of reach.** Agents get `dev` and `test`; `prod` opens only when you allow it for one session.
-- **Nothing in the chat log.** Agents ask for missing keys in a dialog they can't read, and `pazz scan` finds values leaked into files, commits and transcripts.
-- **Bring your own secrets server, or use the default.** By default secrets live in pazz's own encrypted git repo, synced across your machines, no account or server needed. If you already run a secrets server, pazz fronts it instead: HashiCorp Vault and OpenBao are built in, and any other store connects through a small helper ([backend vaults](docs/backends.md)).
-- **Covers the whole path.** Your laptop, dev containers, CI and deployed agents, with one tool.
+- **Enforced, not requested.** `pazz claude` and `pazz codex` start the agent in its own OS sandbox, where the vault and key are out of reach and pazz is the only way to secrets. Commands get values, output is masked as `***`, and the conversation never holds them.
+- **Placeholders for API keys and databases.** A key tagged with its host never enters the sandbox: the agent holds a placeholder that is swapped for the value only on requests to that host. A tagged Postgres URL works the same way: pazz logs in for the agent.
+- **Production stays out of reach.** Agents get `dev` and `test`; `prod` opens only when you allow it for one session, to run with, never to change.
+- **Nothing in the chat log.** Agents ask for missing keys in a dialog they can't read, a prompt guard stops you pasting one by mistake, and `pazz scan` finds your actual values leaked into files, commits and transcripts.
+- **Bring your own secrets server, or use the default.** By default secrets are plain [age](https://age-encryption.org) files in a git repo you own, synced across your machines, recoverable without pazz, with a signed manifest that catches tampering and rollback. No account or server needed. If you already run a secrets server, pazz fronts it instead: HashiCorp Vault and OpenBao are built in, and any other store connects through a small helper ([backend vaults](docs/backends.md)).
+- **One tool for the whole path.** Your laptop, dev containers, CI and deployed agents, under the same rules.
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="A terminal session: importing a .env file into pazz, running a migration with masked output, Claude Code running it through pazz and refusing to reveal the password, and pazz scan finding a leaked value in a log" width="800">
+  <img src="docs/assets/demo.gif" alt="A terminal session: moving .env and .env.prod into pazz, tagging a Stripe key so agents get a placeholder, running a migration with masked output, Claude Code in its sandbox running the migration, being refused prod and declining to reveal secrets, and pazz scan finding a leaked value in a log" width="800">
 </p>
 
 ## Use cases
@@ -78,17 +79,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 
 Everything else is in [Advanced](#advanced).
 
-## Highlights
-
-- **Enforced, not requested.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where the vault, the key and the unlock socket are out of reach and a per-session broker is the only way to secrets. Commands get values; the conversation doesn't. Other sandboxes work too, through `pazz broker`.
-- **Placeholders for API keys and databases, for any agent.** A host-tagged key never enters the sandbox: Claude Code's proxy or pazz's broker swaps the placeholder for the value on requests to that host only, at the API's own address. A tagged Postgres URL becomes a local one, and pazz logs in with the real password.
-- **Production is off-limits to agents, unless you open it.** Protected environments (`prod` by default) are refused to agents, including the shared values `prod` would inherit. `--allow-protected prod` opens one for a single session, run only, each release approved.
-- **The whole lifecycle, no value in the chat.** Agents find, use, generate, store and import secrets, and ask you for missing ones in a dialog they can't read. In `pazz claude` and `pazz codex` sessions, a prompt guard stops you pasting a credential by mistake.
-- **Your store, or the default.** By default secrets are plain [age](https://age-encryption.org) files in a git repo you own, recoverable without pazz, with an Ed25519-signed manifest that catches tampering, rollback and silent deletion. A backend vault keeps them in HashiCorp Vault, OpenBao or any store with a helper, under the same rules for agents.
-- **Finds real leaks.** `pazz scan` looks for your actual stored values, and their encodings, not for patterns that merely look secret.
-- **One model everywhere.** The same rules on your laptop, in dev containers (`pazz container`) and in deployments, CI and Kubernetes (`pazz deploy`).
-
-## Why pazz
+## Compared with other tools
 
 | | Password managers with agent access (Bitwarden Agent Access, 1Password) | Credential gateways (Infisical Agent Vault, OneCLI) | Encrypted files in git | **pazz** |
 |---|---|---|---|---|
@@ -103,7 +94,7 @@ Everything else is in [Advanced](#advanced).
 | Recoverable without the tool | export | export | yes | **yes**: plain age files |
 | Independent audit, SSO, central policy | **yes** | **yes** (Infisical) | partly | not for pazz itself; SSO and policy stay with a store pazz fronts |
 
-The established tools are audited and have teams behind them; some are in preview. pazz is young and unaudited. What it brings together is the boundary around the agent: its sandbox set up for you, a gatekeeper as the only route to secrets, production out of reach, and placeholders for API keys and databases that work for any agent, over a vault you own or in front of the store you already have. Details and sources: [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md).
+The established tools are audited and have teams behind them; some are in preview. pazz is young and unaudited. What it brings together is the boundary around the agent: its sandbox set up for you, a broker as the only route to secrets, production out of reach, and placeholders for API keys and databases that work for any agent, over a vault you own or in front of the store you already have. Details and sources: [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md).
 
 ## Where pazz fits
 
@@ -124,10 +115,7 @@ Guides: [sandboxed agents](docs/sandboxed-agents.md), [backend vaults](docs/back
 
 | Use | Fit | Notes |
 |---|:-:|---|
-| A developer's own machines (macOS, Linux) | yes | Built for this. |
-| Claude Code and Codex on your machine | yes | Sandboxed sessions, verified end to end with both agents. |
-| Other agent sandboxes | yes | Through `pazz broker`; verified with nono on macOS. |
-| Dev containers on your machine | yes | Verified with podman on macOS; same code on Linux; Windows through WSL2. |
+| A developer's own machines (macOS, Linux) | yes | Built for this. Sandboxed sessions verified end to end with Claude Code and Codex; other sandboxes with nono; dev containers with podman on macOS, Windows through WSL2. |
 | Deployed agents, CI, cloud dev environments | yes | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. |
 | Small teams sharing a vault | yes | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
 | Teams on an enterprise secrets store | partly | pazz can front the store for agents: HashiCorp Vault and OpenBao built in, others through a helper. SSO, central policy, audit and offboarding remain the store's. pazz itself has no independent audit yet. |
@@ -201,7 +189,7 @@ flowchart LR
 - **With agents:** the agent runs in its OS sandbox, and a per-session broker is the only way to secrets. It serves one project and its allowed environments, and never returns a value except to `pazz run`'s command. Host-tagged API keys and Postgres URLs reach the sandbox only as placeholders.
 - **In dev containers and deployments:** the same broker, served over the container engine's `exec` pipe or by a sidecar with a read-only machine key for one folder.
 
-This follows Anthropic's and OpenAI's guidance for agents and credentials: OS sandboxing, deny-read on credential files, least privilege, no standing access, and credentials kept outside the agent's boundary with proxy injection. Goals, diagrams and trust boundaries: [docs/architecture.md](docs/architecture.md).
+Goals, diagrams and trust boundaries: [docs/architecture.md](docs/architecture.md).
 
 ## Advanced
 

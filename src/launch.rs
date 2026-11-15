@@ -7,7 +7,7 @@
 //! environments, and only to processes of this session. For Claude Code, secrets tagged with `--host`
 //! never enter the sandbox at all: commands see a placeholder that the sandbox proxy replaces on
 //! requests to those hosts.
-use crate::{agent, envs, guard, runner, store, vault};
+use crate::{agent, envs, guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -35,6 +35,7 @@ const CLAUDE_MASKING: (u32, u32, u32) = (2, 1, 224);
 
 struct Hosted {
     var: String,
+    path: String,
     value: Zeroizing<String>,
     hosts: Vec<String>,
 }
@@ -58,7 +59,7 @@ impl Drop for Session {
         if let Some(s) = &self.settings {
             let _ = std::fs::remove_file(s);
         }
-        if self.relock.0 {
+        if self.relock.0 && !agent::other_sessions(std::process::id()) {
             eprintln!("[pazz] session ended; vault locked again");
         }
     }
@@ -171,7 +172,12 @@ fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
         if crate::pg::is_url(&value) {
             db = true;
         } else {
-            out.push(Hosted { var, value, hosts });
+            out.push(Hosted {
+                var,
+                path,
+                value,
+                hosts,
+            });
         }
     }
     Ok((out, db))
@@ -305,6 +311,57 @@ fn check_claude_settings(project: &Path, private: &[PathBuf]) -> Result<()> {
             );
         }
     }
+    check_project_code(project, &home)
+}
+
+/// A project's own Claude Code settings can run code outside the sandbox, as you, while the vault
+/// is unlocked: hooks, a status line, credential helpers, MCP servers. A cloned repository can
+/// ship them, so ask before starting.
+fn check_project_code(project: &Path, home: &Path) -> Result<()> {
+    const RUNS: &[&str] = &[
+        "hooks",
+        "statusLine",
+        "apiKeyHelper",
+        "awsAuthRefresh",
+        "awsCredentialExport",
+        "otelHeadersHelper",
+        "enableAllProjectMcpServers",
+        "enabledMcpjsonServers",
+        "mcpServers",
+    ];
+    // your own ~/.claude is yours; only directories below home, or outside it, belong to a project
+    for d in project.ancestors().filter(|d| !home.starts_with(d)) {
+        for f in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
+            let f = d.join(f);
+            let Ok(text) = std::fs::read_to_string(&f) else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(&text).with_context(|| format!("{} is not valid JSON", f.display()))?;
+            let found: Vec<&str> = RUNS
+                .iter()
+                .copied()
+                .filter(|k| match &v[*k] {
+                    Value::Null | Value::Bool(false) => false,
+                    Value::Object(o) => !o.is_empty(),
+                    Value::Array(a) => !a.is_empty(),
+                    _ => true,
+                })
+                .collect();
+            if !found.is_empty()
+                && !ops::confirm(&format!(
+                    "{} sets {}, which Claude Code runs outside the sandbox, with your vault unlocked. Start anyway?",
+                    f.display(),
+                    found.join(", ")
+                ))?
+            {
+                bail!(
+                    "{}: {} would run outside the sandbox; review it, or start Claude Code without pazz",
+                    f.display(),
+                    found.join(", ")
+                );
+            }
+        }
+    }
     Ok(())
 }
 
@@ -333,7 +390,7 @@ fn start_broker(
     project: &Path,
     envs: &[String],
     protected: &[String],
-    kind: Kind,
+    held: Option<&[String]>,
     sock: &Path,
     log: &Path,
     lock: bool,
@@ -354,8 +411,9 @@ fn start_broker(
     for e in protected {
         c.args(["--allow-protected", e]);
     }
-    if kind == Kind::Claude {
-        c.arg("--no-hosted");
+    // Claude Code's proxy holds these; any other host-tagged secret is refused, not left out
+    if let Some(held) = held {
+        c.arg("--held").args(held);
     }
     if lock {
         c.arg("--lock-on-exit");
@@ -614,6 +672,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         let id = store::load_identity()?;
         agent::unlock(&id, Duration::from_secs(12 * 3600))?;
     }
+    let _mark = agent::SessionMark::new()?;
     // any failure before the session starts must not leave the vault unlocked
     let relock = crate::container::Relock(lock);
     check_protected(allow_protected)?;
@@ -623,8 +682,8 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     // the directory's default environment carries over when the agent may use it
     let env = envs::current().filter(|e| envs_ok.contains(e));
     // host-tagged tokens follow the same rules as the broker: this environment only if allowed,
-    // this project's scope only
-    envs::set(env.clone());
+    // this project's scope only; a protected one's would reach Claude Code without an approval
+    envs::set(env.clone().filter(|e| !envs::is_protected(e)));
     let (hosted, local_db) = if kind == Kind::Claude {
         hosted_secrets(&scope)?
     } else {
@@ -643,7 +702,17 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     crate::broker::secure_dir(sock.parent().context("bad socket path")?)?;
     let state = vault::current().identity.with_file_name("");
     let log = state.join("broker.log");
-    let broker = start_broker(&project, &envs_ok, allow_protected, kind, &sock, &log, lock, confirm)?;
+    let held = (kind == Kind::Claude).then(|| hosted.iter().map(|h| h.path.clone()).collect::<Vec<_>>());
+    let broker = start_broker(
+        &project,
+        &envs_ok,
+        allow_protected,
+        held.as_deref(),
+        &sock,
+        &log,
+        lock,
+        confirm,
+    )?;
     let mut session = Session {
         broker,
         sock: sock.clone(),

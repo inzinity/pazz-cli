@@ -3,14 +3,14 @@
 set -eu
 REPO=inzinity/pazz-cli
 VERSION=${VERSION:-latest}
-command -v pazz >/dev/null 2>&1 && { echo "pazz already installed"; exit 0; }
+[ "$VERSION" = latest ] && command -v pazz >/dev/null 2>&1 && { echo "pazz already installed"; exit 0; }
 case $(uname -m) in
   x86_64 | amd64) target=x86_64-unknown-linux-musl ;;
   aarch64 | arm64) target=aarch64-unknown-linux-musl ;;
   *) echo "pazz: unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }
-# releases are pre-releases while pazz is a research project, and GitHub's "latest" skips those
+# releases are pre-releases before 1.0, and GitHub's "latest" skips those
 if [ "$VERSION" = latest ]; then
   VERSION=$(fetch "https://api.github.com/repos/$REPO/releases?per_page=1" | grep -m1 '"tag_name"' | cut -d'"' -f4)
   [ -n "$VERSION" ] || { echo "pazz: no release found" >&2; exit 1; }

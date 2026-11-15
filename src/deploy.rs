@@ -318,6 +318,7 @@ pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
         include_parents: false,
         envs: Vec::new(),
         no_hosted: false,
+        held: None,
         session: None,
         map: Vec::new(),
         fixed: Some(t.folder.clone()),
@@ -348,10 +349,6 @@ pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
             format!(" for uid {:?}", policy.uids)
         }
     );
-    for conn in listener.incoming().flatten() {
-        if let Err(e) = broker::handle(conn, &policy) {
-            eprintln!("[pazz deploy] error: {e:#}");
-        }
-    }
+    broker::serve_connections(&listener, &policy, "deploy");
     Ok(())
 }

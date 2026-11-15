@@ -193,8 +193,11 @@ fn the_unlocked_key_is_refused_to_sandboxed_processes() {
     }
     let o = c.current_dir(e.dir("proj/app")).output().unwrap();
     let err = String::from_utf8_lossy(&o.stderr);
+    // the refusal must come from pazz's peer check, not from the sandbox failing to start
     assert!(
-        !o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("app-db"),
+        !o.status.success()
+            && !String::from_utf8_lossy(&o.stdout).contains("app-db")
+            && err.contains("inside a sandbox"),
         "{err}"
     );
     assert_eq!(e.ok(&["show", "db-url"], None).trim(), "app-db");
@@ -338,6 +341,31 @@ fn flags_and_settings_that_would_open_the_sandbox_are_refused() {
         let r = launch(&e, &bin, &["claude"]);
         assert!(!r.ok && r.err.contains("pazz's config"), "{allowed}: {}", r.err);
     }
+    // a project's own hooks, helpers and MCP servers run outside the sandbox: not without asking
+    for (file, body, what) in [
+        (
+            ".claude/settings.json",
+            r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}"#,
+            "hooks",
+        ),
+        (
+            ".claude/settings.local.json",
+            r#"{"apiKeyHelper": "x"}"#,
+            "apiKeyHelper",
+        ),
+        (".mcp.json", r#"{"mcpServers": {"x": {"command": "x"}}}"#, "mcpServers"),
+    ] {
+        let _ = fs::remove_file(e.dir("proj/app/.claude/settings.json"));
+        let _ = fs::remove_file(e.dir("proj/app/.claude/settings.local.json"));
+        let _ = fs::remove_file(e.dir("proj/app/.mcp.json"));
+        fs::write(e.dir("proj/app").join(file), body).unwrap();
+        let r = launch(&e, &bin, &["claude"]);
+        assert!(
+            !r.ok && r.err.contains(what) && r.err.contains("outside the sandbox"),
+            "{file}: {}",
+            r.err
+        );
+    }
 }
 
 #[test]
@@ -437,6 +465,7 @@ fn the_unlocked_key_is_refused_to_processes_that_gained_no_new_privs() {
         .args(["-c", "command -v setpriv"])
         .output()
     else {
+        eprintln!("no sh; skipped");
         return;
     };
     let setpriv = String::from_utf8_lossy(&setpriv.stdout).trim().to_string();
@@ -455,10 +484,12 @@ fn the_unlocked_key_is_refused_to_processes_that_gained_no_new_privs() {
         };
     }
     let o = c.current_dir(e.dir("proj/app")).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
     assert!(
-        !o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("app-db"),
-        "{}",
-        String::from_utf8_lossy(&o.stderr)
+        !o.status.success()
+            && !String::from_utf8_lossy(&o.stdout).contains("app-db")
+            && err.contains("inside a sandbox"),
+        "{err}"
     );
     assert_eq!(e.ok(&["show", "db-url"], None).trim(), "app-db");
 }
@@ -810,4 +841,35 @@ fn a_tagged_aws_key_pair_is_masked_and_re_signed_in_claude_sessions() {
         s["sandbox"]["credentials"]["awsPairs"][0],
         serde_json::json!({"accessKeyIdVar": "AWS_ACCESS_KEY_ID", "secretAccessKeyVar": "AWS_SECRET_ACCESS_KEY"})
     );
+}
+
+#[test]
+fn a_session_that_unlocked_leaves_the_vault_unlocked_for_another_still_running() {
+    let e = seeded();
+    e.ok(&["lock"], None);
+    let (bin, _) = fake(&e, "claude", "");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let start = || {
+        e.raw_env(
+            &e.dir("proj/app"),
+            &["claude"],
+            Some(&format!("{PASS}\n")),
+            &[("PATH", &path)],
+        )
+        .status
+        .success()
+    };
+    // another session of this vault, still running
+    let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    fs::create_dir_all(e.rt.join("pazz")).unwrap();
+    let mark = e.rt.join(format!("pazz/default.session-{}", other.id()));
+    fs::write(&mark, "").unwrap();
+    assert!(start());
+    assert!(e.ok(&["status"], None).contains("unlocked"));
+    let _ = other.kill();
+    let _ = other.wait();
+    e.ok(&["lock"], None);
+    wait_for(|| !e.ok(&["status"], None).contains("unlocked"));
+    assert!(start());
+    wait_for(|| !e.ok(&["status"], None).contains("unlocked"));
 }

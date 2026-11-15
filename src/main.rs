@@ -485,6 +485,7 @@ fn run() -> Result<()> {
             allow_env,
             socket,
             no_hosted,
+            held,
             session,
             lock_on_exit,
         }) => broker::serve(broker::Options {
@@ -501,6 +502,7 @@ fn run() -> Result<()> {
             allow_env,
             socket,
             no_hosted,
+            held,
             session,
             lock_on_exit,
         }),

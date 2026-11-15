@@ -7,7 +7,7 @@ authors = ["Stefan Zvonar"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/inzinity/pazz-cli"
 readme = "README.md"
-# research project: GitHub releases and a Homebrew tap, not crates.io (see docs/RELEASING.md)
+# pre-1.0: GitHub releases and a Homebrew tap, not crates.io (see docs/RELEASING.md)
 publish = false
 documentation = "https://github.com/inzinity/pazz-cli/blob/main/docs/README.md"
 exclude = [".github/", ".githooks/", "devcontainer-features/", "docs/assets/", "scripts/"]

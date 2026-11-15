@@ -262,6 +262,9 @@ mod tests {
         assert!(out.contains(&STANDARD.encode("tok")), "{out}");
         // a value that would start a new header line is never sent
         assert!(rewrite(&h, "tok", "a\r\nX-Evil: 1", "h").is_err());
+        // nor is the value, placed anywhere, beside someone else's credentials
+        let theirs = head("PUT /K/repos/them/r/contents/tok HTTP/1.1\r\nAuthorization: Bearer ghp_theirs\r\n\r\n");
+        assert!(rewrite(&theirs, "tok", "sk", "h").is_err());
     }
 
     #[test]

@@ -22,8 +22,9 @@ No release yet. What exists now:
 
 ### Agents
 - `pazz claude` and `pazz codex`: the agent in its own OS sandbox, with a per-session broker as the only way to secrets. The sandbox denies the vault, key, config and unlock sockets; unsafe flags and settings files are refused; a vault the session unlocked is locked again when it ends.
-- `--allow-env`, `--allow-protected` (one session, run only, each release approved) and `--confirm` (approve each release in a dialog).
-- Host-tagged secrets (`pazz tag --host`) are placeholders for agents. Claude Code's proxy swaps them for the value on requests to those hosts. For Codex, `pazz broker` and deployment sidecars pazz's broker does it: `pazz run` serves `NAME_BASE_URL` (and `OPENAI_BASE_URL`/`ANTHROPIC_BASE_URL`) on a loopback port tunnelled to the broker, which sends each request over TLS to the tagged host only. `insert` and `import` suggest `--host` for recognisable API keys.
+- `--allow-env`, `--allow-protected` (one session, run only, each release approved) and `--confirm` (approve each release in a dialog; protected environments once at a time).
+- `pazz claude` asks before starting where the project's own settings or `.mcp.json` define hooks, a status line, credential helpers or MCP servers, which run outside the sandbox. Overlapping sessions keep the vault unlocked until the last one ends.
+- Host-tagged secrets (`pazz tag --host`) are placeholders for agents. Claude Code's proxy swaps them for the value on requests to those hosts. For Codex, `pazz broker` and deployment sidecars, pazz's broker does it: `pazz run` serves `NAME_BASE_URL` (and `OPENAI_BASE_URL`/`ANTHROPIC_BASE_URL`) on a loopback port tunnelled to the broker, which sends each request over TLS to the tagged host only, and never beside other credentials. `insert` and `import` suggest `--host` for recognisable API keys.
 - Placeholders reach APIs at their own address too: `pazz run` is an HTTPS proxy with a per-run CA for tagged hosts (curl, git, Python, Go, Node). Tagged Postgres URLs become placeholders in every session, Claude Code's included: the broker logs in to the real server (SCRAM-SHA-256, TLS per sslmode). Tagged AWS key pairs are re-signed by Claude Code's proxy.
 - Works inside other agent sandboxes that allow the broker socket: `pazz broker` plus `PAZZ_BROKER` (verified with nono).
 - Through the broker an agent can `run`, `ls`, `find`, `info`, `needs`, `generate`, `insert`, `request`, `import`, `tag` and `rm` in its directory's scope; only `run` returns values, to its command.
@@ -42,5 +43,6 @@ No release yet. What exists now:
 ### Project
 - Releases: GitHub pre-releases (macOS and static Linux binaries with build-provenance attestations) and a Homebrew tap.
 - Local CI (`scripts/ci.sh`, `.githooks/pre-push`); GitHub CI on approved pull requests adds the Windows build.
-- End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`, `e2e-backend.sh`. Last verified against Claude Code 2.1.325, Codex 0.159.1 and nono 0.82.
+- End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`, `e2e-backend.sh`, `e2e-postgres.sh`. Last verified against Claude Code 2.1.325, Codex 0.159.1 and nono 0.82.
+- Release workflow: per-job permissions, pinned actions, tags only from `main`, tests and `cargo deny` before building; rulesets for `main` and `v*` tags (`.github/rulesets`).
 - Licensed under MIT OR Apache-2.0.

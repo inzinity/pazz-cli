@@ -17,11 +17,13 @@ pub struct Cli {
 pub enum Cmd {
     /// Create a store, or clone one with --remote; -p sets recipients for a subfolder
     Init {
+        /// Clone this vault repo instead of creating one
         #[arg(long)]
         remote: Option<String>,
         /// Extra age recipients (public keys)
         #[arg(short, long)]
         recipient: Vec<String>,
+        /// Subfolder or @env whose recipients -r sets
         #[arg(short, long)]
         path: Option<String>,
         /// Create a private GitHub repo via gh and push (name defaults to pazz-store)
@@ -224,7 +226,7 @@ pub enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Pull (rebase) then push the store; --all syncs every vault
+    /// Pull, verify and merge, then push the store; --all syncs every vault
     Sync {
         #[arg(long)]
         all: bool,
@@ -258,7 +260,7 @@ pub enum Cmd {
         /// Project directory (default: here)
         dir: Option<std::path::PathBuf>,
     },
-    /// Serve an agent that runs as another OS user: release only the scopes of --allow directories
+    /// Serve an agent in another sandbox or OS account: release only the scopes of --allow directories
     Broker {
         /// The agent's account (name or uid); repeatable
         #[arg(long = "for", required = true)]
@@ -272,7 +274,7 @@ pub enum Cmd {
         /// Ask in a desktop dialog instead (for brokers started by `pazz claude --confirm`)
         #[arg(long, hide = true)]
         confirm_dialog: bool,
-        /// Also serve these protected environments (with --allow-env), each release approved
+        /// Also serve these protected environments; requires --confirm, each release approved
         #[arg(long = "allow-protected")]
         allow_protected: Vec<String>,
         /// Also release scopes above the allowed directories (default: only the allowed trees)
@@ -281,12 +283,16 @@ pub enum Cmd {
         /// Environments the agent may request (default: shared values only); repeatable
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
+        /// Socket path (default /tmp/pazz-broker-UID/broker.sock)
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
         /// Never release secrets tagged with --host, not even as placeholders (Claude Code's own proxy
         /// injects them in `pazz claude` sessions)
         #[arg(long)]
         no_hosted: bool,
+        /// `pazz claude` session: the host-tagged entries Claude Code's proxy holds
+        #[arg(long, hide = true, num_args = 0..)]
+        held: Option<Vec<String>>,
         /// Agent session: answer only this process and its descendants; stop when it exits
         #[arg(long, hide = true)]
         session: Option<i32>,
@@ -312,12 +318,14 @@ pub enum Cmd {
     },
     /// Start Codex sandboxed, with this directory's secrets available only through pazz
     Codex {
+        /// Environments the agent may use besides the shared values (default: every unprotected one)
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
         /// A protected environment (e.g. prod) for this session only, to run with, never change;
         /// you approve each release (implies --confirm)
         #[arg(long = "allow-protected")]
         allow_protected: Vec<String>,
+        /// Approve each release of secrets in a dialog (once, or for the rest of the session)
         #[arg(long)]
         confirm: bool,
         /// Arguments passed to codex
@@ -471,7 +479,7 @@ pub enum DeployCmd {
 
 #[derive(Subcommand)]
 pub enum VaultCmd {
-    /// Register a vault before `pazz init --vault NAME`
+    /// Register a vault: a git vault (then `pazz init --vault NAME`), or one in another store with --backend
     Add {
         name: String,
         /// Store location (default ~/.pazz-stores/NAME)

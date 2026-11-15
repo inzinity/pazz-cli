@@ -22,6 +22,7 @@ jobs:
         run: |
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $v"; exit 1; }
+          grep -q "\"version\": \"$v\"" devcontainer-features/src/pazz/devcontainer-feature.json || { echo "the dev container Feature's version isn't $v"; exit 1; }
           grep -q "^## $v " CHANGELOG.md || { echo "CHANGELOG.md has no '## $v (date)' section"; exit 1; }
           # a release is cut only from what was reviewed and merged
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }

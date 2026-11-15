@@ -125,10 +125,9 @@ fn agent_socket_is_private() {
 fn agent_expires_after_ttl() {
     let e = Env::new();
     e.init();
-    e.ok(&["unlock", "--ttl", "2s"], Some(&format!("{PASS}\n")));
+    e.ok(&["unlock", "--ttl", "5s"], Some(&format!("{PASS}\n")));
     assert!(e.ok(&["status"], None).starts_with("unlocked"));
-    std::thread::sleep(std::time::Duration::from_secs(4));
-    assert_eq!(e.ok(&["status"], None).trim(), "locked");
+    wait_for(|| e.ok(&["status"], None).trim() == "locked");
 }
 
 #[test]

@@ -726,7 +726,8 @@ fn agents_cannot_reach_another_vault_by_naming_it() {
 #[test]
 fn hook_allows_what_agents_are_told_to_use_and_still_blocks_the_rest() {
     let code = |cmd: &str| {
-        let payload = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": cmd}}).to_string();
+        // Claude Code adds its own plain-words summary, which runs nothing
+        let payload = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": cmd, "description": "Check the pazz setup"}}).to_string();
         let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"))
             .arg("hook")
             .stdin(Stdio::piped())

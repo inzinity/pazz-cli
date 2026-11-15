@@ -160,7 +160,7 @@ pub(crate) struct Relock(pub(crate) bool);
 
 impl Drop for Relock {
     fn drop(&mut self) {
-        if self.0 {
+        if self.0 && !agent::other_sessions(std::process::id()) {
             let _ = agent::lock();
         }
     }
@@ -211,6 +211,7 @@ pub fn connect(o: Options) -> Result<()> {
         include_parents: false,
         envs: envs.clone(),
         no_hosted: false,
+        held: None,
         // the relay carries one line per request, not a stream: tagged secrets go in as values
         placeholders: None,
         session: None,

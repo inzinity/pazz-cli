@@ -6,7 +6,7 @@ V=${1:?usage: scripts/homebrew-formula.sh vX.Y.Z}
 REPO=inzinity/pazz-cli
 SUMS=$(curl -fsSL "https://github.com/$REPO/releases/download/$V/SHA256SUMS")
 sum() {
-  s=$(echo "$SUMS" | grep "pazz-$1.tar.gz" | cut -d' ' -f1)
+  s=$(echo "$SUMS" | grep " pazz-$1.tar.gz$" | cut -d' ' -f1)
   [ -n "$s" ] || { echo "no checksum for $1 in $V's SHA256SUMS" >&2; exit 1; }
   echo "$s"
 }

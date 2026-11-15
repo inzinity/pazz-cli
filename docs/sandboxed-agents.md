@@ -115,6 +115,8 @@ It refuses to start if any of them:
 - allows reads or writes inside the vault or pazz's config;
 - (managed settings only) disables the sandbox.
 
+It asks you first if the project's own settings or `.mcp.json` (in the starting directory or a parent below your home) define hooks, a status line, credential helpers or MCP servers: Claude Code runs those outside the sandbox, as you, while the vault is unlocked.
+
 It also refuses `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` and `--permission-mode bypassPermissions` after `--`.
 
 With host-tagged secrets, pazz checks that Claude Code is at least 2.1.224, the version that introduced credential masking. Otherwise it refuses to start rather than give the real values to an agent that might not mask them.
@@ -182,7 +184,7 @@ It ends with the session, unlike `pazz env unprotect prod`, which stays until yo
 **Approve each release**
 
 ```sh
-pazz claude --confirm                            # a dialog before each release: Deny, Allow once, Allow for session
+pazz claude --confirm                            # a dialog before each release: Deny, Allow once, Allow for session (once only for protected)
 ```
 
 **Missing secrets**
@@ -302,9 +304,9 @@ Re-run it after upgrading either agent. Sandbox settings are vendor configuratio
 
 - **Codex needs networking on in its sandbox to reach the broker socket.** As of Codex 0.159, a sandboxed command can connect to a unix socket only when the permission profile enables networking, and that opens the network too. Restrict it with Codex's own `features.network_proxy` domain rules if you need to. The unlock socket stays closed either way, because the unlock agent refuses sandboxed callers.
 - **Claude Code's masking needs version 2.1.224 or newer with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks.
-- **Elsewhere, placeholders need the API's base URL.** Codex and other broker sessions route requests through `<NAME>_BASE_URL` (pazz sets `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` itself). A tool that ignores it sends the bare placeholder to the real host, which refuses it; nothing leaks. The token is swapped in headers, Basic credentials and the query string, not in request bodies. Only public certificate authorities are trusted for the onward connection.
+- **Elsewhere, placeholders need a client that honours `HTTPS_PROXY`, or the base URL.** Programs that honour `HTTPS_PROXY` reach the API at its normal address; others send requests to `<NAME>_BASE_URL` (pazz sets `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` itself). A tool that uses neither sends the bare placeholder to the real host, which refuses it; nothing leaks. The token is swapped in headers, Basic credentials and the query string, not in request bodies. Only public certificate authorities are trusted for the onward connection.
 - **Codex runs pazz's hooks only once you trust them.** Codex 0.159 skips hooks it hasn't recorded as trusted, including ones passed with `-c`, so in a new Codex setup the tool-call check and the prompt guard don't run until you approve them in Codex's hook review. They are conveniences: the sandbox and the broker are the boundary either way. pazz never passes `--dangerously-bypass-hook-trust`, and refuses it, because it would also run untrusted hooks from a cloned project outside the sandbox.
-- **Claude Code holds the real values of host-tagged secrets.** That is how its proxy can inject them. Anything Claude Code starts *outside* the sandbox inherits them: your hooks, MCP servers and status line. Keep those trustworthy.
+- **Claude Code holds the real values of host-tagged secrets.** That is how its proxy can inject them. Anything Claude Code starts *outside* the sandbox inherits them: your hooks, MCP servers and status line. Keep those trustworthy. Claude Code holds only the project scope's own host-tagged secrets for the session's environment (never a protected one's); `pazz run` with another environment, or from a subdirectory with its own tagged secrets, is refused rather than silently given the wrong key.
 - **A server can reflect a masked token.** An endpoint that echoes request headers back returns the real value into the sandbox through Claude Code's proxy. pazz's own proxy replaces an echoed value with asterisks, unless the response is compressed in a way it can't read (it asks for uncompressed responses). Tag only hosts you trust either way.
 - **Agents can change and delete this project's secrets.** That's what lets them work without asking. They can't touch protected environments or other directories. Shared values reach every environment that doesn't override them, so where a protected environment would inherit an entry (any project with `@prod` values), agents create, change and remove only environment values (`--env dev`), never shared ones. Overwriting needs `-f`, and removing works on single entries only, not directories. Every change is a signed git commit, so `pazz git log` shows it and git history can restore it. Setting `--host` (where a masked secret may go) is reserved for you.
 - **A value the agent stores was already in its context.** `pazz insert` keeps it out of later sessions, but not out of the one in which you pasted it. Prefer `pazz insert` in your own terminal for anything you can type yourself.

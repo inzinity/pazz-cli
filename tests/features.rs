@@ -546,7 +546,8 @@ fn autosync_schedules_an_unattended_sync_and_can_be_turned_off() {
         !app(&e, &["autosync", "on"], None, &[AGENT, envs[0]]).ok,
         "agents can't schedule syncs"
     );
-    e.ok(&["autosync", "off"], None);
+    // with the fake launchctl/systemctl too: the real job label is per user, not per HOME
+    assert!(app(&e, &["autosync", "off"], None, &envs).ok);
     assert!(!job.exists());
     // an unattended run never asks for anything: a locked vault that needs signing just fails
     let r = app(&e, &["sync", "--all", "--unattended"], None, &[]);

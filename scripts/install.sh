@@ -18,7 +18,7 @@ case "$(uname -s)/$(uname -m)" in
   *) echo "pazz: no build for $(uname -s)/$(uname -m). On Windows, install inside WSL2." >&2; exit 1 ;;
 esac
 fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }
-# releases are pre-releases while pazz is a research project, and GitHub's "latest" skips those
+# releases are pre-releases before 1.0, and GitHub's "latest" skips those
 if [ "$VERSION" = latest ]; then
   VERSION=$(fetch "https://api.github.com/repos/$REPO/releases?per_page=1" | tr ',' '\n' | grep -m1 '"tag_name"' | sed 's/.*"tag_name" *: *"\([^"]*\)".*/\1/')
   [ -n "$VERSION" ] || { echo "pazz: no release found" >&2; exit 1; }

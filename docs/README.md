@@ -19,7 +19,7 @@ Start with the [README](../README.md). It covers installing pazz, the quick star
 | Document | What's in it |
 |---|---|
 | [Architecture](architecture.md) | Goals, components, data flows (including placeholders and backend vaults) and trust boundaries, with diagrams; the best practices followed, with sources. |
-| [Agents and credentials: the 2026 norm](agents-and-credentials-2026.md) | What has become standard practice, how pazz compares with 1Password, Infisical and Doppler, and the roadmap. |
+| [Agents and credentials: the 2026 norm](agents-and-credentials-2026.md) | What has become standard practice, how pazz compares with Bitwarden Agent Access, 1Password, Infisical Agent Vault and OneCLI, and the roadmap. |
 
 ## Security
 

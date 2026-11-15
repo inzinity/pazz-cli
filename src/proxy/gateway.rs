@@ -267,6 +267,21 @@ pub(super) fn rewrite(head: &Head, token: &str, value: &str, host: &str) -> Resu
     if value.chars().any(char::is_control) {
         bail!("this secret contains control characters and can't go in a request header");
     }
+    // with someone else's credentials, the value placed in a path, query or header would be
+    // stored under their account on the same host (a file name, an issue title)
+    let auth_has_token = |v: &str| {
+        v.contains(token)
+            || v.strip_prefix("Basic ")
+                .and_then(|b| STANDARD.decode(b.trim()).ok())
+                .is_some_and(|d| String::from_utf8_lossy(&d).contains(token))
+    };
+    if head
+        .headers
+        .iter()
+        .any(|(n, v)| n.eq_ignore_ascii_case("authorization") && !auth_has_token(v))
+    {
+        bail!("a request that carries a placeholder can't also carry other credentials");
+    }
     let t = &head.target;
     let path = match t[1..].find(['/', '?']) {
         Some(i) if t.as_bytes()[i + 1] == b'/' => t[i + 1..].to_string(),

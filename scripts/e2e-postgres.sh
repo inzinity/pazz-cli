@@ -11,6 +11,8 @@ PAZZ=${PAZZ_BIN:-$ROOT/target/debug/pazz}
 for v in CLAUDECODE CLAUDE_CODE_ENTRYPOINT AI_AGENT CODEX_SANDBOX PAZZ_AGENT; do
   [ -n "${!v:-}" ] && { echo "$v is set: run this from a normal terminal, not from an agent session"; exit 1; }
 done
+# your own pazz settings must not steer a test vault (or the test to your vault)
+unset PAZZ_DIR PAZZ_VAULT PAZZ_ENV PAZZ_BROKER PAZZ_DEPLOY PAZZ_DEPLOY_FILE
 ENGINE=$(command -v podman || command -v docker) || { echo "needs podman or docker"; exit 1; }
 PSQL=$(command -v psql || echo /opt/homebrew/opt/libpq/bin/psql)
 [ -x "$PSQL" ] || { echo "needs psql (brew install libpq)"; exit 1; }
@@ -37,7 +39,7 @@ trap cleanup EXIT
 eng run -d --name "$DB" -e POSTGRES_PASSWORD='s3cr3t/pw' -e POSTGRES_USER=app -e POSTGRES_DB=shop \
   -p "127.0.0.1:$PORT:5432" docker.io/library/postgres:17 -c ssl=on \
   -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key >/dev/null || exit 1
-for _ in $(seq 1 60); do eng exec "$DB" pg_isready -q 2>/dev/null && break; sleep 0.5; done; sleep 2
+for _ in $(seq 1 60); do eng exec "$DB" pg_isready -q -h 127.0.0.1 2>/dev/null && break; sleep 0.5; done
 
 ok() { if "$@" >/dev/null 2>&1; then echo "  ok   $D"; else echo "  FAIL $D"; FAILS=$((FAILS+1)); fi; }
 is() { if [ "$1" = "$2" ]; then echo "  ok   $D"; else echo "  FAIL $D: got [$1]"; FAILS=$((FAILS+1)); fi; }

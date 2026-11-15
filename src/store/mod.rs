@@ -297,13 +297,17 @@ pub fn load_identity() -> Result<x25519::Identity> {
 
 static LOCAL_IDENTITY: std::sync::Mutex<Option<(String, x25519::Identity)>> = std::sync::Mutex::new(None);
 
-/// The key for this vault when no agent is running: asks once per process.
 /// Lets `init` use the identity it just created without asking for the passphrase again.
 pub fn cache_identity(id: &x25519::Identity) {
     *LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = Some((crate::vault::current().name, id.clone()));
 }
 
+/// The key for this vault when no agent is running: asks once per process.
 pub fn identity() -> Result<x25519::Identity> {
+    // inside a sandbox the running agent refuses us; say so rather than ask for a passphrase
+    if let Some(e) = agent::refusal() {
+        bail!("{e}");
+    }
     let name = crate::vault::current().name;
     let mut g = LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((n, id)) = g.as_ref()

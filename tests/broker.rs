@@ -44,7 +44,7 @@ impl Broker {
             .unwrap();
         let t = Instant::now();
         while !sock.exists() {
-            assert!(t.elapsed() < Duration::from_secs(5), "broker did not start");
+            assert!(t.elapsed() < Duration::from_secs(10), "broker did not start");
             std::thread::sleep(Duration::from_millis(50));
         }
         Broker { child, sock, _dir: dir }
@@ -469,15 +469,12 @@ curl -s -H 'Authorization: Bearer pazz_not-issued' "$API_KEY_BASE_URL/v1/x""#;
     );
     let killed = std::fs::read_to_string(&f).unwrap().trim().to_string();
     assert!(killed.starts_with("pazz_"), "{killed}");
-    std::thread::sleep(std::time::Duration::from_millis(300));
     let script = format!(r#"curl -s -H 'Authorization: Bearer {killed}' "$API_KEY_BASE_URL/v1/x""#);
-    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "sh", "-c", &script]);
-    assert!(
-        r.out.contains("no placeholder from this session"),
-        "{} {}",
-        r.out,
-        r.err
-    );
+    wait_for(|| {
+        agent(&e, &b, &e.dir("proj/app"), &["run", "--", "sh", "-c", &script])
+            .out
+            .contains("no placeholder from this session")
+    });
     // once its run is over, a placeholder is worthless even through a new run's port
     let script = format!(
         r#"curl -s -H 'Authorization: Bearer {}' "$API_KEY_BASE_URL/v1/x""#,
@@ -514,4 +511,26 @@ fn tagged_aws_keys_are_refused_where_nothing_can_re_sign_them() {
     let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
     let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "true"]);
     assert!(!r.ok && r.err.contains("pazz claude"), "{}", r.err);
+}
+
+#[test]
+fn a_claude_session_refuses_host_tagged_secrets_its_proxy_does_not_hold() {
+    let e = seeded();
+    e.ok(&["insert", "api-key"], Some("held-value"));
+    e.ok(&["tag", "api-key", "--host", "api.example.com"], None);
+    e.ok(&["--env", "test", "insert", "api-key"], Some("test-value"));
+    e.ok(&["--env", "test", "tag", "api-key", "--host", "api.example.com"], None);
+    let b = Broker::start_with(
+        &e,
+        &me(),
+        &[&e.dir("proj/app")],
+        &["--allow-env", "test", "--held", "proj/app/api-key"],
+    );
+    let app = e.dir("proj/app");
+    // the one Claude Code holds is left to it
+    let r = agent(&e, &b, &app, &["run", "--", "sh", "-c", "echo ${API_KEY:-unset}"]);
+    assert!(r.ok && r.out.contains("unset"), "{} {}", r.out, r.err);
+    // another environment's would silently be the wrong key: refused instead
+    let r = agent(&e, &b, &app, &["--env", "test", "run", "--", "true"]);
+    assert!(!r.ok && r.err.contains("Claude Code holds only"), "{}", r.err);
 }

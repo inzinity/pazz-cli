@@ -4,7 +4,7 @@ pazz follows [semantic versioning](https://semver.org). Before 1.0, a minor vers
 
 ## Cut a release
 
-1. **Version and notes.** Set `version` in `Cargo.toml`, and rename `## Unreleased` in `CHANGELOG.md` to `## X.Y.Z (YYYY-MM-DD)`, keeping an empty `## Unreleased` above it.
+1. **Version and notes.** Set `version` in `Cargo.toml` and `devcontainer-features/src/pazz/devcontainer-feature.json`, and rename `## Unreleased` in `CHANGELOG.md` to `## X.Y.Z (YYYY-MM-DD)`, keeping an empty `## Unreleased` above it.
 2. **Local checks.** All must pass:
    ```sh
    scripts/ci.sh

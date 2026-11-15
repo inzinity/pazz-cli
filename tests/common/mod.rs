@@ -77,13 +77,15 @@ impl Env {
         for k in AGENT_ENV {
             c.env_remove(k);
         }
-        // nor the developer's own pazz settings
+        // nor the developer's own pazz and git settings (git's could sign or hook the test commits)
+        c.env("GIT_CONFIG_NOSYSTEM", "1");
         for k in [
             "PAZZ_BROKER",
             "PAZZ_ENV",
             "PAZZ_VAULT",
             "PAZZ_DEPLOY",
             "PAZZ_DEPLOY_FILE",
+            "GIT_CONFIG_GLOBAL",
         ] {
             c.env_remove(k);
         }
@@ -145,7 +147,7 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let _ = self.raw(&self.home, &["lock"], None);
+        let _ = self.raw(&self.home, &["lock", "--all"], None);
     }
 }
 

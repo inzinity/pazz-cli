@@ -424,15 +424,21 @@ pub enum Approval {
 
 /// Asks the person to approve a release, in a dialog outside the agent's reach. Anything but a clear
 /// yes (no desktop, closed, timed out) is a no.
-pub fn ask_approval(msg: &str) -> Approval {
+/// `session`: also offer to allow the same secrets for the rest of the session.
+pub fn ask_approval(msg: &str, session_ok: bool) -> Approval {
     let (once, session) = ("Allow once", "Allow for session");
+    let buttons = if session_ok {
+        r#"{"Deny", "Allow once", "Allow for session"}"#
+    } else {
+        r#"{"Deny", "Allow once"}"#
+    };
     let mut c = if cfg!(target_os = "macos") {
         let mut c = Command::new("osascript");
         c.args([
             "-e",
             "on run argv",
             "-e",
-            "set r to display dialog (item 1 of argv) with title \"pazz\" buttons {\"Deny\", \"Allow once\", \"Allow for session\"} default button \"Deny\" cancel button \"Deny\" giving up after 120",
+            &format!("set r to display dialog (item 1 of argv) with title \"pazz\" buttons {buttons} default button \"Deny\" cancel button \"Deny\" giving up after 120"),
             "-e",
             "if gave up of r then return \"Deny\"",
             "-e",
@@ -452,8 +458,10 @@ pub fn ask_approval(msg: &str) -> Approval {
             "--cancel-label=Deny",
         ])
         .arg(format!("--ok-label={once}"))
-        .arg(format!("--extra-button={session}"))
         .arg(format!("--text={msg}"));
+        if session_ok {
+            c.arg(format!("--extra-button={session}"));
+        }
         c
     } else {
         return Approval::Deny;
@@ -462,7 +470,7 @@ pub fn ask_approval(msg: &str) -> Approval {
         return Approval::Deny;
     };
     let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if answer == session {
+    if answer == session && session_ok {
         Approval::Session
     } else if answer == once || (out.status.success() && answer.is_empty()) {
         // zenity says "Allow once" by exiting 0 with nothing on stdout

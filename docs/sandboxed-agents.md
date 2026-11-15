@@ -117,7 +117,7 @@ It refuses to start if any of them:
 
 It also refuses `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` and `--permission-mode bypassPermissions` after `--`.
 
-With host-tagged secrets, pazz checks that Claude Code is at least 2.1.221, the version that introduced credential masking. Otherwise it refuses to start rather than give the real values to an agent that might not mask them.
+With host-tagged secrets, pazz checks that Claude Code is at least 2.1.224, the version that introduced credential masking. Otherwise it refuses to start rather than give the real values to an agent that might not mask them.
 
 ### Codex
 
@@ -209,13 +209,20 @@ tail -f "$HOME/Library/Application Support/pazz/broker.log"   # Linux: ~/.config
 
 ## Placeholders
 
-A secret tagged with `pazz tag NAME --host api.example.com` never enters the sandbox. The command gets a placeholder, and the value is added on the way to that host only:
+A secret tagged with `pazz tag NAME --host HOST` never enters the sandbox. The command gets a placeholder, and the real value is used on the way to that host only.
 
-- **Claude Code** does it in its own sandbox proxy, which terminates TLS. Requests go to the API's normal address.
-- **Codex, `pazz broker` for another account, and deployment sidecars** use pazz's proxy. `pazz run` gets a random token (`pazz_…`) and `NAME_BASE_URL=http://127.0.0.1:<port>/NAME`. Requests to that address go through the broker, outside the sandbox. It checks the token, puts the value in its place, and sends the request over TLS to the tagged host. Anything else is refused. `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set automatically, so those SDKs work unchanged.
-- **Dev containers** still get the value (the container relay carries requests, not streams). **`pazz run` in your own terminal** and `pazz deploy run` in CI get values too: there is no agent to keep them from.
+**API keys.**
+- **Claude Code** does it in its own sandbox proxy, which terminates TLS. Requests go to the API's normal address. A tagged AWS key pair (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optionally `AWS_SESSION_TOKEN`) is re-signed by that proxy too.
+- **Codex, `pazz broker` for another account, and deployment sidecars** use pazz's proxy. `pazz run` gets a random token (`pazz_…`) and serves a local port, outside of which the token is worthless:
+  - Programs that honour `HTTPS_PROXY` (curl, git, Python, Go, most SDKs; Node with `NODE_USE_ENV_PROXY`, which pazz sets) reach the API at its normal address. `pazz run` points them at its port and has them trust a certificate authority made for this run alone; requests to tagged hosts go to the broker, everything else passes straight through.
+  - Anything else uses `NAME_BASE_URL=http://127.0.0.1:<port>/NAME`; `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set for those SDKs.
+  - Either way the broker, outside the sandbox, checks the token, puts the value in its place, and sends the request over TLS to the tagged host only. AWS keys need Claude Code's re-signing and are refused here.
 
-`pazz insert` and `pazz import` suggest `--host` when a value looks like a known API key (OpenAI, Anthropic, Stripe, GitHub, GitLab, Slack, SendGrid). Database URLs and other values that don't travel as an HTTP credential can't be placeholders. They reach the command, masked in its output. AWS keys can't either, because AWS signs each request with them.
+**Databases.** A tagged Postgres URL (`postgres://user:password@db.internal/app`, tagged `--host db.internal`) becomes `postgres://pazz:<token>@127.0.0.1:<port>/app` for the command, in every kind of session, Claude Code's included. The broker logs in to the real server with the real user and password (SCRAM-SHA-256 or cleartext; TLS as the URL's `sslmode` says) and relays the session. The agent never holds the database password.
+
+**Where values still go.** Dev containers get values (the container relay carries requests, not streams). So do `pazz run` in your own terminal and `pazz deploy run` in CI: there is no agent to keep them from. Other databases and values that don't travel as an HTTP or Postgres login reach the command, masked in its output.
+
+`pazz insert` and `pazz import` suggest `--host` when a value looks like a known API key (OpenAI, Anthropic, Stripe, GitHub, GitLab, Slack, SendGrid, AWS).
 
 ## Inside another agent sandbox
 
@@ -294,7 +301,7 @@ Re-run it after upgrading either agent. Sandbox settings are vendor configuratio
 ## Limitations
 
 - **Codex needs networking on in its sandbox to reach the broker socket.** As of Codex 0.159, a sandboxed command can connect to a unix socket only when the permission profile enables networking, and that opens the network too. Restrict it with Codex's own `features.network_proxy` domain rules if you need to. The unlock socket stays closed either way, because the unlock agent refuses sandboxed callers.
-- **Claude Code's masking needs version 2.1.221 or newer with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks.
+- **Claude Code's masking needs version 2.1.224 or newer with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks.
 - **Elsewhere, placeholders need the API's base URL.** Codex and other broker sessions route requests through `<NAME>_BASE_URL` (pazz sets `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` itself). A tool that ignores it sends the bare placeholder to the real host, which refuses it; nothing leaks. The token is swapped in headers, Basic credentials and the query string, not in request bodies. Only public certificate authorities are trusted for the onward connection.
 - **Codex runs pazz's hooks only once you trust them.** Codex 0.159 skips hooks it hasn't recorded as trusted, including ones passed with `-c`, so in a new Codex setup the tool-call check and the prompt guard don't run until you approve them in Codex's hook review. They are conveniences: the sandbox and the broker are the boundary either way. pazz never passes `--dangerously-bypass-hook-trust`, and refuses it, because it would also run untrusted hooks from a cloned project outside the sandbox.
 - **Claude Code holds the real values of host-tagged secrets.** That is how its proxy can inject them. Anything Claude Code starts *outside* the sandbox inherits them: your hooks, MCP servers and status line. Keep those trustworthy.

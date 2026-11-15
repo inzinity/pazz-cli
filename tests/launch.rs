@@ -364,7 +364,7 @@ fn masking_needs_a_claude_code_that_supports_it() {
         &[("PATH", &path), ("FAKE_VERSION", "2.1.100")],
     );
     assert!(
-        String::from_utf8_lossy(&o.stderr).contains("2.1.221"),
+        String::from_utf8_lossy(&o.stderr).contains("2.1.224"),
         "{}",
         String::from_utf8_lossy(&o.stderr)
     );
@@ -719,7 +719,11 @@ exit 0"#,
     assert!(imp.contains("exists; kept") && imp.contains("@dev/fresh"), "{imp}");
     assert_eq!(e.ok(&["--env", "dev", "show", "existing"], None).trim(), "keep");
     // api-token is host-tagged: Claude Code gets it, the broker doesn't release it
-    assert!(read(out.join("only")).contains("no secret API_TOKEN"));
+    assert!(
+        read(out.join("only")).contains("no secret API_TOKEN"),
+        "{}",
+        read(out.join("only"))
+    );
 }
 
 #[test]
@@ -789,4 +793,21 @@ fn the_broker_opens_a_protected_environment_only_with_approval() {
         &[],
     );
     assert!(String::from_utf8_lossy(&r.stderr).contains("needs --confirm"));
+}
+
+#[test]
+fn a_tagged_aws_key_pair_is_masked_and_re_signed_in_claude_sessions() {
+    let e = seeded();
+    e.ok(&["insert", "aws-access-key-id"], Some("AKIAEXAMPLE"));
+    e.ok(&["insert", "aws-secret-access-key"], Some("secret"));
+    for k in ["aws-access-key-id", "aws-secret-access-key"] {
+        e.ok(&["tag", k, "--host", "s3.amazonaws.com"], None);
+    }
+    let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
+    assert!(launch(&e, &bin, &["claude"]).ok);
+    let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
+    assert_eq!(
+        s["sandbox"]["credentials"]["awsPairs"][0],
+        serde_json::json!({"accessKeyIdVar": "AWS_ACCESS_KEY_ID", "secretAccessKeyVar": "AWS_SECRET_ACCESS_KEY"})
+    );
 }

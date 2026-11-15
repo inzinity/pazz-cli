@@ -82,7 +82,14 @@ run_now() {
     [ "${now:-0}" -gt "${before:-0}" ] && break
     sleep 0.3
   done
-  sleep 2   # let the run finish writing
+  # the run is done when its log stops growing
+  local last=-1 size
+  for _ in $(seq 1 30); do
+    size=$(wc -c < "$LOG" 2>/dev/null || echo 0)
+    [ "$size" = "$last" ] && break
+    last=$size
+    sleep 1
+  done
 }
 if [ "$(uname)" = Darwin ] || command -v systemctl >/dev/null; then
   echo "== autosync with the real scheduler"

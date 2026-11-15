@@ -427,6 +427,23 @@ curl -s -H 'Authorization: Bearer pazz_not-issued' "$API_KEY_BASE_URL/v1/x""#;
     let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "sh", "-c", script]);
     assert!(r.ok, "{}", r.err);
     let first = r.out.lines().next().unwrap();
+    // programs that honour HTTPS_PROXY reach the API at its own address, trusting this run's CA
+    let r2 = agent(
+        &e,
+        &b,
+        &e.dir("proj/app"),
+        &[
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "echo $HTTPS_PROXY; grep -c 'BEGIN CERTIFICATE' $SSL_CERT_FILE; echo $NO_PROXY",
+        ],
+    );
+    let lines: Vec<&str> = r2.out.lines().collect();
+    assert!(lines[0].starts_with("http://127.0.0.1:"), "{}", r2.out);
+    assert!(lines[1].parse::<u32>().unwrap() >= 1, "{}", r2.out);
+    assert!(lines[2].contains("127.0.0.1"), "{}", r2.out);
     let parts: Vec<&str> = first.split('|').collect();
     assert!(parts[0].starts_with("pazz_") && parts[0].len() == 69, "{first}");
     assert!(
@@ -489,4 +506,14 @@ fn a_running_broker_never_writes_over_changes_made_meanwhile() {
     e.ok(&["verify"], None);
     let ls = e.ok(&["ls"], None);
     assert!(ls.contains("added-by-you") && ls.contains("added-by-agent"), "{ls}");
+}
+
+#[test]
+fn tagged_aws_keys_are_refused_where_nothing_can_re_sign_them() {
+    let e = seeded();
+    e.ok(&["insert", "aws-secret-access-key"], Some("secret"));
+    e.ok(&["tag", "aws-secret-access-key", "--host", "s3.amazonaws.com"], None);
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "true"]);
+    assert!(!r.ok && r.err.contains("pazz claude"), "{}", r.err);
 }

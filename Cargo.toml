@@ -28,6 +28,7 @@ interprocess = "2.4.8"
 libc = "0.2.191"
 memchr = "2.8.3"
 rand = "0.10.3"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 rpassword = "7.5.5"
 # age's error messages come from translation files; debug builds would otherwise read them from the
 # build machine's disk at runtime, and panic on any machine without them (e.g. a deployment)

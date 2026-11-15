@@ -30,8 +30,8 @@ impl Kind {
     }
 }
 
-/// Claude Code's sandbox credential masking (`sandbox.credentials`, `mask`) arrived in 2.1.221.
-const CLAUDE_MASKING: (u32, u32, u32) = (2, 1, 221);
+/// Claude Code that masks host-tagged secrets, AWS key pairs included (re-signed by its proxy)
+const CLAUDE_MASKING: (u32, u32, u32) = (2, 1, 224);
 
 struct Hosted {
     var: String,
@@ -154,21 +154,27 @@ pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn hosted_secrets(scope: &str) -> Result<Vec<Hosted>> {
+/// Tagged API keys for Claude Code's proxy, and whether any tagged database URL will need a local
+/// port inside the sandbox for its placeholder.
+fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
     let mut out = Vec::new();
+    let mut db = false;
     let entries = runner::scope_entries(scope, scope)?;
     store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     for (var, path) in entries {
         let hosts = store::read_meta(&path).hosts;
-        if !hosts.is_empty() {
-            out.push(Hosted {
-                var,
-                value: runner::value(&path)?,
-                hosts,
-            });
+        if hosts.is_empty() {
+            continue;
+        }
+        let value = runner::value(&path)?;
+        // Claude Code's proxy speaks HTTP; a database goes through pazz's broker instead
+        if crate::pg::is_url(&value) {
+            db = true;
+        } else {
+            out.push(Hosted { var, value, hosts });
         }
     }
-    Ok(out)
+    Ok((out, db))
 }
 
 /// Flags that would switch off or replace the sandbox pazz sets up.
@@ -402,7 +408,7 @@ fn toml_str(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value {
+fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], local_db: bool) -> Value {
     let deny_read: Vec<String> = private.iter().map(|p| p.display().to_string()).collect();
     // Read/Edit/Grep run outside the sandbox, so they need permission rules as well (`//` = absolute).
     // /proc would show Claude Code's own environment, which holds the masked values.
@@ -416,6 +422,10 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
     let mut deny_write = deny_read.clone();
     deny_write.push(socket_dir);
     let mut network = json!({ "allowUnixSockets": [sock.display().to_string()] });
+    // `pazz run` serves a database placeholder on a local port the command connects to
+    if local_db {
+        network["allowLocalBinding"] = json!(true);
+    }
     let mut credentials = Vec::new();
     if !hosted.is_empty() {
         let mut domains: Vec<&str> = hosted.iter().flat_map(|h| h.hosts.iter().map(String::as_str)).collect();
@@ -427,6 +437,17 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
             credentials.push(json!({"name": h.var, "mode": "mask", "injectHosts": h.hosts}));
         }
     }
+    // AWS signs every request with its keys: a masked pair is re-signed by Claude Code's proxy
+    let has = |v: &str| hosted.iter().any(|h| h.var == v);
+    let aws_pairs: Vec<Value> = if has("AWS_ACCESS_KEY_ID") && has("AWS_SECRET_ACCESS_KEY") {
+        let mut p = json!({"accessKeyIdVar": "AWS_ACCESS_KEY_ID", "secretAccessKeyVar": "AWS_SECRET_ACCESS_KEY"});
+        if has("AWS_SESSION_TOKEN") {
+            p["sessionTokenVar"] = json!("AWS_SESSION_TOKEN");
+        }
+        vec![p]
+    } else {
+        Vec::new()
+    };
     json!({
         "sandbox": {
             "enabled": true,
@@ -436,7 +457,7 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
             // nor are the vault and config, which a broker re-reads on every request
             "filesystem": { "denyRead": deny_read, "denyWrite": deny_write },
             "network": network,
-            "credentials": { "envVars": credentials },
+            "credentials": { "envVars": credentials, "awsPairs": aws_pairs },
         },
         "permissions": {
             "allow": [
@@ -604,10 +625,10 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     // host-tagged tokens follow the same rules as the broker: this environment only if allowed,
     // this project's scope only
     envs::set(env.clone());
-    let hosted = if kind == Kind::Claude {
+    let (hosted, local_db) = if kind == Kind::Claude {
         hosted_secrets(&scope)?
     } else {
-        Vec::new()
+        (Vec::new(), false)
     };
     if !hosted.is_empty() && !claude_version_ok()? {
         bail!(
@@ -636,7 +657,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             session.settings = Some(settings.clone());
             store::write_private(
                 &settings,
-                &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted))?,
+                &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted, local_db))?,
             )?;
             let mut c = Command::new("claude");
             c.arg("--settings").arg(&settings);

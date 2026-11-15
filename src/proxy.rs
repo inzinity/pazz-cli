@@ -21,19 +21,37 @@ use zeroize::Zeroizing;
 const MAX_HEAD: usize = 64 << 10;
 const MAX_BODY: u64 = 64 << 20;
 /// Requests a broker serves at once; more wait for the agent to retry.
-const MAX_ACTIVE: usize = 64;
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+/// A bounded set of slots, so no kind of connection can use up a process.
+pub struct Pool {
+    used: AtomicUsize,
+    max: usize,
+}
 
-/// One of the broker's request slots, given back however the request ends.
-pub struct Slot;
+impl Pool {
+    const fn new(max: usize) -> Pool {
+        Pool {
+            used: AtomicUsize::new(0),
+            max,
+        }
+    }
+}
+
+/// The broker's HTTP placeholder requests; database sessions, which stay open, have their own.
+pub static HTTP: Pool = Pool::new(64);
+pub static DATABASE: Pool = Pool::new(32);
+/// Connections `pazz run`'s own port serves at once.
+static LOCAL: Pool = Pool::new(256);
+
+/// One slot of a pool, given back however the request ends.
+pub struct Slot(&'static Pool);
 
 impl Slot {
-    pub fn take() -> Option<Slot> {
+    pub fn take(pool: &'static Pool) -> Option<Slot> {
         use std::sync::atomic::Ordering;
-        let mut n = ACTIVE.load(Ordering::SeqCst);
-        while n < MAX_ACTIVE {
-            match ACTIVE.compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
-                Ok(_) => return Some(Slot),
+        let mut n = pool.used.load(Ordering::SeqCst);
+        while n < pool.max {
+            match pool.used.compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(Slot(pool)),
                 Err(now) => n = now,
             }
         }
@@ -43,7 +61,7 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.used.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -53,6 +71,9 @@ pub struct Placeholder {
     pub var: String,
     pub token: String,
     pub host: String,
+    /// A Postgres URL: the database the local URL names; the session goes through the broker
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg_database: Option<String>,
 }
 
 /// The broker's tokens: each stands for one value and may only be sent to its host. They live as
@@ -73,12 +94,24 @@ impl Registry {
         if m.len() >= 10_000 {
             bail!("too many runs with placeholders at once; try again when some have finished");
         }
+        let pg_database = if crate::pg::is_url(&value) {
+            Some(crate::pg::parse(&value)?.database)
+        } else {
+            None
+        };
         m.insert(token.clone(), (value, host.to_string()));
         Ok(Placeholder {
             var: var.to_string(),
             token,
             host: host.to_string(),
+            pg_database,
         })
+    }
+
+    /// The value and host a token stands for, by the token itself.
+    pub fn lookup(&self, token: &str) -> Option<(Zeroizing<String>, String)> {
+        let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.get(token).map(|(v, h)| (v.clone(), h.clone()))
     }
 
     pub fn revoke(&self, tokens: &[String]) {
@@ -100,7 +133,9 @@ impl Registry {
                 places.push(String::from_utf8_lossy(&dec).into_owned());
             }
         }
+        // a database's token stands for a whole URL, never for an API key
         m.iter()
+            .filter(|(_, (v, _))| !crate::pg::is_url(v))
             .find(|(t, _)| places.iter().any(|p| p.contains(t.as_str())))
             .map(|(t, (v, h))| (t.clone(), v.clone(), h.clone()))
     }
@@ -112,10 +147,16 @@ const BASE_URL_VARS: &[(&str, &str, &str)] = &[
     ("api.anthropic.com", "ANTHROPIC_BASE_URL", ""),
 ];
 
-/// Environment for the command: each token, `<VAR>_BASE_URL`, and the SDK variable of a known host.
-pub fn command_env(ph: &[Placeholder], port: u16) -> Vec<(String, Zeroizing<String>)> {
+/// Environment for the command: each token, `<VAR>_BASE_URL`, the SDK variable of a known host, and
+/// (unless the user has a proxy of their own) the proxy and CA trust variables common clients read.
+pub fn command_env(ph: &[Placeholder], local: &Local) -> Vec<(String, Zeroizing<String>)> {
+    let port = local.port;
     let mut out = Vec::new();
     for p in ph {
+        if let Some(db) = &p.pg_database {
+            out.push((p.var.clone(), Zeroizing::new(crate::pg::local_url(&p.token, port, db))));
+            continue;
+        }
         let base = format!("http://127.0.0.1:{port}/{}", p.var);
         out.push((p.var.clone(), Zeroizing::new(p.token.clone())));
         out.push((format!("{}_BASE_URL", p.var), Zeroizing::new(base.clone())));
@@ -125,14 +166,62 @@ pub fn command_env(ph: &[Placeholder], port: u16) -> Vec<(String, Zeroizing<Stri
             }
         }
     }
+    if let Some(dir) = &local.bundle {
+        let proxy = format!("http://127.0.0.1:{port}");
+        for v in ["HTTPS_PROXY", "https_proxy"] {
+            out.push((v.into(), Zeroizing::new(proxy.clone())));
+        }
+        // Node's own fetch reads the proxy variables only when asked to
+        out.push(("NODE_USE_ENV_PROXY".into(), Zeroizing::new("1".into())));
+        // the base URLs themselves go straight to the port
+        let no = std::env::var("NO_PROXY")
+            .or_else(|_| std::env::var("no_proxy"))
+            .unwrap_or_default();
+        let no = [no.as_str(), "127.0.0.1,localhost"]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(",");
+        for v in ["NO_PROXY", "no_proxy"] {
+            out.push((v.into(), Zeroizing::new(no.clone())));
+        }
+        let ca = dir.path().join("ca.pem").display().to_string();
+        for v in [
+            "SSL_CERT_FILE",
+            "CURL_CA_BUNDLE",
+            "REQUESTS_CA_BUNDLE",
+            "GIT_SSL_CAINFO",
+            "NODE_EXTRA_CA_CERTS",
+        ] {
+            out.push((v.into(), Zeroizing::new(ca.clone())));
+        }
+    }
     out
+}
+
+/// What `pazz run` serves its command for placeholders: the base-URL port, which is also an
+/// HTTPS proxy, and the CA bundle that makes the command trust this run's own CA for tagged hosts.
+pub struct Local {
+    pub port: u16,
+    pub bundle: Option<tempfile::TempDir>,
 }
 
 /// Client side (`pazz run` with `PAZZ_BROKER`): a local port whose connections are tunnelled to
 /// the broker. Lives as long as this process.
-pub fn listen(sock: &Path) -> Result<u16> {
+pub fn listen(sock: &Path, ph: &[Placeholder]) -> Result<Local> {
     let l = TcpListener::bind("127.0.0.1:0").context("opening a local port for placeholders")?;
     let port = l.local_addr()?.port();
+    // a proxy of the user's own (a corporate one) stays in charge; then only base URLs work
+    let own_proxy = ["HTTPS_PROXY", "https_proxy"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    let (mitm, bundle) = if own_proxy {
+        (None, None)
+    } else {
+        let (m, dir) = Mitm::new(ph)?;
+        (Some(Arc::new(m)), Some(dir))
+    };
     let sock = sock.to_path_buf();
     std::thread::spawn(move || {
         for conn in l.incoming() {
@@ -145,15 +234,81 @@ pub fn listen(sock: &Path) -> Result<u16> {
             if !same_user(&conn) {
                 continue;
             }
-            let sock = sock.clone();
+            let Some(slot) = Slot::take(&LOCAL) else {
+                continue;
+            };
+            let (sock, mitm) = (sock.clone(), mitm.clone());
             std::thread::spawn(move || {
-                if let Err(e) = tunnel(conn, &sock) {
+                let _slot = slot;
+                if let Err(e) = tunnel(conn, &sock, mitm.as_deref()) {
                     eprintln!("[pazz] placeholder request failed: {e:#}");
                 }
             });
         }
     });
-    Ok(port)
+    Ok(Local { port, bundle })
+}
+
+/// This run's own CA, for the tagged hosts only: the command's HTTPS to them is opened here, inside
+/// the run, so the request can go to the broker; everything else passes through untouched. The
+/// CA's key never leaves this process, and the command trusts it only through the variables
+/// `pazz run` sets for it.
+struct Mitm {
+    issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+    hosts: HashMap<String, String>,
+}
+
+impl Mitm {
+    fn new(ph: &[Placeholder]) -> Result<(Mitm, tempfile::TempDir)> {
+        let key = rcgen::KeyPair::generate()?;
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new())?;
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "pazz run (this run only)");
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::DigitalSignature,
+        ];
+        let ca = params.self_signed(&key)?;
+        // the system's roots plus this CA, so other hosts still verify as usual
+        let system = [
+            "/etc/ssl/cert.pem",
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+        ]
+        .iter()
+        .find_map(|f| std::fs::read_to_string(f).ok())
+        .unwrap_or_default();
+        let dir = tempfile::Builder::new().prefix("pazz-run-").tempdir()?;
+        crate::store::write_private(&dir.path().join("ca.pem"), format!("{system}\n{}", ca.pem()).as_bytes())?;
+        let mut hosts = HashMap::new();
+        for p in ph.iter().filter(|p| p.pg_database.is_none()) {
+            hosts.entry(p.host.clone()).or_insert_with(|| p.var.clone());
+        }
+        Ok((
+            Mitm {
+                issuer: rcgen::Issuer::new(params, key),
+                hosts,
+            },
+            dir,
+        ))
+    }
+
+    fn server_config(&self, host: &str) -> Result<Arc<rustls::ServerConfig>> {
+        let key = rcgen::KeyPair::generate()?;
+        let mut params = rcgen::CertificateParams::new(vec![host.to_string()])?;
+        params.distinguished_name.push(rcgen::DnType::CommonName, host);
+        // strict verifiers (Python 3.13 and later) require it
+        params.use_authority_key_identifier_extension = true;
+        let cert = params.signed_by(&key, &self.issuer)?;
+        let der = rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into());
+        let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], der)?;
+        Ok(Arc::new(cfg))
+    }
 }
 
 /// Linux names the owner of each TCP socket in /proc/net/tcp: the peer's end of this connection
@@ -176,10 +331,11 @@ fn same_user(conn: &TcpStream) -> bool {
     })
 }
 
-fn tunnel(tcp: TcpStream, sock: &Path) -> Result<()> {
+/// The broker's side of one placeholder request, accepted and ready for the HTTP bytes.
+fn open_broker(sock: &Path, op: &str) -> Result<UnixStream> {
     let mut b = UnixStream::connect(sock)?;
     let req = broker::Req {
-        op: "proxy".into(),
+        op: op.into(),
         cwd: std::env::current_dir()?,
         ..Default::default()
     };
@@ -195,26 +351,151 @@ fn tunnel(tcp: TcpStream, sock: &Path) -> Result<()> {
     }
     let r: broker::Resp = serde_json::from_slice(&line).context("no answer from the pazz broker")?;
     if !r.ok {
-        let msg = format!("pazz: {}\r\n", r.err);
-        let _ = (&tcp).write_all(
-            format!(
-                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
-                msg.len()
-            )
-            .as_bytes(),
-        );
         bail!("broker: {}", r.err);
     }
-    let (mut t_in, mut b_out) = (tcp.try_clone()?, b.try_clone()?);
+    Ok(b)
+}
+
+fn pipe(a: TcpStream, b: impl Read + Write + Send + 'static + TryCloneStream) -> Result<()> {
+    let (mut a_in, mut b_out) = (a.try_clone()?, b.try_clone_stream()?);
     let up = std::thread::spawn(move || {
-        let _ = std::io::copy(&mut t_in, &mut b_out);
-        let _ = b_out.shutdown(std::net::Shutdown::Write);
+        let _ = std::io::copy(&mut a_in, &mut b_out);
+        b_out.shutdown_write();
     });
-    let (mut b_in, mut t_out) = (b, tcp);
-    let _ = std::io::copy(&mut b_in, &mut t_out);
-    let _ = t_out.shutdown(std::net::Shutdown::Both);
+    let (mut b_in, mut a_out) = (b, a);
+    let _ = std::io::copy(&mut b_in, &mut a_out);
+    let _ = a_out.shutdown(std::net::Shutdown::Both);
     let _ = up.join();
     Ok(())
+}
+
+trait TryCloneStream: Sized {
+    fn try_clone_stream(&self) -> std::io::Result<Self>;
+    fn shutdown_write(&self);
+}
+
+impl TryCloneStream for UnixStream {
+    fn try_clone_stream(&self) -> std::io::Result<Self> {
+        self.try_clone()
+    }
+    fn shutdown_write(&self) {
+        let _ = self.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+impl TryCloneStream for TcpStream {
+    fn try_clone_stream(&self) -> std::io::Result<Self> {
+        self.try_clone()
+    }
+    fn shutdown_write(&self) {
+        let _ = self.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+fn tunnel(mut tcp: TcpStream, sock: &Path, mitm: Option<&Mitm>) -> Result<()> {
+    tcp.set_read_timeout(Some(Duration::from_secs(30)))?;
+    // a Postgres client opens with a binary length, an HTTP one with a method name
+    let mut first = [0u8; 1];
+    if tcp.peek(&mut first)? == 1 && first[0] == 0 {
+        let b = open_broker(sock, "pg")?;
+        tcp.set_read_timeout(None)?;
+        return pipe(tcp, b);
+    }
+    let (raw, rest) = read_head_from(&mut tcp)?;
+    if let Some(target) = raw.strip_prefix(b"CONNECT ") {
+        let target = String::from_utf8_lossy(target.split(|c| *c == b' ').next().unwrap_or_default()).into_owned();
+        let (host, port) = target.rsplit_once(':').context("bad CONNECT target")?;
+        let port: u16 = port.parse().context("bad CONNECT port")?;
+        let Some(m) = mitm else {
+            bail!("this run is not a proxy");
+        };
+        tcp.set_read_timeout(None)?;
+        if let (Some(var), 443) = (m.hosts.get(host), port) {
+            tcp.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
+            return intercept(tcp, rest, sock, m, host, var);
+        }
+        // not a tagged host: straight through, as if there were no proxy
+        let up = tcp_connect(host, port).with_context(|| format!("connecting to {host}"))?;
+        tcp.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
+        let mut w = &up;
+        w.write_all(&rest)?;
+        return pipe(tcp, up);
+    }
+    let mut b = match open_broker(sock, "proxy") {
+        Ok(b) => b,
+        Err(e) => {
+            let msg = format!("pazz: {e:#}\r\n");
+            let _ = tcp.write_all(
+                format!(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
+                    msg.len()
+                )
+                .as_bytes(),
+            );
+            return Err(e);
+        }
+    };
+    b.write_all(&raw)?;
+    b.write_all(&rest)?;
+    tcp.set_read_timeout(None)?;
+    pipe(tcp, b)
+}
+
+/// HTTPS to a tagged host, opened with this run's CA and sent to the broker as a base-URL request.
+fn intercept(tcp: TcpStream, early: Vec<u8>, sock: &Path, m: &Mitm, host: &str, var: &str) -> Result<()> {
+    let mut conn = rustls::ServerConnection::new(m.server_config(host)?)?;
+    // a client may send its TLS hello right behind the CONNECT
+    let mut early = std::io::Cursor::new(early);
+    while (early.position() as usize) < early.get_ref().len() {
+        conn.read_tls(&mut early)?;
+        conn.process_new_packets()?;
+    }
+    let mut tls = rustls::StreamOwned::new(conn, tcp);
+    tls.sock.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let (raw, rest) = read_head_from(&mut tls)?;
+    let head = parse_head(&raw)?;
+    // the request line points at the base URL; Expect is answered here, before the body is read
+    let text = String::from_utf8_lossy(&raw[..raw.len() - 2]).into_owned();
+    let mut lines = text.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let version = first.rsplit(' ').next().unwrap_or("HTTP/1.1");
+    let mut fwd = format!("{} /{var}{} {version}\r\n", head.method, head.target);
+    for l in lines.filter(|l| !l.is_empty()) {
+        if !l.split(':').next().unwrap_or("").trim().eq_ignore_ascii_case("expect") {
+            fwd += &format!("{l}\r\n");
+        }
+    }
+    fwd += "\r\n";
+    if !head.get("expect").is_empty() {
+        tls.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+    }
+    let mut b = open_broker(sock, "proxy")?;
+    b.write_all(fwd.as_bytes())?;
+    copy_body(&head, &mut std::io::Cursor::new(rest).chain(&mut tls), &mut b)?;
+    std::io::copy(&mut b, &mut tls)?;
+    tls.conn.send_close_notify();
+    let _ = tls.flush();
+    Ok(())
+}
+
+/// A request head from the command, read whole (the socket's timeout bounds a slow one).
+fn read_head_from(r: &mut impl Read) -> Result<(Vec<u8>, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(i) = find(&buf, b"\r\n\r\n") {
+            let rest = buf.split_off(i + 4);
+            return Ok((buf, rest));
+        }
+        if buf.len() > MAX_HEAD {
+            bail!("request head too large");
+        }
+        let n = r.read(&mut chunk)?;
+        if n == 0 {
+            bail!("connection closed before the request was complete");
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
 }
 
 /// A request head, parsed strictly: anything two HTTP parsers might read differently is refused.
@@ -574,7 +855,7 @@ fn read_upstream_all(s: &mut dyn ReadWrite, out: &mut Vec<u8>) -> std::io::Resul
 }
 
 /// Connects within 10 seconds to the first address `host` resolves to that answers.
-fn tcp_connect(host: &str, port: u16) -> Result<TcpStream> {
+pub(crate) fn tcp_connect(host: &str, port: u16) -> Result<TcpStream> {
     use std::net::ToSocketAddrs;
     let mut last = None;
     for a in (host, port).to_socket_addrs()? {
@@ -892,6 +1173,12 @@ mod tests {
     #[test]
     fn only_tokens_this_broker_issued_are_accepted_until_revoked() {
         let reg = Registry::default();
+        // a database's token is no good as an API key
+        let db = reg
+            .issue("DB", Zeroizing::new("postgres://u:pw@db.x/app".into()), "db.x")
+            .unwrap();
+        let as_api = format!("GET / HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n", db.token);
+        assert!(reg.find(&head(&as_api)).is_none());
         let p = reg
             .issue("API_KEY", Zeroizing::new("real".into()), "api.example.com")
             .unwrap();
@@ -1008,11 +1295,12 @@ mod tests {
 
     #[test]
     fn a_slot_is_given_back_however_the_request_ends() {
-        let slots: Vec<Slot> = std::iter::from_fn(Slot::take).take(100).collect();
-        assert_eq!(slots.len(), MAX_ACTIVE);
-        assert!(Slot::take().is_none());
+        static POOL: Pool = Pool::new(3);
+        let slots: Vec<Slot> = std::iter::from_fn(|| Slot::take(&POOL)).take(10).collect();
+        assert_eq!(slots.len(), 3);
+        assert!(Slot::take(&POOL).is_none());
         drop(slots);
-        assert!(Slot::take().is_some());
+        assert!(Slot::take(&POOL).is_some());
     }
 
     #[test]
@@ -1022,8 +1310,12 @@ mod tests {
                 var: "OPENAI_KEY".into(),
                 token: "pazz_t".into(),
                 host: "api.openai.com".into(),
+                pg_database: None,
             }],
-            4000,
+            &Local {
+                port: 4000,
+                bundle: None,
+            },
         );
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str().to_string());
         assert_eq!(get("OPENAI_KEY").as_deref(), Some("pazz_t"));

@@ -218,8 +218,8 @@ pub fn serve(o: Options) -> Result<()> {
         map: Vec::new(),
         fixed: None,
         vault: o.vault.clone(),
-        // a Claude session withholds them instead: its own proxy injects them
-        placeholders: (!o.no_hosted).then(Default::default),
+        // even a Claude session, whose own proxy injects tagged API keys: databases go through here
+        placeholders: Some(Default::default()),
     };
     // the watchdog below may lock the vault before any request has selected it
     if let Ok(v) = vault::resolve(o.vault.as_deref(), false) {
@@ -311,7 +311,7 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         match read_request(&mut conn, Instant::now() + Duration::from_secs(5))
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
         {
-            Ok(req) if req.op == "proxy" => return proxy(conn, policy),
+            Ok(req) if req.op == "proxy" || req.op == "pg" => return proxy(conn, policy, &req.op),
             Ok(req) => answer(&format!("uid {uid}"), req, policy),
             Err(e) => Err(e),
         }
@@ -348,7 +348,7 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
 
 /// A connection from `pazz run`'s local port: accepted, then served on its own thread so a slow
 /// upstream never holds up other requests.
-fn proxy(mut conn: UnixStream, policy: &Policy) -> Result<()> {
+fn proxy(mut conn: UnixStream, policy: &Policy, op: &str) -> Result<()> {
     let refuse = |conn: &mut UnixStream, why: &str| -> Result<()> {
         let r = Resp {
             ok: false,
@@ -365,13 +365,24 @@ fn proxy(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     if let Err(e) = crate::deploy::serving_still_valid() {
         return refuse(&mut conn, &format!("{e:#}"));
     }
-    let Some(slot) = crate::proxy::Slot::take() else {
+    let pool = if op == "pg" {
+        &crate::proxy::DATABASE
+    } else {
+        &crate::proxy::HTTP
+    };
+    let Some(slot) = crate::proxy::Slot::take(pool) else {
         return refuse(&mut conn, "too many requests in flight; try again");
     };
     conn.write_all(b"{\"ok\":true}\n")?;
+    let pg = op == "pg";
     std::thread::spawn(move || {
         let _slot = slot;
-        if let Err(e) = crate::proxy::serve(conn, &reg) {
+        let r = if pg {
+            crate::pg::serve(conn, &reg)
+        } else {
+            crate::proxy::serve(conn, &reg)
+        };
+        if let Err(e) = r {
             eprintln!("[pazz broker] placeholder request: {e:#}");
         }
     });
@@ -461,14 +472,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     };
     match req.op.as_str() {
         "env" => {
-            // withheld secrets go first, so `--only` one of them is reported missing, not dropped
             let all = runner::scope_entries(&scope, &floor)?;
             store::prefetch_meta(&all.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
-            let releasable: Vec<(String, String)> = all
-                .into_iter()
-                .filter(|(_, p)| !policy.no_hosted || store::read_meta(p).hosts.is_empty())
-                .collect();
-            let entries = runner::select(releasable, &req.only)?;
+            let entries = runner::select(all, &req.only)?;
             let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
             let paths: Vec<&str> = entries.iter().map(|(_, p)| p.as_str()).collect();
             // decided before anything is decrypted
@@ -477,7 +483,18 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             }
             store::prefetch(&paths)?;
             let notes: Vec<String> = entries.iter().flat_map(|(k, p)| store::warnings(p, k)).collect();
-            let (secrets, placeholders) = release(&entries, policy)?;
+            let (secrets, placeholders, withheld) = release(&entries, policy)?;
+            // asked for by name, a secret Claude Code holds is reported, not silently left out
+            if let Some(w) = withheld
+                .iter()
+                .find(|w| req.only.iter().any(|o| runner::env_name(o) == **w))
+            {
+                bail!(
+                    "no secret {} here: Claude Code holds it as a placeholder; use ${} directly in this session",
+                    guard::clean(w),
+                    guard::clean(w)
+                );
+            }
             eprintln!(
                 "[pazz broker] {who} vault {} scope {scope:?} env {:?} run {:?}: released {}",
                 vault::current().name,
@@ -634,7 +651,7 @@ fn answer_fixed(who: &str, req: &Req, folder: &str, policy: &Policy) -> Result<R
                 log_argv(&req.argv),
                 entries.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
             );
-            let (env, placeholders) = release(&entries, policy)?;
+            let (env, placeholders, _) = release(&entries, policy)?;
             Ok(Resp {
                 ok: true,
                 env,
@@ -669,16 +686,31 @@ fn answer_fixed(who: &str, req: &Req, folder: &str, policy: &Policy) -> Result<R
 /// A container path on this host: the longest mount destination it lies under, with the rest
 /// appended. `..` is resolved afterwards by canonicalising on this host, and the result must still
 /// lie under an allowed directory, so it cannot escape the mount.
-type Released = (Vec<(String, Zeroizing<String>)>, Vec<Placeholder>);
+type Released = (Vec<(String, Zeroizing<String>)>, Vec<Placeholder>, Vec<String>);
 
 /// Values for `(variable, store path)` entries; host-tagged ones as placeholders where this broker
 /// issues them.
 fn release(entries: &[(String, String)], policy: &Policy) -> Result<Released> {
     store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
-    let (mut env, mut ph) = (Vec::new(), Vec::new());
+    let (mut env, mut ph, mut withheld) = (Vec::new(), Vec::new(), Vec::new());
     for (k, p) in entries {
         let hosts = store::read_meta(p).hosts;
+        // in a Claude session its own proxy holds tagged API keys; only databases come from here
+        if policy.no_hosted && !hosts.is_empty() {
+            match runner::value_if_readable(p)? {
+                Some(v) if crate::pg::is_url(&v) => {}
+                _ => {
+                    withheld.push(k.clone());
+                    continue;
+                }
+            }
+        }
         match &policy.placeholders {
+            // AWS signs each request with its keys: only Claude Code's proxy re-signs them so far
+            Some(_) if !hosts.is_empty() && k.starts_with("AWS_") => bail!(
+                "{k} is tagged with a host, and AWS keys can only be placeholders in `pazz claude` sessions, whose proxy re-signs requests; untag it (`pazz tag -r {} --host …`) to use it here",
+                guard::clean(p)
+            ),
             Some(reg) if !hosts.is_empty() => {
                 // the proxy connects to one named host; a wildcard can't be dialled
                 let Some(host) = hosts.iter().find(|h| !h.contains('*')) else {
@@ -688,13 +720,19 @@ fn release(entries: &[(String, String)], policy: &Policy) -> Result<Released> {
                     );
                 };
                 if let Some(v) = runner::value_if_readable(p)? {
+                    if crate::pg::is_url(&v) && crate::pg::parse(&v)?.host != *host {
+                        bail!(
+                            "{} connects to another host than the one it is tagged with",
+                            guard::clean(p)
+                        );
+                    }
                     ph.push(reg.issue(k, v, host)?);
                 }
             }
             _ => env.extend(runner::value_if_readable(p)?.map(|v| (k.clone(), v))),
         }
     }
-    Ok((env, ph))
+    Ok((env, ph, withheld))
 }
 
 fn map_path(path: &Path, map: &[(PathBuf, PathBuf)]) -> Result<PathBuf> {
@@ -881,12 +919,18 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
     if req_only_empty {
         crate::needs::warn(&r.env.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
     }
-    let plain = if r.placeholders.is_empty() {
-        Vec::new()
+    let local = if r.placeholders.is_empty() {
+        None
     } else {
-        crate::proxy::command_env(&r.placeholders, crate::proxy::listen(sock)?)
+        Some(crate::proxy::listen(sock, &r.placeholders)?)
     };
+    let plain = local
+        .as_ref()
+        .map(|l| crate::proxy::command_env(&r.placeholders, l))
+        .unwrap_or_default();
     let code = runner::exec(cmd, &r.env, &plain, mask)?;
+    // the run's CA goes with it
+    drop(local);
     // closing the connection revokes this run's placeholders; the OS does it too if we're killed
     drop(held);
     std::process::exit(code)

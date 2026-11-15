@@ -237,8 +237,8 @@ pub fn insert(
     Ok(())
 }
 
-/// API keys recognisable by their prefix, and the host each is for. Signed requests (AWS) can't be
-/// rewritten on the way, so they aren't listed.
+/// API keys recognisable by their prefix, and the host each is for. AWS keys sign each request, so
+/// they get their own hint below.
 const KNOWN_KEYS: &[(&str, &str, &str)] = &[
     ("sk-ant-", "Anthropic", "api.anthropic.com"),
     ("sk_live_", "Stripe", "api.stripe.com"),
@@ -258,6 +258,13 @@ const KNOWN_KEYS: &[(&str, &str, &str)] = &[
 pub fn host_hint(t: &str, v: &str) -> Option<String> {
     if !store::read_meta(t).hosts.is_empty() {
         return None;
+    }
+    if v.trim().starts_with("AKIA") || v.trim().starts_with("ASIA") {
+        return Some(format!(
+            "{} looks like an AWS access key; tag it and its secret key with the AWS hosts you call (`pazz tag {} --host s3.amazonaws.com`) and Claude Code sessions get placeholders it re-signs with",
+            guard::clean(t),
+            guard::clean(t),
+        ));
     }
     let (_, who, host) = KNOWN_KEYS.iter().find(|(p, _, _)| v.trim().starts_with(p))?;
     Some(format!(

@@ -23,6 +23,8 @@ mod ops;
 #[cfg(unix)]
 mod peer;
 #[cfg(unix)]
+mod pg;
+#[cfg(unix)]
 mod proxy;
 mod runner;
 mod scan;

@@ -44,7 +44,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 ## Use cases
 
 - **Let a coding agent run your app with real credentials.** Migrations, tests, seed scripts and local servers get their values through `pazz run`; the agent never sees them and the chat log never holds them.
-- **Give agents API keys they can't read.** Tag a key with its host and the agent only ever holds a placeholder that works with that host, in Claude Code, Codex or anything else behind pazz's broker.
+- **Give agents API keys and databases they can't read.** Tag a key or a Postgres URL with its host and the agent only ever holds a placeholder that works there: API calls get the real key on the way out, and pazz logs in to the database for it. In Claude Code, Codex or anything else behind pazz's broker.
 - **Troubleshoot, debug and analyse with real data.** Query a staging database, call an API or replay a failing job while you and your agent chase a problem; anything echoed back comes out as `***`.
 - **Keep production out of reach.** Agents work in `dev` and `test`; `prod` opens only when you allow it for one session, to run with, never to change, and you approve each use.
 - **Bring your own secrets server.** Keep values in HashiCorp Vault, OpenBao or your own server, and let pazz front it for agents. Or use the default: pazz's own encrypted git repo, nothing to sign up for.
@@ -56,7 +56,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 ## Highlights
 
 - **Enforced, not requested.** `pazz claude` and `pazz codex` start your agent in its own OS sandbox, where the vault, the key and the unlock socket are out of reach and a per-session broker is the only way to secrets. Commands get values; the conversation doesn't. Other sandboxes work too, through `pazz broker`.
-- **Placeholders for API keys, for any agent.** A host-tagged key never enters the sandbox: Claude Code's proxy or pazz's broker swaps the placeholder for the value on requests to that host only.
+- **Placeholders for API keys and databases, for any agent.** A host-tagged key never enters the sandbox: Claude Code's proxy or pazz's broker swaps the placeholder for the value on requests to that host only, at the API's own address. A tagged Postgres URL becomes a local one, and pazz logs in with the real password.
 - **Production is off-limits to agents, unless you open it.** Protected environments (`prod` by default) are refused to agents, including the shared values `prod` would inherit. `--allow-protected prod` opens one for a single session, run only, each release approved.
 - **The whole lifecycle, no value in the chat.** Agents find, use, generate, store and import secrets, and ask you for missing ones in a dialog they can't read. A prompt guard stops you pasting a credential by mistake.
 - **Your store, or the default.** By default secrets are plain [age](https://age-encryption.org) files in a git repo you own, recoverable without pazz, with an Ed25519-signed manifest that catches tampering, rollback and silent deletion. A backend vault keeps them in HashiCorp Vault, OpenBao or any store with a helper, under the same rules for agents.
@@ -225,10 +225,11 @@ Without prompting you, the agent can find, use, create, store, tag and remove th
 ### Placeholders
 
 ```sh
-pazz tag stripe-key --host api.stripe.com
+pazz tag stripe-key --host api.stripe.com      # API key: real value only on requests to Stripe
+pazz tag database-url --host db.internal       # Postgres URL: pazz logs in for the agent
 ```
 
-The agent's commands then get a placeholder in `$STRIPE_KEY`, and the value is added only on requests to `api.stripe.com`. Claude Code does it in its own sandbox proxy. For Codex, `pazz broker` and deployment sidecars, pazz's broker does it: requests go to `$STRIPE_KEY_BASE_URL`, and `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set for those SDKs. `pazz insert` and `import` suggest `--host` when a value looks like a known API key. Dev containers, and `pazz run` in your own terminal, get values. See [placeholders](docs/sandboxed-agents.md#placeholders).
+The agent's commands then get placeholders. Requests to `api.stripe.com` carry the real key, added by Claude Code's own proxy or by pazz's broker; programs reach the API at its normal address, or through `$STRIPE_KEY_BASE_URL`. `$DATABASE_URL` points at a local port where pazz logs in to the real Postgres with the real password. Tagged AWS keys work in Claude Code sessions, which re-sign requests. `pazz insert` and `import` suggest `--host` for recognisable keys. Dev containers, and `pazz run` in your own terminal, get values. See [placeholders](docs/sandboxed-agents.md#placeholders).
 
 ### Other sandboxes and separate OS users
 
@@ -362,7 +363,7 @@ pazz lowers the risk of using AI agents around credentials. It does not remove i
 - **An agent that can use a secret could still misuse it on purpose,** for example by sending it to an outside server. pazz keeps values out of the chat and transcripts and masks them in output; host-tagged API keys reach agents only as placeholders. Network limits and `--confirm` narrow the rest.
 - **Agents can be manipulated.** Content they read can carry instructions (prompt injection). pazz's boundaries are enforced by the OS and the broker rather than the model's judgment, but an agent can still misuse whatever it is allowed to reach.
 - **Whatever an agent sees leaves your machine.** Prompts, tool output and file contents go to the model provider. Don't paste secrets into a chat; use `pazz insert` in your own terminal, or let the agent `pazz request` them. If a secret did reach a conversation, rotate it.
-- **Values used by a command are visible to that command.** Code an agent runs with `pazz run` can read the values it was given. Host-tagged API keys are the exception: the command holds only a placeholder.
+- **Values used by a command are visible to that command.** Code an agent runs with `pazz run` can read the values it was given. Host-tagged API keys and Postgres URLs are the exception: the command holds only a placeholder.
 - **Keep access small.** Prefer sandboxed sessions, keep production protected, and give agents the least powerful credentials the task needs: test-mode keys, read-only tokens, short lifetimes.
 - **Review what agents did:** their commits, `pazz git log` (or your store's audit log) and `pazz log`. Run `pazz scan --agents` now and then.
 - **Re-check after upgrades.** Sandbox settings are vendor configuration and change between releases. Re-run `scripts/e2e-agents.sh` after updating Claude Code or Codex.

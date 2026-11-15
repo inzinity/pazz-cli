@@ -288,8 +288,31 @@ pub(crate) fn serve_connections(listener: &UnixListener, policy: &Policy, who: &
     });
 }
 
-/// Answering switches the process-wide vault and environment, so answers never overlap.
+/// Answering switches the process-wide vault and environment, so answers never overlap, except
+/// while one waits for the person (`outside_answer`).
 static ANSWER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+thread_local! {
+    static HELD: std::cell::RefCell<Option<std::sync::MutexGuard<'static, ()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` (a dialog that may take minutes) without holding up other answers, then takes the
+/// answer lock back and restores this answer's vault and environment.
+fn outside_answer<T>(f: impl FnOnce() -> T) -> T {
+    let (vault, env) = (vault::current(), crate::envs::current());
+    let held = HELD.with(|h| h.borrow_mut().take()).is_some();
+    let out = f();
+    if held {
+        let g = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
+        HELD.with(|h| *h.borrow_mut() = Some(g));
+    }
+    vault::use_vault(vault);
+    crate::envs::set(env);
+    // another answer may have filled the caches from another vault meanwhile
+    crate::backend::invalidate();
+    crate::manifest::invalidate();
+    out
+}
 
 /// Reads one request line within an overall deadline, so a slow client cannot hold the broker.
 pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<String> {
@@ -332,8 +355,11 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         {
             Ok(req) if req.op == "proxy" || req.op == "pg" => return proxy(conn, policy, &req.op),
             Ok(req) => {
-                let _one = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
-                answer(&format!("uid {uid}"), req, policy)
+                let g = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
+                HELD.with(|h| *h.borrow_mut() = Some(g));
+                let r = answer(&format!("uid {uid}"), req, policy);
+                HELD.with(|h| h.borrow_mut().take());
+                r
             }
             Err(e) => Err(e),
         }
@@ -548,6 +574,33 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             names: store::all_secrets(&scope),
             ..Default::default()
         }),
+        // what this session may use, and what exists here that it may not
+        "envs" => {
+            let mut names = vec![format!(
+                "current  {}",
+                crate::envs::current().unwrap_or_else(|| "shared values only (choose one with --env)".into())
+            )];
+            for e in &policy.envs {
+                let note = if crate::envs::is_protected(e) {
+                    " (run only, each use approved)"
+                } else {
+                    ""
+                };
+                names.push(format!("allowed  {e}{note}"));
+            }
+            let present: std::collections::BTreeSet<String> = store::all_secrets(&scope)
+                .iter()
+                .filter_map(|p| crate::envs::of_path(p).map(String::from))
+                .collect();
+            for e in present.iter().filter(|e| !policy.envs.contains(e)) {
+                names.push(format!("refused  {e}"));
+            }
+            Ok(Resp {
+                ok: true,
+                names,
+                ..Default::default()
+            })
+        }
         "find" => Ok(Resp {
             ok: true,
             names: store::all_secrets(&scope)
@@ -580,10 +633,15 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             }
             check_quiet(policy)?;
             eprintln!("[pazz broker] {who} asks the user for {}", guard::clean(&t));
-            if let Err(e) = ops::request_into(&t, &req.keywords, req.description.clone()) {
-                set_quiet(policy);
-                return Err(e);
-            }
+            ops::check_meta(&req.keywords, req.description.as_deref(), None)?;
+            let v = match outside_answer(|| ops::ask_human(&t, req.description.as_deref())) {
+                Ok(v) => v,
+                Err(e) => {
+                    set_quiet(policy);
+                    return Err(e);
+                }
+            };
+            ops::store_requested(&t, &v, &req.keywords, req.description.clone())?;
             eprintln!("[pazz broker] {who} request {}: stored", guard::clean(&t));
             Ok(Resp {
                 ok: true,
@@ -870,11 +928,13 @@ fn set_quiet(policy: &Policy) {
 fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&str], paths: &[&str]) -> Result<bool> {
     match policy.confirm {
         Confirm::Off => Ok(true),
-        Confirm::Terminal => ask(who, scope, argv, names),
+        Confirm::Terminal => outside_answer(|| ask(who, scope, argv, names)),
         Confirm::Dialog => {
-            let mut ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
-            if paths.iter().all(|p| ok.iter().any(|a| a == p)) {
-                return Ok(true);
+            {
+                let ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
+                if paths.iter().all(|p| ok.iter().any(|a| a == p)) {
+                    return Ok(true);
+                }
             }
             check_quiet(policy)?;
             // names first: they're what's at stake; the command is only what the agent says
@@ -890,8 +950,9 @@ fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&
             );
             // a protected environment's secrets are approved one release at a time
             let protected = crate::envs::current().is_some_and(|e| crate::envs::is_protected(&e));
-            Ok(match ops::ask_approval(&msg, !protected) {
+            Ok(match outside_answer(|| ops::ask_approval(&msg, !protected)) {
                 ops::Approval::Session => {
+                    let mut ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
                     ok.extend(paths.iter().map(|p| p.to_string()));
                     true
                 }

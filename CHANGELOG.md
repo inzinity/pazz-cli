@@ -27,7 +27,7 @@ No release yet. What exists now:
 - Host-tagged secrets (`pazz tag --host`) are placeholders for agents. Claude Code's proxy swaps them for the value on requests to those hosts. For Codex, `pazz broker` and deployment sidecars, pazz's broker does it: `pazz run` serves `NAME_BASE_URL` (and `OPENAI_BASE_URL`/`ANTHROPIC_BASE_URL`) on a loopback port tunnelled to the broker, which sends each request over TLS to the tagged host only, and never beside other credentials. `insert` and `import` suggest `--host` for recognisable API keys.
 - Placeholders reach APIs at their own address too: `pazz run` is an HTTPS proxy with a per-run CA for tagged hosts (curl, git, Python, Go, Node). Tagged Postgres URLs become placeholders in every session, Claude Code's included: the broker logs in to the real server (SCRAM-SHA-256, TLS per sslmode). Tagged AWS key pairs are re-signed by Claude Code's proxy.
 - Works inside other agent sandboxes that allow the broker socket: `pazz broker` plus `PAZZ_BROKER` (verified with nono).
-- Through the broker an agent can `run`, `ls`, `find`, `info`, `needs`, `generate`, `insert`, `request`, `import`, `tag` and `rm` in its directory's scope; only `run` returns values, to its command.
+- Through the broker an agent can `run`, `ls`, `env ls`, `find`, `info`, `needs`, `generate`, `insert`, `request`, `import`, `tag` and `rm` in its directory's scope; only `run` returns values, to its command.
 - The unlock agent refuses sandboxed callers (audit token on macOS, `no_new_privs` and namespaces on Linux).
 - Prompt guard: a `UserPromptSubmit` hook stops a message containing a credential.
 - `pazz broker`: an agent running as a separate OS user gets only the scopes of `--allow` directories.

@@ -20,6 +20,10 @@ impl Broker {
     }
 
     fn start_with(e: &Env, users: &str, allow: &[&Path], extra: &[&str]) -> Broker {
+        Self::start_env(e, users, allow, extra, &[])
+    }
+
+    fn start_env(e: &Env, users: &str, allow: &[&Path], extra: &[&str], envs: &[(&str, &str)]) -> Broker {
         let dir = tempfile::Builder::new().prefix("pzb").tempdir_in("/tmp").unwrap();
         let sock = dir.path().join("b.sock");
         let mut args = vec![
@@ -36,7 +40,7 @@ impl Broker {
         args.extend(extra.iter().map(|x| x.to_string()));
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let child = e
-            .command(&e.home, &argv, &[])
+            .command(&e.home, &argv, envs)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -533,4 +537,189 @@ fn a_claude_session_refuses_host_tagged_secrets_its_proxy_does_not_hold() {
     // another environment's would silently be the wrong key: refused instead
     let r = agent(&e, &b, &app, &["--env", "test", "run", "--", "true"]);
     assert!(!r.ok && r.err.contains("Claude Code holds only"), "{}", r.err);
+}
+
+#[test]
+fn an_agent_sees_which_environments_it_may_use() {
+    let e = seeded();
+    e.ok(&["--env", "dev", "insert", "db-url"], Some("dev-db"));
+    e.ok(&["--env", "prod", "insert", "db-url"], Some("prod-db"));
+    let b = Broker::start_with(&e, &me(), &[&e.dir("proj/app")], &["--allow-env", "dev"]);
+    let r = agent(&e, &b, &e.dir("proj/app"), &["env", "ls"]);
+    assert!(r.ok, "{}", r.err);
+    assert!(r.out.contains("current  shared values only"), "{}", r.out);
+    assert!(
+        r.out.contains("allowed  dev") && r.out.contains("refused  prod"),
+        "{}",
+        r.out
+    );
+    assert!(!r.out.contains("dev-db") && !r.out.contains("prod-db"));
+    let r = agent(&e, &b, &e.dir("proj/app"), &["--env", "dev", "env", "ls"]);
+    assert!(r.out.contains("current  dev"), "{}", r.out);
+}
+
+#[test]
+fn a_dialog_waiting_for_the_person_does_not_hold_up_other_requests() {
+    let e = seeded();
+    // a person who takes their time to answer
+    let bin = e.dir("slowdialog");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["osascript", "zenity"] {
+        let p = bin.join(name);
+        std::fs::write(&p, "#!/bin/sh\nsleep 4\nprintf '%s\\n' typed-later\n").unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let b = Broker::start_env(
+        &e,
+        &me(),
+        &[&e.dir("proj/app")],
+        &[],
+        &[("PATH", &path), ("DISPLAY", ":0")],
+    );
+    let app = e.dir("proj/app");
+    std::thread::scope(|s| {
+        let asked = s.spawn(|| agent(&e, &b, &app, &["request", "later-key"]));
+        std::thread::sleep(Duration::from_millis(500));
+        let t = Instant::now();
+        let r = agent(&e, &b, &app, &["ls"]);
+        assert!(
+            r.ok && t.elapsed() < Duration::from_secs(3),
+            "{:?} {}",
+            t.elapsed(),
+            r.err
+        );
+        let r = asked.join().unwrap();
+        assert!(r.ok, "{}", r.err);
+    });
+    let r = agent(&e, &b, &app, &["run", "--no-mask", "--", "sh", "-c", "echo $LATER_KEY"]);
+    assert!(r.out.contains("typed-later"), "{} {}", r.out, r.err);
+}
+
+#[test]
+fn through_the_proxy_a_value_goes_only_to_its_own_host_and_other_hosts_pass_untouched() {
+    let e = seeded();
+    e.ok(&["insert", "a-key"], Some("value-for-a"));
+    e.ok(&["tag", "a-key", "--host", "a.invalid"], None);
+    e.ok(&["insert", "b-key"], Some("value-for-b"));
+    e.ok(&["tag", "b-key", "--host", "b.invalid"], None);
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let app = e.dir("proj/app");
+    // an untagged host: the run passes the connection through without opening it
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let seen = std::thread::spawn(move || {
+        let (mut c, _) = server.accept().unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = std::io::Read::read(&mut c, &mut buf).unwrap_or(0);
+        buf.truncate(n);
+        buf
+    });
+    let script = format!(
+        r#"curl -s -m 5 --cacert "$SSL_CERT_FILE" --noproxy '' -x "$HTTPS_PROXY" -H "Authorization: Bearer $A_KEY" https://127.0.0.1:{port}/ ; echo
+curl -s -m 5 --cacert "$SSL_CERT_FILE" -H "Authorization: Bearer pazz_not-issued" https://a.invalid/x ; echo
+curl -s -m 10 --cacert "$SSL_CERT_FILE" -H "Authorization: Bearer $B_KEY" https://a.invalid/x ; echo"#
+    );
+    let r = agent(&e, &b, &app, &["run", "--", "sh", "-c", &script]);
+    let raw = seen.join().unwrap();
+    assert_eq!(
+        raw.first(),
+        Some(&0x16),
+        "the untagged host got the client's own TLS hello"
+    );
+    // a tagged host's connection is opened by the run: without a token from this session, refused
+    assert!(
+        r.out.contains("no placeholder from this session"),
+        "{} {}",
+        r.out,
+        r.err
+    );
+    // b's token sent towards a: b's value only ever goes to b's host
+    let log = b.log();
+    assert!(log.contains("placeholder sent to b.invalid"), "{log}");
+    assert!(!log.contains("sent to a.invalid"), "{log}");
+    for out in [&r.out, &r.err, &log] {
+        assert!(!out.contains("value-for-a") && !out.contains("value-for-b"));
+    }
+}
+
+/// A Postgres client's login, enough to see what pazz's port answers: the reply's first message
+/// type and text.
+fn pg_login(port: u16, token: &str) -> String {
+    use std::io::{Read, Write};
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let params = b"user\0pazz\0database\0app\0\0";
+    let mut m = ((8 + params.len()) as u32).to_be_bytes().to_vec();
+    m.extend(196608u32.to_be_bytes());
+    m.extend(params);
+    c.write_all(&m).unwrap();
+    let mut head = [0u8; 9];
+    c.read_exact(&mut head).unwrap();
+    assert_eq!(&head[..1], b"R", "asks for a password first");
+    let mut p = vec![b'p'];
+    p.extend(((4 + token.len() + 1) as u32).to_be_bytes());
+    p.extend(token.as_bytes());
+    p.push(0);
+    c.write_all(&p).unwrap();
+    let mut out = Vec::new();
+    let _ = c.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).into()
+}
+
+#[test]
+fn a_database_placeholder_logs_in_only_at_its_tagged_host() {
+    let e = seeded();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let url = format!("postgres://app:db-pw-real@127.0.0.1:{port}/app?sslmode=disable");
+    e.ok(&["insert", "good-db"], Some(&url));
+    e.ok(&["tag", "good-db", "--host", "127.0.0.1"], None);
+    e.ok(&["insert", "api-key"], Some("sk-live-real-value"));
+    e.ok(&["tag", "api-key", "--host", "api.example.com"], None);
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let app = e.dir("proj/app");
+    let urls = e.home.join("urls");
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let script = format!(
+                "printf '%s\\n%s\\n' \"$GOOD_DB\" \"$API_KEY\" > {}; sleep 8",
+                urls.display()
+            );
+            agent(&e, &b, &app, &["run", "--", "sh", "-c", &script])
+        });
+        wait_for(|| std::fs::read_to_string(&urls).is_ok_and(|t| t.lines().count() == 2));
+        let t = std::fs::read_to_string(&urls).unwrap();
+        let mut l = t.lines();
+        let (db, api) = (l.next().unwrap(), l.next().unwrap());
+        let rest = db.strip_prefix("postgres://pazz:").expect(db);
+        let (token, after) = rest.split_once("@127.0.0.1:").unwrap();
+        let local: u16 = after.split('/').next().unwrap().parse().unwrap();
+        assert!(!db.contains("db-pw-real"));
+        server.set_nonblocking(true).unwrap();
+        // made up, or an API key's token: refused before any connection to the database
+        assert!(pg_login(local, "pazz_made-up").contains("no placeholder from this session"));
+        assert!(pg_login(local, api).contains("no placeholder from this session"));
+        assert!(server.accept().is_err(), "nothing reached the database");
+        // the issued one: the broker connects to the URL's own host, the tagged one
+        server.set_nonblocking(false).unwrap();
+        let got = s.spawn(move || server.accept().is_ok());
+        let _ = pg_login(local, token);
+        assert!(got.join().unwrap(), "the broker connected to the tagged database");
+    });
+    // tagged for another host than its URL names: no placeholder at all
+    e.ok(&["insert", "odd-db"], Some(&url));
+    e.ok(&["tag", "odd-db", "--host", "db.example.com"], None);
+    let r = agent(&e, &b, &app, &["run", "--", "true"]);
+    assert!(
+        !r.ok && r.err.contains("another host than the one it is tagged with"),
+        "{}",
+        r.err
+    );
+    let log = b.log();
+    assert!(
+        !log.contains("db-pw-real") && !log.contains("sk-live-real-value"),
+        "{log}"
+    );
 }

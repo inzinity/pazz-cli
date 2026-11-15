@@ -98,6 +98,13 @@ fn run() -> Result<()> {
                 broker::client_run(&sock, &cmd, !no_mask, cli.environment.as_deref(), only)
             }
             Some(Cmd::Ls { .. }) | None => broker::client(&sock, req("ls")),
+            Some(Cmd::Env { cmd: cli::EnvCmd::Ls }) => broker::client(
+                &sock,
+                broker::Req {
+                    env: cli.environment.clone(),
+                    ..req("envs")
+                },
+            ),
             Some(Cmd::Needs) => needs::report(
                 &broker::call(
                     &sock,
@@ -198,7 +205,7 @@ fn run() -> Result<()> {
             Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
             Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
             _ => anyhow::bail!(
-                "with PAZZ_BROKER set, pazz can run, ls, find, info, generate (not -i), insert, request, import, needs, tag (keywords and description only) and rm (single entries, not -r); values are never shown"
+                "with PAZZ_BROKER set, pazz can run, ls, env ls, find, info, generate (not -i), insert, request, import, needs, tag (keywords and description only) and rm (single entries, not -r); values are never shown"
             ),
         };
     }

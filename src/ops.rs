@@ -483,9 +483,15 @@ pub fn ask_approval(msg: &str, session_ok: bool) -> Approval {
 /// Asks the person for `t` and stores what they type. The agent chose the keywords and description,
 /// so they are checked before the dialog and never compared with the value: an answer that depended
 /// on the value would let the agent test guesses of it.
-pub fn request_into(t: &str, keywords: &[String], description: Option<String>) -> Result<()> {
+fn request_into(t: &str, keywords: &[String], description: Option<String>) -> Result<()> {
     check_meta(keywords, description.as_deref(), None)?;
     let v = ask_human(t, description.as_deref())?;
+    store_requested(t, &v, keywords, description)
+}
+
+/// Stores what the person typed. The agent's keywords are never compared with it: an answer would
+/// tell the agent whether it guessed the value.
+pub fn store_requested(t: &str, v: &str, keywords: &[String], description: Option<String>) -> Result<()> {
     store::write(t, v.as_bytes())?;
     store::rotated(t)?;
     apply_meta(t, keywords, description, None)?;

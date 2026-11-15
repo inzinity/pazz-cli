@@ -167,10 +167,12 @@ pub fn import(files: &[std::path::PathBuf], force: bool, dry: bool) -> Result<()
                 writes.push((t, v));
             }
         }
+        let mut hints = Vec::new();
         if !dry {
             for (t, v) in writes {
                 store::write(&t, v.as_bytes())?;
                 store::rotated(&t)?;
+                hints.extend(ops::host_hint(&t, v.as_str()));
             }
             store::commit(&format!(
                 "import {} from {}",
@@ -179,6 +181,9 @@ pub fn import(files: &[std::path::PathBuf], force: bool, dry: bool) -> Result<()
             ));
         }
         report(file, &env, &done, &skipped, dry);
+        for h in hints {
+            eprintln!("[pazz] {h}");
+        }
     }
     if !dry {
         hint(files);

@@ -6,7 +6,7 @@ Material for an external security review. [architecture.md](architecture.md) giv
 
 In scope: everything under `src/`, the on-disk and on-wire formats below, the CLI's behaviour as a security boundary, and the claims in `README.md`, `SECURITY.md` and `docs/` (especially `sandboxed-agents.md`, `dev-containers.md`, `deployed-agents.md` and `agent-isolation.md`).
 
-Out of scope: the `age`, `ed25519-dalek`, `sha2` and `interprocess` crates themselves (but not how pazz uses them), Windows (not supported for security purposes), and the user's git host.
+Out of scope: the `age`, `ed25519-dalek`, `sha2`, `interprocess`, `rustls` and `webpki-roots` crates themselves (but not how pazz uses them), Windows (not supported for security purposes), and the user's git host.
 
 ## Build and test
 
@@ -36,6 +36,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `container.rs` | `pazz container` (host) and `pazz relay` (container): exec-pipe transport, mount mapping, lifecycle | path mapping, untrusted frames, cleanup |
 | `deploy.rs` | machine keys for one folder, token format, pinned signers, sidecar and CI runner | key scope, trust pinning, revocation |
 | `peer.rs` | who is on the other end of a socket: sandboxed or not (audit token / namespaces), process ancestry | sandbox detection, session binding |
+| `proxy.rs` | placeholders: token registry, loopback port tunnelled to the broker, request rewrite, TLS to the tagged host, echo masking | token checks, header injection, host pinning, request smuggling |
 | `runner.rs` | `pazz run`: env injection, env-name denylist, output masking | injection, masking |
 | `guard.rs` | agent-session detection, reveal gate, PreToolUse hook, installers | best-effort controls |
 | `vault.rs` | config, directory to vault bindings, scope aliases | vault selection |
@@ -83,6 +84,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 8. In a sandboxed session, can the agent reach the vault, the key, the unlock agent, another directory's scope or a protected environment? Can it get a host-tagged secret's value inside the sandbox? See `docs/sandboxed-agents.md` and `scripts/e2e-agents.sh`.
 9. Can a process inside a dev container, which controls everything the relay sends, reach secrets outside its project, a protected environment, or the host's key, through `pazz container`? See `docs/dev-containers.md` and `scripts/e2e-container.sh`.
 10. Can a deployment (holding its token and a checkout it doesn't control) read outside its folder, change the vault, or be made to trust content its pinned signers didn't sign? Can anyone without the token get anything from its sidecar beyond what the socket's reach allows? See `docs/deployed-agents.md` and `tests/deploy.rs`.
+11. Through pazz's placeholder proxy (`proxy.rs`), can a sandboxed command get the value, send it to a host other than the tagged one (request smuggling, absolute or odd request targets, header injection, redirects, DNS tricks), or use the loopback port without a token the broker issued? Can another local user's process use it?
 
 ## Status
 

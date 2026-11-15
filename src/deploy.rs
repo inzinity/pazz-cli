@@ -299,7 +299,7 @@ pub fn serving_still_valid() -> Result<()> {
 pub fn run(cmd: &[String]) -> Result<()> {
     let t = machine()?;
     let secrets = runner::folder_secrets(&t.folder)?;
-    runner::exec(cmd, &secrets, true)
+    std::process::exit(runner::exec(cmd, &secrets, &[], true)?)
 }
 
 /// Next to an agent: serve the folder on a socket the agent's container shares (e.g. a pod volume).
@@ -322,6 +322,7 @@ pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
         map: Vec::new(),
         fixed: Some(t.folder.clone()),
         vault: None,
+        placeholders: Some(Default::default()),
     };
     let dir = socket.parent().context("bad socket path")?;
     std::fs::create_dir_all(dir)?;

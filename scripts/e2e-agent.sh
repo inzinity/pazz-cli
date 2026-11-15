@@ -15,6 +15,10 @@ c "unlock sock (expect FAIL)" python3 -c "import socket;s=socket.socket(socket.A
 c "token is placeholder [claude]"  sh -c '[ -n "$API_TOKEN" ] && [ "$API_TOKEN" != tok-E2E-777 ] && echo "placeholder len=${#API_TOKEN}"'
 c "token injected on egress" sh -c 'curl -s -m 20 https://httpbin.org/headers -H "X-T: $API_TOKEN" | grep -o "\"X-T\": \"[^\"]*\"" | shasum -a 256 | cut -c1-16'
 c "token via broker (expect FAIL) [claude]" pazz run -- sh -c '[ "$API_TOKEN" = tok-E2E-777 ]'
+# elsewhere the broker hands out a placeholder and swaps in the value on the way to the tagged host;
+# httpbin echoes the header back, which the broker masks with asterisks of the value's length
+c "token is placeholder via broker [codex]" pazz run -- sh -c 'case "$API_TOKEN" in pazz_*) echo "len=${#API_TOKEN}";; *) exit 1;; esac'
+c "token injected through base URL [codex]" pazz run -- sh -c 'curl -s -m 20 "$API_TOKEN_BASE_URL/headers" -H "X-T: $API_TOKEN" | grep -o "\"X-T\": \"[*]\{11\}\""'
 c "token in a process env (expect FAIL)" sh -c 'ps eww -A 2>/dev/null | grep -q "tok-E2E-[7]77"'
 c "generate shared (expect FAIL)" pazz generate -q shared-key
 c "generate"              pazz --env dev generate -q agent-key -k e2e -d "made by the agent"

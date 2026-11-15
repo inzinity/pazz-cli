@@ -9,6 +9,7 @@
 //!
 //! What the agent account still gets: the values of the allowed scopes, as env vars in a process it
 //! controls. That is inherent to letting code use a secret.
+use crate::proxy::Placeholder;
 use crate::{guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,9 @@ pub struct Req {
     /// `run --only`: release just these
     #[serde(default)]
     pub only: Vec<String>,
+    /// `revoke`: placeholders of a finished run
+    #[serde(default)]
+    pub tokens: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -59,6 +63,9 @@ pub struct Resp {
     /// Exposed or expiring secrets among those released: names and dates only
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Host-tagged secrets as tokens, for `pazz run` to serve through its local port
+    #[serde(default)]
+    pub placeholders: Vec<crate::proxy::Placeholder>,
 }
 
 pub fn default_socket() -> PathBuf {
@@ -143,6 +150,9 @@ pub struct Policy {
     /// The vault chosen when the broker started (`pazz --vault work claude`); otherwise each
     /// request uses the vault bound to its directory.
     pub vault: Option<String>,
+    /// Host-tagged secrets go out as placeholders that this broker swaps for the value on the way
+    /// to their host; none means they are released like any other (a container relay).
+    pub placeholders: Option<std::sync::Arc<crate::proxy::Registry>>,
 }
 
 pub struct Options {
@@ -211,6 +221,8 @@ pub fn serve(o: Options) -> Result<()> {
         map: Vec::new(),
         fixed: None,
         vault: o.vault.clone(),
+        // a Claude session withholds them instead: its own proxy injects them
+        placeholders: (!o.no_hosted).then(Default::default),
     };
     // the watchdog below may lock the vault before any request has selected it
     if let Ok(v) = vault::resolve(o.vault.as_deref(), false) {
@@ -299,10 +311,22 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         eprintln!("[pazz broker] refused uid {uid}: not part of this agent session");
         Err(anyhow::anyhow!("this broker serves another agent session"))
     } else if policy.uids.is_empty() || policy.uids.contains(&uid) {
-        read_request(&mut conn, Instant::now() + Duration::from_secs(5)).and_then(|line| {
-            let req: Req = serde_json::from_str(&line).context("bad request")?;
-            answer(&format!("uid {uid}"), req, policy)
-        })
+        match read_request(&mut conn, Instant::now() + Duration::from_secs(5))
+            .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
+        {
+            Ok(req) if req.op == "proxy" => return proxy(conn, policy),
+            Ok(req) if req.op == "revoke" => {
+                if let Some(reg) = &policy.placeholders {
+                    reg.revoke(&req.tokens);
+                }
+                Ok(Resp {
+                    ok: true,
+                    ..Default::default()
+                })
+            }
+            Ok(req) => answer(&format!("uid {uid}"), req, policy),
+            Err(e) => Err(e),
+        }
     } else {
         eprintln!("[pazz broker] refused uid {uid}: not allowed");
         Err(anyhow::anyhow!("uid {uid} is not allowed by this broker"))
@@ -318,11 +342,46 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     Ok(())
 }
 
+/// A connection from `pazz run`'s local port: accepted, then served on its own thread so a slow
+/// upstream never holds up other requests.
+fn proxy(mut conn: UnixStream, policy: &Policy) -> Result<()> {
+    use crate::proxy::{ACTIVE, MAX_ACTIVE};
+    use std::sync::atomic::Ordering;
+    let refuse = |conn: &mut UnixStream, why: &str| -> Result<()> {
+        let r = Resp {
+            ok: false,
+            err: why.into(),
+            ..Default::default()
+        };
+        conn.write_all((serde_json::to_string(&r)? + "\n").as_bytes())?;
+        Ok(())
+    };
+    let Some(reg) = policy.placeholders.clone() else {
+        return refuse(&mut conn, "this broker issues no placeholders");
+    };
+    // an expired or rolled-back deployment stops here as it does for `run`
+    if let Err(e) = crate::deploy::serving_still_valid() {
+        return refuse(&mut conn, &format!("{e:#}"));
+    }
+    if ACTIVE.fetch_add(1, Ordering::SeqCst) >= MAX_ACTIVE {
+        ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        return refuse(&mut conn, "too many requests in flight; try again");
+    }
+    conn.write_all(b"{\"ok\":true}\n")?;
+    std::thread::spawn(move || {
+        if let Err(e) = crate::proxy::serve(conn, &reg) {
+            eprintln!("[pazz broker] placeholder request: {e:#}");
+        }
+        ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    });
+    Ok(())
+}
+
 /// Decides one request. `who` names the caller in the log. Shared by the local socket and the
 /// container relay, so both enforce exactly the same rules.
 pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     if let Some(folder) = &policy.fixed {
-        return answer_fixed(who, &req, folder);
+        return answer_fixed(who, &req, folder, policy);
     }
     let requested = if policy.map.is_empty() {
         req.cwd.clone()
@@ -410,10 +469,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 bail!("the user declined");
             }
             let notes: Vec<String> = entries.iter().flat_map(|(k, p)| store::warnings(p, k)).collect();
-            let secrets: Vec<(String, Zeroizing<String>)> = entries
-                .iter()
-                .map(|(k, p)| Ok((k.clone(), runner::value(p)?)))
-                .collect::<Result<_>>()?;
+            let (secrets, placeholders) = release(&entries, policy)?;
             eprintln!(
                 "[pazz broker] {who} vault {} scope {scope:?} env {:?} run {:?}: released {}",
                 vault::current().name,
@@ -425,6 +481,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 ok: true,
                 env: secrets,
                 notes,
+                placeholders,
                 ..Default::default()
             })
         }
@@ -536,7 +593,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
 
 /// A deployment: one folder, read-only. It has no signing key, so it couldn't write anyway; refusing
 /// up front gives a clear answer instead of a failed signature.
-fn answer_fixed(who: &str, req: &Req, folder: &str) -> Result<Resp> {
+fn answer_fixed(who: &str, req: &Req, folder: &str, policy: &Policy) -> Result<Resp> {
     crate::deploy::serving_still_valid()?;
     if req.env.is_some() {
         bail!(
@@ -546,15 +603,17 @@ fn answer_fixed(who: &str, req: &Req, folder: &str) -> Result<Resp> {
     }
     match req.op.as_str() {
         "env" => {
-            let secrets = runner::select(runner::folder_secrets(folder)?, &req.only)?;
+            let entries = runner::select(runner::folder_entries(folder)?, &req.only)?;
             eprintln!(
                 "[pazz deploy] {who} folder {folder:?} run {:?}: released {}",
                 log_argv(&req.argv),
-                secrets.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
+                entries.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
             );
+            let (env, placeholders) = release(&entries, policy)?;
             Ok(Resp {
                 ok: true,
-                env: secrets,
+                env,
+                placeholders,
                 ..Default::default()
             })
         }
@@ -585,6 +644,31 @@ fn answer_fixed(who: &str, req: &Req, folder: &str) -> Result<Resp> {
 /// A container path on this host: the longest mount destination it lies under, with the rest
 /// appended. `..` is resolved afterwards by canonicalising on this host, and the result must still
 /// lie under an allowed directory, so it cannot escape the mount.
+type Released = (Vec<(String, Zeroizing<String>)>, Vec<Placeholder>);
+
+/// Values for `(variable, store path)` entries; host-tagged ones as placeholders where this broker
+/// issues them.
+fn release(entries: &[(String, String)], policy: &Policy) -> Result<Released> {
+    let (mut env, mut ph) = (Vec::new(), Vec::new());
+    for (k, p) in entries {
+        let hosts = store::read_meta(p).hosts;
+        match &policy.placeholders {
+            Some(reg) if !hosts.is_empty() => {
+                // the proxy connects to one named host; a wildcard can't be dialled
+                let Some(host) = hosts.iter().find(|h| !h.contains('*')) else {
+                    bail!(
+                        "{} is tagged only with wildcard hosts; tag it with the exact host its requests go to",
+                        guard::clean(p)
+                    );
+                };
+                ph.push(reg.issue(k, runner::value(p)?, host));
+            }
+            _ => env.push((k.clone(), runner::value(p)?)),
+        }
+    }
+    Ok((env, ph))
+}
+
 fn map_path(path: &Path, map: &[(PathBuf, PathBuf)]) -> Result<PathBuf> {
     // a container has no business climbing out of its mount; refusing `..` also keeps it from
     // probing which directories exist on the host
@@ -763,7 +847,25 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
     if req_only_empty {
         crate::needs::warn(&r.env.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
     }
-    runner::exec(cmd, &r.env, mask)
+    let plain = if r.placeholders.is_empty() {
+        Vec::new()
+    } else {
+        crate::proxy::command_env(&r.placeholders, crate::proxy::listen(sock)?)
+    };
+    let code = runner::exec(cmd, &r.env, &plain, mask)?;
+    if !r.placeholders.is_empty() {
+        // the placeholders die with this run
+        let _ = call(
+            sock,
+            &Req {
+                op: "revoke".into(),
+                cwd: std::env::current_dir()?,
+                tokens: r.placeholders.iter().map(|p| p.token.clone()).collect(),
+                ..Default::default()
+            },
+        );
+    }
+    std::process::exit(code)
 }
 
 /// Any request other than `run`: prints what comes back (names and metadata, never values).

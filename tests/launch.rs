@@ -126,16 +126,20 @@ fn codex_gets_deny_read_profile_and_broker_releases_everything_allowed() {
 }
 
 #[test]
-fn codex_commands_reach_hosted_secrets_through_the_broker() {
+fn codex_commands_get_hosted_secrets_as_placeholders() {
     let e = seeded();
     let (bin, out) = fake(
         &e,
         "codex",
         r#"S=$(printf '%s\n' "$@" | sed -n 's/.*PAZZ_BROKER="\([^"]*\)".*/\1/p')
-PAZZ_BROKER=$S pazz run -- sh -c '[ "$API_TOKEN" = tok-real-123 ] && echo token-ok' > $OUT/run"#,
+PAZZ_BROKER=$S pazz run -- sh -c 'case "$API_TOKEN" in pazz_*) echo "placeholder $API_TOKEN_BASE_URL";; *) echo "value $API_TOKEN";; esac' > $OUT/run"#,
     );
     assert!(launch(&e, &bin, &["codex"]).ok);
-    assert!(read(out.join("run")).contains("token-ok"));
+    let run = read(out.join("run"));
+    assert!(
+        run.contains("placeholder http://127.0.0.1:") && !run.contains("tok-real-123"),
+        "{run}"
+    );
 }
 
 #[test]

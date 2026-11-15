@@ -32,12 +32,14 @@ rpassword = "7.5.5"
 # age's error messages come from translation files; debug builds would otherwise read them from the
 # build machine's disk at runtime, and panic on any machine without them (e.g. a deployment)
 rust-embed = { version = "8.14.0", features = ["debug-embed"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 tempfile = "3.27.0"
 toml = "1.2.1"
 walkdir = "2.5.0"
+webpki-roots = "1.0.12"
 zeroize = { version = "1.9.1", features = ["serde"] }
 
 [features]

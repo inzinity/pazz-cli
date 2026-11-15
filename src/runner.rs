@@ -40,6 +40,14 @@ pub fn value(path: &str) -> Result<Zeroizing<String>> {
 /// Exactly the secrets directly in `folder`, as a deployment sees them: no parents, no environment
 /// overlay, nothing below. Decrypted with whatever identity is in use.
 pub fn folder_secrets(folder: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
+    folder_entries(folder)?
+        .into_iter()
+        .map(|(k, p)| Ok((k, value(&p)?)))
+        .collect()
+}
+
+/// (variable, store path) for each secret directly in `folder`; nothing decrypted yet.
+pub fn folder_entries(folder: &str) -> Result<Vec<(String, String)>> {
     // an untrusted or tampered manifest must be an error, never an empty set of secrets; so must a
     // signed entry missing from the checkout, which could otherwise drop a setting the app needs
     let m = crate::manifest::load()?;
@@ -67,7 +75,7 @@ pub fn folder_secrets(folder: &str) -> Result<Vec<(String, Zeroizing<String>)>> 
             );
             continue;
         }
-        out.push((k, value(&s)?));
+        out.push((k, s));
     }
     Ok(out)
 }
@@ -157,22 +165,28 @@ pub fn run_with_secrets(cmd: &[String], mask: bool, only: &[String]) -> Result<(
     if vault::is_multi() {
         eprintln!("[pazz] vault: {}", vault::current().name);
     }
-    exec(cmd, &secrets, mask)
+    std::process::exit(exec(cmd, &secrets, &[], mask)?)
 }
 
-/// Runs `cmd` with `secrets` in its environment, masking them in its output; exits with its status.
-pub fn exec(cmd: &[String], secrets: &[(String, Zeroizing<String>)], mask: bool) -> Result<()> {
+/// Runs `cmd` with `secrets` in its environment, masking them in its output, and `plain` variables
+/// (placeholders and their addresses, worthless elsewhere) unmasked; returns its exit code.
+pub fn exec(
+    cmd: &[String],
+    secrets: &[(String, Zeroizing<String>)],
+    plain: &[(String, Zeroizing<String>)],
+    mask: bool,
+) -> Result<i32> {
     let mut c = Command::new(&cmd[0]);
     // a deployment's token is the long-lived key to its whole folder; the command gets the values
     c.args(&cmd[1..])
         .env_remove("PAZZ_DEPLOY")
         .env_remove("PAZZ_DEPLOY_FILE");
-    for (k, v) in secrets {
+    for (k, v) in secrets.iter().chain(plain) {
         c.env(k, v.as_str());
     }
     if !mask {
         guard::require_reveal("run --no-mask")?;
-        std::process::exit(c.status()?.code().unwrap_or(1));
+        return Ok(c.status()?.code().unwrap_or(1));
     }
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().with_context(|| format!("running {}", cmd[0]))?;
@@ -200,7 +214,7 @@ pub fn exec(cmd: &[String], secrets: &[(String, Zeroizing<String>)], mask: bool)
     let t2 = pump(Box::new(child.stderr.take().unwrap()), true);
     let status = child.wait()?;
     let _ = (t1.join(), t2.join());
-    std::process::exit(status.code().unwrap_or(1));
+    Ok(status.code().unwrap_or(1))
 }
 
 /// Everything we will hide: each secret, each line of a multi-line secret, and its common encodings.

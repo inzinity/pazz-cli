@@ -94,6 +94,15 @@ What the manifest guarantees:
   - stops, removes its socket and (if the session unlocked the vault) locks it again, as soon as the launcher is gone.
 - **No standing access.** If the vault was locked when the session started, it is locked again when the session ends.
 - **Host-tagged secrets (Claude Code):** the broker withholds them (`--no-hosted`). They are passed to Claude Code itself as `mask` credentials whose `injectHosts` are the tagged hosts. Setting a host requires a human.
+- **Host-tagged secrets (Codex, `pazz broker`, deployment sidecars): placeholders.** The broker releases a random 256-bit token instead of the value, and `pazz run` serves `NAME_BASE_URL` on a loopback port that tunnels each connection to the broker socket. The broker:
+  - accepts a request only if it carries a token it issued, in a header, the target or Authorization's Basic credentials; tokens are revoked when their `pazz run` ends;
+  - parses the head strictly and refuses anything two HTTP parsers could read differently: bare CR or LF, folded or malformed header names, absolute or authority-form targets, `CONNECT`, duplicate `Content-Length`, `Content-Length` with `Transfer-Encoding`, codings other than `chunked`;
+  - drops the `/NAME` prefix, puts the value in place of the token, removes hop-by-hop, proxy and `Accept-Encoding` headers, sets `Host` to the tagged host and `Connection: close` (one request per connection, each one checked), and refuses values with control characters (no header injection);
+  - forwards exactly the request body (64 MiB at most) and nothing after it;
+  - connects over TLS to the tagged host on port 443 only, verifying it against Mozilla's root store (rustls, ring), never to a host named by the request, and follows no redirects;
+  - de-chunks the response and masks the value in it, plain and in the encodings `pazz run` masks and inside base64 text, with asterisks of the same length; compressed responses are refused;
+  - serves at most 64 requests at once, each head within 30 seconds; a deployment sidecar also re-checks its token's expiry and rollback floor.
+  The value stays in the broker's memory, outside the sandbox. `pazz run`'s port forwards only connections from the same user on Linux (from `/proc/net/tcp`); on macOS any local user who learns a live token (for example from `ps`) could use it while that run lasts.
 - **What the agent can do through the broker:** `find`, `info`, `ls`, `generate`, `insert`, `request`, `import` (the client reads the file, the broker stores each value), `tag` (keywords and description only) and `rm` (single entries). `run --only` narrows what the broker releases.
   - Names are relative to the session's directory and may not carry an `@env` part.
   - The environment comes only from an allowed `--env`.
@@ -120,10 +129,11 @@ What the manifest guarantees:
 - Only mounts of the project (or inside it) are mapped. If more than one running container claims the project, you name one. Missing and outside paths get the same answer, so the container can't probe the host.
 - Frames are capped at 1 MiB, and the relay applies the broker's 64 KiB, 5-second request limits.
 - Serving stops when the container stops. If it unlocked the vault, it locks it again.
-- Any process in the container may ask (relay socket mode 0666). Host-tagged tokens are not masked in containers.
+- Any process in the container may ask (relay socket mode 0666). Host-tagged secrets reach containers as values, not placeholders: the relay carries one request per line, not a stream.
 
 ### Deployments (`pazz deploy`)
 - **One folder.** A deployment's machine key is added as a recipient of exactly one folder, and that folder is re-encrypted. No other file is encrypted to it: not the folder's environments or subfolders, and not entries written later anywhere else. The folder keeps following its parent's members.
+- **Placeholders.** A sidecar (`deploy serve`) releases host-tagged secrets as placeholders, as described for the broker; the agent container never holds them. `deploy run` (CI) gives the command values.
 - **Read-only.** It holds no signing key; its broker refuses every write, and `find`/`info`, and serves only that folder, whatever directory the caller is in.
 - **Pinned signers.** It verifies the manifest with the signer keys in its token, not with the checked-out `.pazz-signers`. A checkout it can't verify, with its manifest deleted, or missing a signed entry of its folder stops it with an error; it never looks like an empty or smaller folder. Removing a signer does not reach existing tokens: re-issue them.
 - **Made by a human.** `deploy add` and `deploy rm` require a human. The token is written once to a new 0600 file, or printed only to a terminal.
@@ -183,7 +193,8 @@ What the manifest guarantees:
   - Both advisories are ignored in `deny.toml`, each with its reason, until age updates. CI runs `cargo deny check` for advisories, licences and sources.
   - The vault format is plain age. `tests/interop.rs` proves that the reference `age` tool can decrypt both the wrapped key and the entries, so pazz is never required for recovery.
 - **Agents in sandboxed sessions can overwrite (`-f`) and remove this project's unprotected secrets** (environment values only, where a protected environment would inherit shared ones). This is by design, so they can work unattended. Git history keeps earlier versions.
-- **Sandboxed sessions inherit the agent's sandbox.** A bug in Claude Code's or Codex's sandbox is a bug in this boundary. Codex must enable sandbox networking to reach the broker socket. A server that reflects request headers returns a masked token into the sandbox.
+- **Sandboxed sessions inherit the agent's sandbox.** A bug in Claude Code's or Codex's sandbox is a bug in this boundary. Codex must enable sandbox networking to reach the broker socket. A server that reflects request headers returns a token masked by Claude Code's proxy into the sandbox; pazz's own proxy masks such an echo, best effort: a partial or otherwise transformed echo, or a value shorter than 4 characters, can still come back.
+- **Placeholders cover HTTP credentials only.** A token is swapped in headers, Basic credentials and the query string, not in request bodies, and only for clients that use `NAME_BASE_URL` (or the OpenAI and Anthropic variables pazz sets). Database URLs, signing keys (AWS) and other non-HTTP secrets reach the command as values. A secret tagged only with wildcard hosts can't be a placeholder (the proxy dials one named host), so its `run` is refused until it is tagged with an exact host.
 - **Windows** builds in CI but has not been tested or reviewed. Treat it as unsupported for security purposes.
 - **Deployments can be rolled back, within limits, by whoever pushes to the vault repo.** A deployment keeps no state between runs. Its token records the vault's version when it was made, so a checkout older than that is refused, but any signed state since then is accepted, including one from before a later rotation. Restrict push access, or pin the checkout to a commit.
 - **Token expiry is enforced by pazz, not by cryptography.** A token stops working in `pazz deploy` after its date (90 days by default), but its key still decrypts the folder with the plain `age` tool. Revoking means `pazz deploy rm`, which re-encrypts.

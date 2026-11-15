@@ -571,3 +571,26 @@ fn a_machine_without_a_git_identity_still_commits() {
         .unwrap();
     assert!(String::from_utf8_lossy(&o.stdout).contains("pazz add proj/app/x"));
 }
+
+#[test]
+fn recognisable_api_keys_get_a_hint_to_tie_them_to_their_host() {
+    let e = Env::ready();
+    let r = e.run(&e.dir("proj/app"), &["insert", "stripe-key"], Some("sk_live_abc123"));
+    assert!(r.ok && r.err.contains("--host api.stripe.com"), "{}", r.err);
+    e.ok(&["tag", "stripe-key", "--host", "api.stripe.com"], None);
+    let r = e.run(
+        &e.dir("proj/app"),
+        &["insert", "-f", "stripe-key"],
+        Some("sk_live_def456"),
+    );
+    assert!(r.ok && !r.err.contains("--host"), "already tied: {}", r.err);
+    let r = e.run(&e.dir("proj/app"), &["insert", "db-url"], Some("postgres://x"));
+    assert!(!r.err.contains("--host"));
+    fs::write(e.dir("proj/app/.env"), "GITHUB_TOKEN=ghp_abc\nNAME=x\n").unwrap();
+    let r = e.run(&e.dir("proj/app"), &["import"], None);
+    assert!(
+        r.ok && r.err.contains("--host api.github.com") && !r.err.contains("ghp_abc"),
+        "{}",
+        r.err
+    );
+}

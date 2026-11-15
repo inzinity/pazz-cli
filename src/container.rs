@@ -211,6 +211,8 @@ pub fn connect(o: Options) -> Result<()> {
         include_parents: false,
         envs: envs.clone(),
         no_hosted: false,
+        // the relay carries one line per request, not a stream: tagged secrets go in as values
+        placeholders: None,
         session: None,
         map: map.clone(),
         vault: Some(vault::current().name),

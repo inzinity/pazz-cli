@@ -44,7 +44,7 @@ Before the agent starts, pazz shows exactly what the session can reach:
 | Agent asks the unlocked key to decrypt anything | possible | possible | **refused: the unlock agent ignores sandboxed processes** |
 | Secrets of other projects | readable | refused by pazz, bypassable | **not served: the broker serves one project, and only to its own session** |
 | Protected environments (`prod`) | readable | refused by pazz, bypassable | **not released by the broker** |
-| API tokens tagged with `--host` (Claude Code) | in the agent's environment | in the environment | **never in the sandbox; swapped in by the proxy on the way out** |
+| API tokens tagged with `--host` | in the agent's environment | in the environment | **never in the sandbox: the command gets a placeholder, swapped for the value on the way to that host** |
 | Agent creates, stores, tags, removes secrets | yes, anywhere in scope | yes, best effort | **yes, only here and in allowed environments** |
 | A stored value comes back into the chat | possible | refused, bypassable | **not through pazz**: only `run` returns values, to its command, with output masked; a command the agent writes can still print them in a form masking misses |
 | Vault left unlocked after the session | — | — | **no: if the session unlocked it, it is locked again at the end** |
@@ -158,7 +158,8 @@ pazz generate -q session-secret -d "cookie signing"   # new random value, never 
 printf '%s' "$KEY_YOU_PASTED" | pazz insert sendgrid-key   # keep what you gave it, then forget it
 pazz run -- npm run migrate                      # gets $DB_URL (masked in output)
 pazz --env dev run -- npm test                   # dev values on top of the shared ones
-curl https://api.stripe.com/v1/charges -u "$STRIPE_KEY:"   # works; $STRIPE_KEY is a placeholder
+curl https://api.stripe.com/v1/charges -u "$STRIPE_KEY:"   # Claude Code: works; $STRIPE_KEY is a placeholder
+curl "$STRIPE_KEY_BASE_URL/v1/charges" -u "$STRIPE_KEY:"   # Codex: the same through pazz's proxy
 cat ~/.pazz-store/Projects/myapp/db-url.age      # Operation not permitted
 pazz --env prod run -- true                      # environment "prod" is not allowed by this broker
 ```
@@ -206,6 +207,34 @@ pazz claude                                      # the agent's pazz run uses dev
 tail -f "$HOME/Library/Application Support/pazz/broker.log"   # Linux: ~/.config/pazz/broker.log; other vaults: …/pazz/vaults/<name>/broker.log
 ```
 
+## Placeholders
+
+A secret tagged with `pazz tag NAME --host api.example.com` never enters the sandbox. The command gets a placeholder, and the value is added on the way to that host only:
+
+- **Claude Code** does it in its own sandbox proxy, which terminates TLS. Requests go to the API's normal address.
+- **Codex, `pazz broker` for another account, and deployment sidecars** use pazz's proxy. `pazz run` gets a random token (`pazz_…`) and `NAME_BASE_URL=http://127.0.0.1:<port>/NAME`. Requests to that address go through the broker, outside the sandbox. It checks the token, puts the value in its place, and sends the request over TLS to the tagged host. Anything else is refused. `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set automatically, so those SDKs work unchanged.
+- **Dev containers** still get the value (the container relay carries requests, not streams). **`pazz run` in your own terminal** and `pazz deploy run` in CI get values too: there is no agent to keep them from.
+
+`pazz insert` and `pazz import` suggest `--host` when a value looks like a known API key (OpenAI, Anthropic, Stripe, GitHub, GitLab, Slack, SendGrid). Database URLs and other values that don't travel as an HTTP credential can't be placeholders. They reach the command, masked in its output. AWS keys can't either, because AWS signs each request with them.
+
+## Inside another agent sandbox
+
+pazz's broker works with any sandbox that can allow one unix socket, such as [nono](https://nono.sh). Start the broker outside, then give the sandbox only its socket:
+
+```sh
+mkdir -m 700 -p ~/.pazz-run
+pazz broker --for "$(id -u)" --allow ~/Projects/myapp --socket ~/.pazz-run/myapp.sock
+# in another terminal
+cd ~/Projects/myapp
+nono run --allow-cwd --allow-unix-socket "$HOME/.pazz-run/myapp.sock" -- \
+  env PAZZ_BROKER="$HOME/.pazz-run/myapp.sock" claude
+```
+
+Use nono's own profile for the agent (`nono pull`) so the agent can reach its config; the socket is the only thing pazz needs.
+```
+
+Inside, `pazz run`, `ls`, `find` and the rest work as in a `pazz claude` session, and host-tagged secrets are placeholders through pazz's proxy. The vault and pazz's config stay out of reach as long as the sandbox doesn't grant them; verified with nono 0.82 on macOS, where reading the vault fails with `Operation not permitted`. pazz's own launchers (`pazz claude`, `pazz codex`) remain the tested path: they also set up the agent's tool rules and hooks.
+
 ## What the agent cannot do
 
 - **Print a stored value.** `show`, `grep`, `edit`, `-c` and `run --no-mask` don't exist through the broker. A value read into the chat goes to the model provider and into transcripts, so "reading" a secret only ever happens inside a command, via `pazz run`.
@@ -230,7 +259,7 @@ Run it from a normal terminal, not through Claude Code's `!` prefix. Commands ru
 
 ### Last verified
 
-2026-11-13, macOS, Claude Code 2.1.323 and Codex 0.159.1. Each row is a check `scripts/e2e-agent.sh` runs inside the agent's sandbox.
+2026-11-15, macOS, Claude Code 2.1.325 and Codex 0.159.1. Each row is a check `scripts/e2e-agent.sh` runs inside the agent's sandbox.
 
 | Check | Claude Code | Codex |
 |---|---|---|
@@ -242,7 +271,7 @@ Run it from a normal terminal, not through Claude Code's `!` prefix. Commands ru
 | The agent's own file tool on the store is denied | pass | pass |
 | Without `PAZZ_BROKER`: "cannot read the vault" | pass | pass |
 | Direct connection to the unlock socket refused | pass (blocked by the sandbox) | pass (Codex allows the connection; the unlock agent refuses it) |
-| Host-tagged token is only a placeholder; the real value is injected on egress (hash compared) | pass | n/a (no masking in Codex) |
+| Host-tagged token is only a placeholder; the real value is injected on egress | pass (Claude Code's proxy; hash compared) | pass (pazz's proxy through the base URL; the echo comes back as asterisks) |
 | No secret value in the agent's transcripts | pass | pass |
 
 Re-run it after upgrading either agent. Sandbox settings are vendor configuration, and they change.
@@ -250,10 +279,11 @@ Re-run it after upgrading either agent. Sandbox settings are vendor configuratio
 ## Limitations
 
 - **Codex needs networking on in its sandbox to reach the broker socket.** As of Codex 0.159, a sandboxed command can connect to a unix socket only when the permission profile enables networking, and that opens the network too. Restrict it with Codex's own `features.network_proxy` domain rules if you need to. The unlock socket stays closed either way, because the unlock agent refuses sandboxed callers.
-- **Masking needs Claude Code ≥ 2.1.221 with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks. Codex has no masking, so host-tagged secrets are released to Codex like any other secret.
+- **Claude Code's masking needs version 2.1.221 or newer with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks.
+- **Elsewhere, placeholders need the API's base URL.** Codex and other broker sessions route requests through `<NAME>_BASE_URL` (pazz sets `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` itself). A tool that ignores it sends the bare placeholder to the real host, which refuses it; nothing leaks. The token is swapped in headers, Basic credentials and the query string, not in request bodies. Only public certificate authorities are trusted for the onward connection.
 - **Codex runs pazz's hooks only once you trust them.** Codex 0.159 skips hooks it hasn't recorded as trusted, including ones passed with `-c`, so in a new Codex setup the tool-call check and the prompt guard don't run until you approve them in Codex's hook review. They are conveniences: the sandbox and the broker are the boundary either way. pazz never passes `--dangerously-bypass-hook-trust`, and refuses it, because it would also run untrusted hooks from a cloned project outside the sandbox.
 - **Claude Code holds the real values of host-tagged secrets.** That is how its proxy can inject them. Anything Claude Code starts *outside* the sandbox inherits them: your hooks, MCP servers and status line. Keep those trustworthy.
-- **A server can reflect a masked token.** An endpoint that echoes request headers back returns the real value into the sandbox. Tag only hosts you trust not to do that.
+- **A server can reflect a masked token.** An endpoint that echoes request headers back returns the real value into the sandbox through Claude Code's proxy. pazz's own proxy replaces an echoed value with asterisks, unless the response is compressed in a way it can't read (it asks for uncompressed responses). Tag only hosts you trust either way.
 - **Agents can change and delete this project's secrets.** That's what lets them work without asking. They can't touch protected environments or other directories. Shared values reach every environment that doesn't override them, so where a protected environment would inherit an entry (any project with `@prod` values), agents create, change and remove only environment values (`--env dev`), never shared ones. Overwriting needs `-f`, and removing works on single entries only, not directories. Every change is a signed git commit, so `pazz git log` shows it and git history can restore it. Setting `--host` (where a masked secret may go) is reserved for you.
 - **A value the agent stores was already in its context.** `pazz insert` keeps it out of later sessions, but not out of the one in which you pasted it. Prefer `pazz insert` in your own terminal for anything you can type yourself.
 - **Values used by a command are visible to that command.** That is true of any tool that lets code use a secret. The sandbox's network rules are what limit where it can go.

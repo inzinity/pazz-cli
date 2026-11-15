@@ -16,14 +16,15 @@ No release yet. What exists now:
 - `pazz sync`: a verified three-way merge that lists what arrived, stops on conflicts (`--prefer local|remote`) and trust changes; a per-vault lock so a sync and a write take turns. `pazz autosync` runs it in the background (launchd, systemd user timer).
 - Secret commands: `insert`, `generate`, `edit`, `show` (clipboard cleared after 45s), `ls`, `find`, `grep`, `info`, `tag` (keywords, description, `--host`, `--expires`, `--exposed`), `rm`, `mv`, `cp`, `history`, `restore` (signed versions only), `git`.
 - `pazz import` moves `.env` files into the vault (`.env.<env>` to that environment); `pazz request` lets an agent ask you for a value in a dialog; it goes straight to the vault.
-- `pazz run [--only NAME…]`: secrets as environment variables for one command, output masked including common encodings; names that change how programs run are never exported.
+- `pazz run [--only NAME…]`: secrets as environment variables for one command, output masked as it streams (prompts show at once), including common encodings; names that change how programs run are never exported.
 - `pazz scan [--staged] [--agents]`: finds actual stored values in files, staged changes and agent transcripts; transcript hits are marked exposed.
 - `.pazz-needs` and `pazz needs`; `pazz doctor`; `pazz log`.
 
 ### Agents
 - `pazz claude` and `pazz codex`: the agent in its own OS sandbox, with a per-session broker as the only way to secrets. The sandbox denies the vault, key, config and unlock sockets; unsafe flags and settings files are refused; a vault the session unlocked is locked again when it ends.
 - `--allow-env`, `--allow-protected` (one session, run only, each release approved) and `--confirm` (approve each release in a dialog).
-- Host-tagged secrets (`pazz tag --host`): Claude Code gets a placeholder that its proxy swaps for the value only on requests to those hosts.
+- Host-tagged secrets (`pazz tag --host`) are placeholders for agents. Claude Code's proxy swaps them for the value on requests to those hosts. For Codex, `pazz broker` and deployment sidecars pazz's broker does it: `pazz run` serves `NAME_BASE_URL` (and `OPENAI_BASE_URL`/`ANTHROPIC_BASE_URL`) on a loopback port tunnelled to the broker, which sends each request over TLS to the tagged host only. `insert` and `import` suggest `--host` for recognisable API keys.
+- Works inside other agent sandboxes that allow the broker socket (verified with nono).
 - Through the broker an agent can `run`, `ls`, `find`, `info`, `needs`, `generate`, `insert`, `request`, `import`, `tag` and `rm` in its directory's scope; only `run` returns values, to its command.
 - The unlock agent refuses sandboxed callers (audit token on macOS, `no_new_privs` and namespaces on Linux).
 - Prompt guard: a `UserPromptSubmit` hook stops a message containing a credential.
@@ -37,5 +38,5 @@ No release yet. What exists now:
 ### Project
 - Releases: GitHub pre-releases (macOS and static Linux binaries with build-provenance attestations) and a Homebrew tap.
 - Local CI (`scripts/ci.sh`, `.githooks/pre-push`); GitHub CI on approved pull requests adds the Windows build.
-- End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`. Last verified against Claude Code 2.1.323 and Codex 0.159.1.
+- End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`. Last verified against Claude Code 2.1.325, Codex 0.159.1 and nono 0.82.
 - Licensed under MIT OR Apache-2.0.

@@ -415,3 +415,39 @@ fn a_session_broker_stops_and_removes_its_socket_when_the_session_ends() {
     }
     assert!(!b.sock.exists());
 }
+
+#[test]
+fn host_tagged_secrets_reach_the_command_only_as_placeholders() {
+    let e = seeded();
+    e.ok(&["insert", "api-key"], Some("sk-live-real-value"));
+    e.ok(&["tag", "api-key", "--host", "api.example.com"], None);
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let script = r#"printf '%s|%s|%s\n' "$API_KEY" "$API_KEY_BASE_URL" "$DB_URL"
+curl -s -H 'Authorization: Bearer pazz_not-issued' "$API_KEY_BASE_URL/v1/x""#;
+    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "sh", "-c", script]);
+    assert!(r.ok, "{}", r.err);
+    let first = r.out.lines().next().unwrap();
+    let parts: Vec<&str> = first.split('|').collect();
+    assert!(parts[0].starts_with("pazz_") && parts[0].len() == 69, "{first}");
+    assert!(
+        parts[1].starts_with("http://127.0.0.1:") && parts[1].ends_with("/API_KEY"),
+        "{first}"
+    );
+    // untagged secrets are unchanged (masked in output as always)
+    assert_eq!(parts[2], "***");
+    // the local port answers only requests carrying a token this broker issued
+    assert!(r.out.contains("no placeholder from this session"), "{}", r.out);
+    assert!(!r.out.contains("sk-live-real-value") && !r.err.contains("sk-live-real-value"));
+    // once its run is over, a placeholder is worthless even through a new run's port
+    let script = format!(
+        r#"curl -s -H 'Authorization: Bearer {}' "$API_KEY_BASE_URL/v1/x""#,
+        parts[0]
+    );
+    let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "sh", "-c", &script]);
+    assert!(
+        r.out.contains("no placeholder from this session"),
+        "{} {}",
+        r.out,
+        r.err
+    );
+}

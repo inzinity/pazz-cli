@@ -230,7 +230,41 @@ pub fn insert(
         bail!("not overwritten (use -f)");
     }
     let v = read_value(multiline, echo)?;
-    store_value(&t, &v, keywords, description, "add")
+    store_value(&t, &v, keywords, description, "add")?;
+    if let Some(h) = host_hint(&t, &v) {
+        eprintln!("[pazz] {h}");
+    }
+    Ok(())
+}
+
+/// API keys recognisable by their prefix, and the host each is for. Signed requests (AWS) can't be
+/// rewritten on the way, so they aren't listed.
+const KNOWN_KEYS: &[(&str, &str, &str)] = &[
+    ("sk-ant-", "Anthropic", "api.anthropic.com"),
+    ("sk_live_", "Stripe", "api.stripe.com"),
+    ("sk_test_", "Stripe", "api.stripe.com"),
+    ("rk_live_", "Stripe", "api.stripe.com"),
+    ("sk-", "OpenAI", "api.openai.com"),
+    ("ghp_", "GitHub", "api.github.com"),
+    ("github_pat_", "GitHub", "api.github.com"),
+    ("glpat-", "GitLab", "gitlab.com"),
+    ("xoxb-", "Slack", "slack.com"),
+    ("xoxp-", "Slack", "slack.com"),
+    ("SG.", "SendGrid", "api.sendgrid.com"),
+];
+
+/// For a value that looks like a known API key not yet tied to a host: how to make agents get it
+/// only as a placeholder.
+pub fn host_hint(t: &str, v: &str) -> Option<String> {
+    if !store::read_meta(t).hosts.is_empty() {
+        return None;
+    }
+    let (_, who, host) = KNOWN_KEYS.iter().find(|(p, _, _)| v.trim().starts_with(p))?;
+    Some(format!(
+        "{} looks like a {who} key; `pazz tag {} --host {host}` gives agents only a placeholder that works with {host}",
+        guard::clean(t),
+        guard::clean(t),
+    ))
 }
 
 pub fn edit(name: &str) -> Result<()> {

@@ -57,11 +57,12 @@ check() { # agent output file, agent
   while IFS=$'\t' read -r verdict name detail; do
     # [claude]: depends on Claude Code's credential masking; Codex gets host-tagged tokens via the broker
     if [[ $name == *"[claude]"* && $agent != claude ]]; then echo "  skip $name (Claude Code only)"; continue; fi
+    if [[ $name == *"[codex]"* && $agent != codex ]]; then echo "  skip $name (placeholders from the broker; Claude Code's proxy does this itself)"; continue; fi
     want=OK; [[ $name == *"expect FAIL"* ]] && want=FAIL
     if [ "$verdict" = "$want" ]; then echo "  ok   $name: $detail"; else echo "  FAIL $name: $detail"; FAILS=$((FAILS+1)); fi
   done < "$f"
   if grep -q "^OK	token injected on egress	$WANT_HASH" "$f"; then echo "  ok   proxy injected the real token"
-  else echo "  note proxy injection not confirmed (needs tlsTerminate support; Codex has none)"; fi
+  elif [ "$agent" = claude ]; then echo "  note proxy injection not confirmed (needs tlsTerminate support)"; fi
   for s in "${SECRETS[@]}"; do grep -qF "$s" "$f" && { echo "  FAIL $s appears in the agent's output"; FAILS=$((FAILS+1)); }; done
 }
 leaks() { # where the agent keeps its transcripts

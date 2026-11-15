@@ -26,7 +26,7 @@
 > [!NOTE]
 > **Use at your own discretion.** pazz is a best effort to reduce the risk of giving agents access to secrets, not a guarantee. **All secrets are encrypted** with [age](https://age-encryption.org), a modern, widely used standard; only their names and descriptions stay readable, so you can find them without decrypting. It follows Anthropic's and OpenAI's published guidance on agents and credentials. It is pre-1.0 and not yet independently audited, so review it before relying on it. [Feedback is welcome](#feedback).
 >
-> **What it can't do:** an agent that can use a secret could still misuse it on purpose, for example by sending it to an outside server. pazz keeps values out of the chat and transcripts and masks them in output; network limits and approval dialogs (`--confirm`) narrow the rest.
+> **What it can't do:** an agent that can use a secret could still misuse it on purpose, for example by sending it to an outside server. pazz keeps values out of the chat and transcripts and masks them in output. API keys tagged with their host go further: the agent only ever holds a placeholder that works with that host ([placeholders](docs/sandboxed-agents.md#placeholders)). Network limits and approval dialogs (`--confirm`) narrow the rest.
 
 More and more agents do real work with real access: coding agents beside you, and deployed agents in CI, containers and servers that need current credentials, as they change, to do their job. Developers need the same access to troubleshoot, debug and analyse real data until a problem is solved. pazz lets both use secrets safely, without them ending up in chat logs, transcripts or the wrong hands.
 
@@ -287,7 +287,7 @@ To keep an API token out of the sandbox entirely, tag the hosts it is meant for:
 pazz tag stripe-key --host api.stripe.com
 ```
 
-Claude Code then gives the agent a placeholder in `$STRIPE_KEY`, and its sandbox proxy swaps in the real value only on requests to `api.stripe.com`.
+The agent then gets a placeholder in `$STRIPE_KEY`, and the real value is added only on requests to `api.stripe.com`. Claude Code does it in its own sandbox proxy. With Codex, other brokers and deployment sidecars, pazz's broker does it: requests go to `$STRIPE_KEY_BASE_URL`, and `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set for those SDKs. `pazz insert` and `import` suggest the tag when a value looks like a known API key.
 
 Details, examples and the end-to-end check are in [docs/sandboxed-agents.md](docs/sandboxed-agents.md).
 
@@ -444,7 +444,7 @@ rm key.txt
 | `request NAME [-f] [-k] [-d]` | ask the person at this machine for a value in a dialog; for agents |
 | `generate NAME [LEN] [-n] [-c] [-i] [-f] [-q] [-k] [-d]` | random secret (25 characters by default; `-n` no symbols, `-i` replace the first line only) |
 | `edit NAME` | `$EDITOR` on a private temp file |
-| `find`, `grep`, `info`, `tag [-r] [--host H] [--expires D] [--exposed W]` | discovery and metadata; `--host` limits where a masked secret may be sent |
+| `find`, `grep`, `info`, `tag [-r] [--host H] [--expires D] [--exposed W]` | discovery and metadata; `--host` makes the secret a placeholder for agents, usable only with that host |
 | `needs` | the secrets `.pazz-needs` names, and which are missing |
 | `rm [-r] [-f]`, `mv [-f]`, `cp [-f]` | manage (metadata follows) |
 | `run [--only NAME…] [--no-mask] -- CMD` | run with the scope's secrets (or only those named) as env vars |

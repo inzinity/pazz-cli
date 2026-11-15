@@ -134,6 +134,7 @@ fn a_deployment_reads_exactly_its_folder_with_no_human_and_no_unlock() {
 fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
     let e = seeded();
     let token = add(&e, "app-prod", "@prod");
+    e.ok(&["--env", "prod", "tag", "api-key", "--host", "api.example.com"], None);
     let m = machine(&e);
     let sock = m.rt.join("broker.sock");
     let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"));
@@ -171,6 +172,15 @@ fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
     };
     let r = agent(&["run", "--", "sh", "-c", "[ \"$DB_URL\" = prod-db ] && echo ok"]);
     assert!(r.ok && r.out.contains("ok"), "{}", r.err);
+    // a host-tagged secret reaches the agent only as a placeholder for the sidecar to swap
+    let r = agent(&[
+        "run",
+        "--",
+        "sh",
+        "-c",
+        "case \"$API_KEY\" in pazz_*) echo $API_KEY_BASE_URL;; esac",
+    ]);
+    assert!(r.out.contains("http://127.0.0.1:"), "{} {}", r.out, r.err);
     let r = agent(&["ls"]);
     assert!(
         r.out.contains("proj/app/@prod/api-key") && !r.out.contains("other-key"),

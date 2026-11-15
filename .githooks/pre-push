@@ -1,4 +1,6 @@
 #!/bin/sh
 # Runs local CI before every push (enable once per clone: git config core.hooksPath .githooks).
-# Skip in an emergency with: git push --no-verify
-exec "$(git rev-parse --show-toplevel)/scripts/ci.sh"
+# The Linux leg needs podman or docker; without one, this OS only. Skip in an emergency with:
+# git push --no-verify
+ci="$(git rev-parse --show-toplevel)/scripts/ci.sh"
+if command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then exec "$ci"; else exec "$ci" native; fi

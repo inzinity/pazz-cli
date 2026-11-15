@@ -50,7 +50,7 @@ fn planted_unsigned_secrets_are_never_exported() {
     assert!(r.ok, "{}", r.err);
     assert_eq!(r.out.trim(), "[][legit-value]");
     assert!(!marker.exists());
-    assert!(!pz(&e, &["verify"], None, &[]).ok);
+    assert!(!pz(&e, &["trust", "verify"], None, &[]).ok);
 }
 
 #[test]
@@ -148,9 +148,9 @@ fn resign_upgrades_unsigned_stores_after_review() {
     e.ok(&["insert", "db"], Some("v"));
     fs::remove_file(e.store().join(".pazz-manifest")).unwrap();
     assert!(pz(&e, &["show", "db"], None, &[]).err.contains("manifest"));
-    assert!(!pz(&e, &["resign"], None, AGENT).ok, "agents may not resign");
-    assert!(!pz(&e, &["resign"], None, &[]).ok, "needs confirmation");
-    e.ok(&["resign", "--yes"], None);
+    assert!(!pz(&e, &["trust", "resign"], None, AGENT).ok, "agents may not resign");
+    assert!(!pz(&e, &["trust", "resign"], None, &[]).ok, "needs confirmation");
+    e.ok(&["trust", "resign", "--yes"], None);
     assert_eq!(e.ok(&["show", "db"], None), "v");
 }
 
@@ -162,7 +162,7 @@ fn resign_never_accepts_a_changed_recipient_list() {
     let other = age::x25519::Identity::generate().to_public().to_string();
     fs::write(&f, fs::read_to_string(&f).unwrap() + &other + "\n").unwrap();
     fs::remove_file(e.store().join(".pazz-manifest")).unwrap();
-    let r = pz(&e, &["resign", "--yes"], None, &[]);
+    let r = pz(&e, &["trust", "resign", "--yes"], None, &[]);
     assert!(!r.ok && r.err.contains("pazz trust"), "{}", r.err);
 }
 
@@ -197,15 +197,6 @@ fn hook_blocks_reported_bypasses() {
             "should block: {cmd}"
         );
     }
-}
-
-#[test]
-fn installed_claude_hook_covers_every_tool() {
-    let e = Env::new();
-    e.ok(&["guard", "claude"], None);
-    let v: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(e.dir("proj/app/.claude/settings.json")).unwrap()).unwrap();
-    assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "*");
 }
 
 // ---- 5. masking
@@ -320,13 +311,6 @@ fn generate_length_is_bounded() {
 }
 
 #[test]
-fn generate_clip_in_agent_session_stores_nothing() {
-    let e = Env::ready();
-    assert!(!pz(&e, &["generate", "-c", "x"], None, AGENT).ok);
-    assert!(!e.store().join("proj/app/x.age").exists());
-}
-
-#[test]
 fn clone_url_cannot_inject_git_options() {
     let e = Env::new();
     let marker = e.home.join("pwned");
@@ -419,7 +403,7 @@ fn manifest_paths_are_validated() {
     let f = e.store().join(".pazz-manifest");
     let c = fs::read_to_string(&f).unwrap().replace("proj/app/x", "../../escape");
     fs::write(&f, c).unwrap();
-    assert!(!pz(&e, &["verify"], None, &[]).ok);
+    assert!(!pz(&e, &["trust", "verify"], None, &[]).ok);
 }
 
 #[test]
@@ -647,7 +631,7 @@ fn storing_a_new_value_drops_metadata_the_vault_never_signed() {
     e.ok(&["insert", "-f", "db-url"], Some("v2"));
     assert!(!e.store().join("proj/app/db-url.meta").exists());
     assert!(!e.ok(&["info", "db-url"], None).contains("evil"));
-    e.ok(&["verify"], None);
+    e.ok(&["trust", "verify"], None);
 }
 
 #[test]
@@ -736,5 +720,37 @@ fn agents_cannot_reach_another_vault_by_naming_it() {
     for args in [&["cp", "other:x", "y"][..], &["mv", "db", "other:db"]] {
         let r = pz(&e, args, None, AGENT);
         assert!(!r.ok && r.err.contains("another one"), "{args:?}: {}", r.err);
+    }
+}
+
+#[test]
+fn hook_allows_what_agents_are_told_to_use_and_still_blocks_the_rest() {
+    let code = |cmd: &str| {
+        let payload = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": cmd}}).to_string();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"))
+            .arg("hook")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        c.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
+        c.wait().unwrap().code()
+    };
+    for ok in [
+        "pazz --env dev run -- npm test",
+        "pazz --env=dev run -- true",
+        "pazz trust verify",
+        "pazz trust fingerprint",
+    ] {
+        assert_eq!(code(ok), Some(0), "should allow: {ok}");
+    }
+    for bad in [
+        "pazz --env dev show x",
+        "pazz trust",
+        "pazz trust resign --yes",
+        "pazz trust -y",
+    ] {
+        assert_eq!(code(bad), Some(2), "should block: {bad}");
     }
 }

@@ -22,7 +22,7 @@ pazz vault add team --backend vault \
 pazz bind team ~/Clients/acme
 ```
 
-The token comes from `VAULT_TOKEN` (or `BAO_TOKEN`), or `~/.vault-token`, exactly as the store's own CLI finds it. `addr` can come from `VAULT_ADDR`; `namespace=` (or `VAULT_NAMESPACE`) selects an enterprise namespace. `pazz vault add` reaches the store once, so a wrong address or a missing sign-in shows up straight away.
+The token comes from `VAULT_TOKEN` (or `BAO_TOKEN`), or `~/.vault-token`, exactly as the store's own CLI finds it. `addr` can come from `VAULT_ADDR`; `namespace=` (or `VAULT_NAMESPACE`) selects an enterprise namespace, and `cacert=FILE` (or `VAULT_CACERT`, `BAO_CACERT`) adds your own CA, in PEM, to Mozilla's roots for a server with an internal certificate. `pazz vault add` reaches the store once, so a wrong address or a missing sign-in shows up straight away.
 
 A secret `acme/api/db-url` lives at `secret/pazz/acme/api/db-url` with its value in the field `value`; its production value at `secret/pazz/acme/api/@prod/db-url`. Keywords, description, hosts and expiry are kept as the secret's `custom_metadata` (`pazz_keywords`, `pazz_hosts`, …), next to any custom metadata other tools keep there. Values written with `vault kv put` show up in pazz like any other; one written with a single other field (`password=…`) reads too. A soft-deleted secret, or one with several fields and no `value`, is skipped with a warning. Point `addr` at the active node: a redirect from a standby is an error, not a silent no-op.
 
@@ -44,7 +44,7 @@ pazz run -- npm run migrate
 pazz claude                                   # the session's broker reads from the backend
 ```
 
-There's nothing to unlock: the store handles sign-in. Commands that work on pazz's own git repo explain that they don't apply: `init`, `sync`, `history`, `restore`, `verify`, `trust`, `resign`, `fingerprint`, `git`, `deploy`. Use the store's own versioning, policies and audit log for those.
+There's nothing to unlock: the store handles sign-in. Commands that work on pazz's own git repo explain that they don't apply: `init`, `sync`, `history` (and `--restore`), `trust` (and `fingerprint`, `verify`, `resign`), `git`, `deploy`. Use the store's own versioning, policies and audit log for those.
 
 ## Writing a helper
 
@@ -52,7 +52,7 @@ A helper is any executable. For each request pazz runs it with the configured ar
 
 | Request | Response |
 |---|---|
-| `{"op":"hello"}` | `{"version":1,"write":true,"meta":true}` |
+| `{"op":"hello"}` | `{"version":1,"write":true,"meta":true,"private_paths":["~/.mystore-token"],"private_env":["MYSTORE_TOKEN"]}` |
 | `{"op":"list"}` | `{"paths":["acme/api/db-url","acme/api/@prod/db-url"]}` |
 | `{"op":"get","paths":["acme/api/db-url"]}` | `{"values":{"acme/api/db-url":"postgres://…"}}` (leave out paths that don't exist) |
 | `{"op":"put","path":"…","value":"…"}` | `{}` |
@@ -63,6 +63,7 @@ A helper is any executable. For each request pazz runs it with the configured ar
 - **Paths** are pazz names: folders separated by `/`, an environment level as `@env`. Map them to whatever your store uses. pazz ignores any listed path that isn't a valid name.
 - **`write: false`** makes the vault read-only in pazz: values are managed in the store, and pazz only reads them.
 - **`meta: false`** means the store keeps no keywords, descriptions or hosts. `pazz tag` then fails, and placeholders (`--host`) aren't available for that vault.
+- **`private_paths` and `private_env`** name where the helper keeps the store's credentials or data (a token file, a local cache) and the environment variables that hold them. `pazz claude` and `pazz codex` deny those paths in the agent's sandbox and remove those variables from its environment. List everything an agent must not read; the reference helper lists its directory, the built-in client `~/.vault-token`, `VAULT_TOKEN` and `BAO_TOKEN`.
 - **Batching:** `pazz run` asks for every value it needs in one `get` request, so a helper with network round trips stays fast.
 - **Sign-in** is the helper's job: read a token from the environment or a file, call the store's CLI, use the machine's workload identity. pazz never sees the store's credentials, and agents never reach the helper; it runs in your account or in the broker, outside the sandbox.
 
@@ -74,7 +75,7 @@ A helper is any executable. For each request pazz runs it with the configured ar
 - **Agents can read and add, not destroy.** Through pazz an agent can use, create and tag secrets in the store, but not remove, move or overwrite one: the store may keep no earlier version to go back to. Those are yours.
 - **Agents still never reach the store.** In a sandboxed session the broker runs the helper or the built-in client outside the sandbox; the sandbox denies pazz's config, which names the backend. Scopes, protected environments, placeholders and approvals are enforced by pazz exactly as for a git vault.
 - **The helper runs as you.** It is configured by a human only (`vault add` is refused to agents) and receives values on stdout. Keep it, and the store's token, as private as the store itself.
-- **Plain `http://` is only accepted for a dev server on this machine** (`127.0.0.1`, `localhost`); anything else must be `https://`, verified against Mozilla's root store.
+- **Plain `http://` is only accepted for a dev server on this machine** (`127.0.0.1`, `localhost`, `[::1]`); anything else must be `https://`, verified against Mozilla's root store.
 
 ## Verify it yourself
 

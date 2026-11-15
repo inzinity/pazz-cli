@@ -21,7 +21,6 @@ allow = [
     "BSD-1-Clause",
     "BSD-2-Clause",
     "BSD-3-Clause",
-    "BSL-1.0",
     # webpki-roots: Mozilla's CA list
     "CDLA-Permissive-2.0",
     "ISC",
@@ -29,7 +28,6 @@ allow = [
     "MPL-2.0",
     "Unicode-3.0",
     "Unlicense",
-    "Zlib",
 ]
 confidence-threshold = 0.9
 

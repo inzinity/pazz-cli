@@ -77,6 +77,16 @@ impl Env {
         for k in AGENT_ENV {
             c.env_remove(k);
         }
+        // nor the developer's own pazz settings
+        for k in [
+            "PAZZ_BROKER",
+            "PAZZ_ENV",
+            "PAZZ_VAULT",
+            "PAZZ_DEPLOY",
+            "PAZZ_DEPLOY_FILE",
+        ] {
+            c.env_remove(k);
+        }
         for (k, v) in envs {
             if *v == UNSET {
                 c.env_remove(k);
@@ -160,4 +170,13 @@ pub fn walk(dir: &Path) -> Vec<PathBuf> {
         .filter(|e| !e.file_type().is_dir())
         .map(|e| e.into_path())
         .collect()
+}
+
+/// Polls until `f` holds, e.g. for an agent to exit after `lock`; panics after 10 seconds.
+pub fn wait_for(mut f: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !f() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }

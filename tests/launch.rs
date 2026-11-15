@@ -169,7 +169,7 @@ fn hosts_are_validated_and_set_only_by_humans() {
     assert!(!o.status.success());
     e.ok(&["tag", "api-token", "--host", "*.example.org"], None);
     e.ok(&["tag", "-r", "api-token", "--host", "api.example.com"], None);
-    e.ok(&["verify"], None);
+    e.ok(&["trust", "verify"], None);
 }
 
 #[cfg(target_os = "macos")]
@@ -251,7 +251,7 @@ exit 0"#,
     );
     assert!(!e.store().join("proj/other/x.age").exists());
     assert!(!e.store().join("proj/app/@prod/x.age").exists());
-    e.ok(&["verify"], None);
+    e.ok(&["trust", "verify"], None);
 }
 
 /// With Codex installed, run the generated config through its real sandbox (no model involved).

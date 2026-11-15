@@ -104,7 +104,6 @@ fn lookups_never_fall_through_to_another_vault() {
     assert!(m.fail(&m.work, &["show", "bank"], None).contains("not found"));
     assert!(m.fail(&m.work, &["show", "banking"], None).contains("not found"));
     assert!(m.ok(&m.work, &["find", "bank"], None).trim().is_empty());
-    assert!(m.ok(&m.work, &["grep", "p"], None).trim().is_empty());
     assert!(!m.ok(&m.work, &["ls", "/"], None).contains("bank"));
 }
 
@@ -219,7 +218,7 @@ fn unlocking_one_vault_leaves_the_other_locked() {
     m.ok(&m.work, &["insert", "w"], Some("wv"));
     m.ok(&m.personal, &["insert", "p"], Some("pv"));
     m.ok(&m.work, &["lock", "--all"], None);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    wait_for(|| !m.ok(&m.work, &["status"], None).contains("unlocked"));
     m.ok(&m.work, &["unlock"], Some(&format!("{W_PASS}\n")));
     assert_eq!(m.ok(&m.work, &["show", "w"], None), "wv");
     // personal still needs its own passphrase; the work passphrase must not open it
@@ -242,12 +241,10 @@ fn lock_applies_to_one_vault_or_all() {
     let m = Multi::new();
     m.unlock_all();
     m.ok(&m.work, &["lock"], None);
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    let st = m.ok(&m.work, &["status"], None);
-    assert!(st.contains("work: locked") && st.contains("personal: unlocked"));
+    wait_for(|| m.ok(&m.work, &["status"], None).contains("work: locked"));
+    assert!(m.ok(&m.work, &["status"], None).contains("personal: unlocked"));
     m.ok(&m.work, &["lock", "--all"], None);
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(!m.ok(&m.work, &["status"], None).contains("unlocked"));
+    wait_for(|| !m.ok(&m.work, &["status"], None).contains("unlocked"));
 }
 
 #[test]

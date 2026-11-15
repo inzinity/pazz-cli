@@ -73,13 +73,13 @@ flowchart LR
 | Component | Source | Role |
 |---|---|---|
 | CLI | `main.rs`, `cli.rs`, `ops.rs`, `admin.rs` | every command |
-| Store | `store.rs`, `manifest.rs` | paths, names, metadata, the signed manifest, the trust pin; routes a backend vault's reads and writes to its backend |
+| Store | `store/` (`mod`, `names`, `trust`, `meta`, `git`), `manifest.rs` | paths, names, metadata, the signed manifest, the trust pin; routes a backend vault's reads and writes to its backend |
 | Backends | `backend.rs` | vaults in another store: the JSON helper protocol, a per-process cache, the built-in HashiCorp Vault / OpenBao KV v2 client |
 | Crypto | `crypto.rs` | age encryption, the passphrase-wrapped key, the Ed25519 signing key |
 | Unlock agent | `agent.rs` | holds the decrypted key for a TTL; decrypts and signs over a unix socket; refuses sandboxed callers |
 | Runner | `runner.rs` | `pazz run`: secrets as environment variables, output masked as it streams |
 | Broker | `broker.rs` | serves an agent that must not touch the vault: releases and stores secrets by policy; issues placeholders for host-tagged secrets |
-| Placeholder proxy | `proxy.rs` | token registry; `pazz run`'s loopback port, tunnelled to the broker, serving `NAME_BASE_URL` and acting as an HTTPS proxy with a per-run CA for tagged hosts; request rewrite, TLS to the tagged host, echo masking |
+| Placeholder proxy | `proxy/` (`mod`, `local`, `gateway`, `http`) | token registry (`mod`); `pazz run`'s loopback port, tunnelled to the broker, serving `NAME_BASE_URL` and acting as an HTTPS proxy with a per-run CA for tagged hosts (`local`); request rewrite, TLS to the tagged host, echo masking (`gateway`); HTTP/1.1 and TLS client (`http`) |
 | Database placeholders | `pg.rs` | Postgres: the client's startup and token, the broker's own login to the real server (SCRAM-SHA-256, TLS per sslmode), the relay |
 | Launchers | `launch.rs` | `pazz claude` / `pazz codex`: sandbox configuration, a per-session broker, refusal of unsafe flags and settings |
 | Containers | `container.rs` | `pazz container` serves a dev container over the engine's exec pipe; `pazz relay` inside it |
@@ -181,7 +181,7 @@ What the agent can do through the broker: `run` (optionally `--only` some names)
 
 When the session ends, the broker stops. If the session unlocked the vault, the vault is locked again, so no access is left standing.
 
-Inside another agent sandbox, such as nono, `pazz broker` serves the same way: the sandbox allows its socket and nothing else of pazz's ([sandboxed-agents.md](sandboxed-agents.md#inside-another-agent-sandbox)). In a dev container, `pazz container` serves the same broker over the container engine's `exec` pipe, with container paths mapped to the host ([dev-containers.md](dev-containers.md)). For agents without a sandbox, or for kernel-level separation, the same broker can serve an agent running as a separate OS user ([agent-isolation.md](agent-isolation.md)). If you start an agent directly, pazz still detects the session and applies best-effort guards: a reveal gate, scope confinement, protected environments and a PreToolUse hook. Those are guards against accidents and prompt injection, not a boundary.
+Inside another agent sandbox, such as nono, `pazz broker` serves the same way: the sandbox allows its socket and nothing else of pazz's ([sandboxed-agents.md](sandboxed-agents.md#inside-another-agent-sandbox)). In a dev container, `pazz container` serves the same broker over the container engine's `exec` pipe, with container paths mapped to the host ([dev-containers.md](dev-containers.md)). For agents without a sandbox, or for kernel-level separation, the same broker can serve an agent running as a separate OS user ([agent-isolation.md](agent-isolation.md)). If you start an agent directly, pazz still detects the session and applies best-effort guards: a reveal gate, scope confinement, protected environments and masked output. Those are guards against accidents and prompt injection, not a boundary; only a sandboxed session keeps the vault out of the agent's reach.
 
 ## Placeholders
 
@@ -291,7 +291,7 @@ The same secret changed differently on two machines is reported, never merged si
 | Log access without logging secrets | Anthropic, Securely deploying AI agents (proxy logging) | The broker logs every release and change, by name only. | |
 | Never print secrets into the conversation | Both vendors' guidance on transcripts and telemetry ("treat tool arguments and outputs as sensitive") | Only `run` returns values, to its command; its output is masked, including common encodings. | Masking can't catch arbitrary transformations; the sandbox, not masking, is the boundary. |
 | Use a standard, reviewed encryption format; don't invent crypto | [age specification](https://age-encryption.org/v1) | Every entry is an age file. `tests/interop.rs` proves the reference tool decrypts the vault. | The Rust `age` crate is 0.x and brings in a large dependency tree (see SECURITY.md). |
-| Treat the sync remote as untrusted | Standard supply-chain practice | Signed manifest, rollback detection, trust pin, verify-before-accept sync. | Trust on first use for `init --remote`. |
+| Treat the sync remote as untrusted | Standard supply-chain practice | Signed manifest, rollback detection, trust pin, verify-before-accept sync. | Trust on first use for `init --remote`, unless you give `--fingerprint` from a machine you trust. |
 
 ## References
 

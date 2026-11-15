@@ -8,13 +8,13 @@ No release yet. What exists now:
 
 ### Vault
 - Secrets as age files in a git repo you own, readable with the reference `age` tool (`tests/interop.rs`); the key is wrapped with your passphrase (scrypt work factor 18).
-- Signed manifest (Ed25519, key derived from the age identity) with per-device version clocks: unsigned or altered entries are never used, and rollback and deletion are detected. `pazz verify` checks disk against it.
-- Trust pin on recipients, signers and the root `.gitattributes`; `pazz trust` reviews a change, `pazz resign` re-signs after review.
-- `pazz fingerprint` and `init --remote URL --fingerprint CODE`: a new machine refuses a vault whose readers or signers differ.
+- Signed manifest (Ed25519, key derived from the age identity) with per-device version clocks: unsigned or altered entries are never used, and rollback and deletion are detected. `pazz trust verify` checks disk against it.
+- Trust pin on recipients, signers and the root `.gitattributes`; `pazz trust` reviews a change, `pazz trust resign` re-signs after review.
+- `pazz trust fingerprint` and `init --remote URL --fingerprint CODE`: a new machine refuses a vault whose readers or signers differ.
 - Multiple vaults (`pazz vault`, `bind`, `unbind`, `which`), scopes per directory (`pazz scope`), environments as `@env` levels (`--env`, `PAZZ_ENV`, `pazz env set`), per-folder recipients (`init -p`).
 - Protected environments (`prod`, `production`, `live` by default; `pazz env protect`/`unprotect`), refused to agents, including the shared values they inherit.
 - `pazz sync`: a verified three-way merge that lists what arrived, stops on conflicts (`--prefer local|remote`) and trust changes; a per-vault lock so a sync and a write take turns. `pazz autosync` runs it in the background (launchd, systemd user timer).
-- Secret commands: `insert`, `generate`, `edit`, `show` (clipboard cleared after 45s), `ls`, `find`, `grep`, `info`, `tag` (keywords, description, `--host`, `--expires`, `--exposed`), `rm`, `mv`, `cp`, `history`, `restore` (signed versions only), `git`.
+- Secret commands: `insert`, `generate`, `edit`, `show`, `ls`, `find`, `info`, `tag` (keywords, description, `--host`, `--expires`, `--exposed`), `rm`, `mv`, `cp`, `history` (`--restore` puts back signed versions only), `git`.
 - `pazz import` moves `.env` files into the vault (`.env.<env>` to that environment); `pazz request` lets an agent ask you for a value in a dialog; it goes straight to the vault.
 - `pazz run [--only NAME…]`: secrets as environment variables for one command, output masked as it streams (prompts show at once), including common encodings; names that change how programs run are never exported.
 - `pazz scan [--staged] [--agents]`: finds actual stored values in files, staged changes and agent transcripts; transcript hits are marked exposed.
@@ -30,7 +30,7 @@ No release yet. What exists now:
 - The unlock agent refuses sandboxed callers (audit token on macOS, `no_new_privs` and namespaces on Linux).
 - Prompt guard: a `UserPromptSubmit` hook stops a message containing a credential.
 - `pazz broker`: an agent running as a separate OS user gets only the scopes of `--allow` directories.
-- Best-effort guards for unsandboxed agents: `pazz guard claude|codex`, `pazz hook`, `pazz agent-docs`, a reveal gate and scope confinement.
+- Best-effort guards for agents run without a sandboxed session: a reveal gate, scope confinement and masking; `pazz agent-docs` writes instructions into `AGENTS.md`.
 
 ### Vaults in another store
 - `pazz vault add NAME --backend vault|HELPER`: a vault whose values live in HashiCorp Vault or OpenBao (built-in KV v2 client) or any store reached by a helper speaking pazz's JSON protocol (`docs/backends.md`, reference helper in `contrib/backends`). Scopes, environments, protected environments, the sandbox and broker, placeholders and approvals work unchanged; the store owns values, versions, access and audit.

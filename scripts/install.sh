@@ -20,7 +20,7 @@ esac
 fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }
 # releases are pre-releases while pazz is a research project, and GitHub's "latest" skips those
 if [ "$VERSION" = latest ]; then
-  VERSION=$(fetch "https://api.github.com/repos/$REPO/releases?per_page=1" | grep -m1 '"tag_name"' | cut -d'"' -f4)
+  VERSION=$(fetch "https://api.github.com/repos/$REPO/releases?per_page=1" | tr ',' '\n' | grep -m1 '"tag_name"' | sed 's/.*"tag_name" *: *"\([^"]*\)".*/\1/')
   [ -n "$VERSION" ] || { echo "pazz: no release found" >&2; exit 1; }
 fi
 base="https://github.com/$REPO/releases/download/$VERSION"
@@ -38,4 +38,4 @@ mkdir -p "$DEST"
 install -m 0755 "$tmp/pazz" "$DEST/pazz"
 echo "installed $("$DEST/pazz" --version) to $DEST/pazz"
 case ":$PATH:" in *":$DEST:"*) ;; *) echo "add $DEST to your PATH" ;; esac
-echo "to check where a download came from: gh attestation verify $file -R $REPO (see docs/RELEASING.md)"
+echo "to check where a download came from, download $file from the release page and run: gh attestation verify $file -R $REPO (see docs/RELEASING.md)"

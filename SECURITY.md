@@ -24,7 +24,7 @@ Please report vulnerabilities privately to the maintainer through a GitHub secur
 | **A cloned or untrusted project directory** | **Strong.** Nothing inside a project can select a vault or a scope. Bindings and scope aliases live only in your config. |
 | **A coding agent in a sandboxed session** (`pazz claude`, `pazz codex`, or another sandbox reaching `pazz broker`) | **As strong as the agent's sandbox, except for the scopes you allow.** Commands get those scopes' values; host-tagged API keys only as placeholders. The vault, key, config and other scopes stay out of reach. See [docs/sandboxed-agents.md](docs/sandboxed-agents.md). |
 | **A coding agent running as a separate OS user through `pazz broker`** | **Strong for everything except the scopes you allow.** It can obtain the values of those scopes, because its code uses them. It cannot obtain anything else. See [docs/agent-isolation.md](docs/agent-isolation.md). |
-| **A coding agent running as your own OS user** | **Weak, by design.** Layered guards stop accidents and prompt-injected commands. An agent that deliberately evades them can read any secret in an unlocked vault, for example by talking to the agent socket directly. |
+| **A coding agent running as your own OS user** | **Weak, by design.** Without a sandboxed session, layered guards stop only accidents and prompt-injected commands. An agent that deliberately evades them can read any secret in an unlocked vault, for example by talking to the agent socket directly. |
 | **Malware running as your OS user** | **None** while a vault is unlocked. |
 | **A backend store and whoever can write to it** | **Trusted** for values and their integrity; pazz's manifest checks don't apply. |
 
@@ -48,7 +48,7 @@ Please report vulnerabilities privately to the maintainer through a GitHub secur
 What the manifest guarantees:
 - **Unsigned entries are never used.** An entry that is not in the manifest, or whose hash differs, is never read, exported by `run`, listed or released by the broker. A remote therefore cannot inject, replace, move or relabel entries.
 - **Rollback is detected.** Each machine records the highest counters it has confirmed on the remote (`manifest.acked`, kept locally). A remote manifest with lower counters is a replay of an older state and is refused, both at sync and at every later read.
-- **Deletion is detected.** `pazz verify` reports any mismatch between disk and manifest.
+- **Deletion is detected.** `pazz trust verify` reports any mismatch between disk and manifest.
 - **Sync is a verified three-way merge.** Before touching the working tree, `pazz sync` verifies the remote manifest and the manifest at the git merge base.
   - If one side's clock dominates, the result must equal that side exactly.
   - If both moved, entries are merged per entry against the base. A one-sided change wins; conflicting changes stop the sync until you choose `--prefer local` or `--prefer remote`.
@@ -125,7 +125,7 @@ What the manifest guarantees:
 ### Finding and undoing exposure
 - **`pazz scan`** decrypts every secret of the vault to search files, staged changes or agent transcripts for their values and encodings (8+ characters). It prints names and file paths only, skips the vault itself, and refuses to run in an agent session.
 - **Exposure and expiry** are recorded in the entry's metadata (signed, plaintext): a date and your note. pazz warns when such a secret is used, and clears the exposure when a new value is stored. `pazz scan --agents` records values found in transcripts. Keep notes free of secrets; pazz refuses ones that look like one.
-- **`pazz restore`** accepts a version only if the signed manifest at that commit covers that exact ciphertext, verified with the signers you trust now. A commit pushed into history with an unsigned value can't be restored. It is human-only.
+- **`pazz history --restore`** accepts a version only if the signed manifest at that commit covers that exact ciphertext, verified with the signers you trust now. A commit pushed into history with an unsigned value can't be restored. It is human-only.
 
 ### Dev containers (`pazz container`)
 - The container is the boundary. The vault, key, config and unlock socket stay on the host; the container gets only a relay socket.
@@ -147,7 +147,7 @@ What the manifest guarantees:
 ### Vaults in another store (`pazz vault add --backend`)
 - **The store owns values and their integrity.** pazz's manifest, recipients, trust pin and rollback checks apply to its git vaults only; a backend vault relies on the store's access control, versioning and audit log. Anyone who can write to the store's path can change what pazz releases.
 - **pazz's rules still apply.** Scopes, protected environments, placeholders, approvals, masking and the reveal gate work on backend vaults as on git vaults. Names the store lists are validated as pazz names; others are ignored. An unreachable or failing store is an error, never an empty vault.
-- **Only a human configures a backend** (`vault add` is refused to agents). The helper, or the built-in Vault/OpenBao client, runs in your account or in the broker, outside any agent sandbox, and signs in with the store's own credentials, which pazz never reads. The built-in client accepts plain `http://` only for `127.0.0.1` or `localhost`, and verifies `https://` against Mozilla's root store.
+- **Only a human configures a backend** (`vault add` is refused to agents). The helper, or the built-in Vault/OpenBao client, runs in your account or in the broker, outside any agent sandbox, and signs in with the store's own credentials, which pazz never reads. The built-in client accepts plain `http://` only for `127.0.0.1`, `localhost` or `[::1]`, and verifies `https://` against Mozilla's root store plus a CA you name with `cacert=` (or `VAULT_CACERT`). A helper names the store's credential files and variables (`private_paths`, `private_env`), which sandboxed sessions deny and remove.
 - See [docs/backends.md](docs/backends.md).
 
 ### Broker (`pazz broker`)
@@ -167,13 +167,13 @@ What the manifest guarantees:
   - Every release is logged with the secret names and the command line it was for, never a stored value. A value someone types into a command line does appear there, as it would in shell history.
   - `--confirm` requires approval on the broker's terminal.
 
-### Leak guards for agents running as you (best effort)
-- **Reveal gate.** These commands refuse to run inside an agent session: `show`, `grep`, `edit`, clipboard copy, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.
+### Leak guards inside agent sessions (best effort)
+- **Reveal gate.** These commands refuse to run inside an agent session: `show`, `edit`, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.
 - **Protected environments.** Agents cannot select, read, run with or modify entries of protected environments (default `prod`, `production`, `live`), whether they come from `--env`, `PAZZ_ENV`, a directory default or an `@env` path, and `--allow-env` refuses them. The exception is yours to make: `--allow-protected E` on `pazz claude`, `pazz codex`, `pazz container` (or with `--confirm` on `pazz broker`) opens E for that session only, forces approval of each release, and refuses every change to it (`generate`, `insert`, `request`, `tag`, `rm`). Host-tagged secrets of an opened environment reach Claude Code as masked placeholders without a dialog; placeholders released by pazz's broker are approved like any other release. Only a human can change the list. Shared values reach every environment that doesn't override them, so where a protected environment would inherit an entry (any project with `@prod` values), agents create, change and remove only environment values (`--env dev`), never shared ones.
-- **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /`, and removing or moving directories, are refused. Commands that change access rules or need a human are refused: `init`, `bind`, `unbind`, `scope`, `env set/unset/protect/unprotect`, `vault add/rm`, `trust`, `resign`, `tag --host`, `sync --prefer`, `restore`, `scan`, `autosync`, `broker`, `container`, `claude`, `codex`, `deploy add/rm`.
+- **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /`, and removing or moving directories, are refused. Commands that change access rules or need a human are refused: `init`, `bind`, `unbind`, `scope`, `env set/unset/protect/unprotect`, `vault add/rm`, `trust`, `trust resign`, `tag --host`, `sync --prefer`, `history --restore`, `scan`, `autosync`, `broker`, `container`, `claude`, `codex`, `deploy add/rm`.
 - **Masked `run`.** The command's output is rewritten byte for byte, hiding each value, each line of a multi-line value, and their reversed, base64, URL-encoded, hex and JSON-escaped forms.
 - **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV` are never exported. Nor are proxy, CA-bundle and toolchain variables, or variables that make a tool load and run code: `YARN_YARN_PATH`, `PHPRC`, `AWS_CONFIG_FILE`, `LESSOPEN`, `SSH_ASKPASS`, `MAKEFLAGS` and others.
-- **Claude Code hook and Codex rules.** The hook runs for every tool call, also in brokered sessions (under Codex, once you have trusted pazz's hooks in Codex), and blocks anything it can't read or parse. It:
+- **PreToolUse hook.** In `pazz claude` and `pazz codex` sessions the hook runs for every tool call (under Codex, once you have trusted pazz's hooks in Codex) and blocks anything it can't read or parse. It:
   - removes quoting before matching;
   - refuses indirection: `$VAR` as the command, `eval`, `xargs`, `source`;
   - refuses environment stripping: `env -i`, `env -u`, `unset` of a marker variable;
@@ -192,7 +192,7 @@ What the manifest guarantees:
 - **External programs:** `git clone -- <url>` prevents option injection. All external programs run with argument vectors, never through a shell.
 
 ## Known limitations
-- **Trust on first use, unless you give a fingerprint.** The fingerprint covers every `.age-recipients` and `.pazz-signers` file, the root `.gitattributes` and the vault's public key, with line endings normalised. `init --remote` trusts the recipients, signers and manifest it clones. With `--fingerprint` (from `pazz fingerprint` on a machine you trust) it refuses a vault whose readers or signers differ, so someone who can push to the remote can't add their own first. Without it, compare the fingerprint it prints yourself.
+- **Trust on first use, unless you give a fingerprint.** The fingerprint covers every `.age-recipients` and `.pazz-signers` file, the root `.gitattributes` and the vault's public key, with line endings normalised. `init --remote` trusts the recipients, signers and manifest it clones. With `--fingerprint` (from `pazz trust fingerprint` on a machine you trust) it refuses a vault whose readers or signers differ, so someone who can push to the remote can't add their own first. Without it, compare the fingerprint it prints yourself.
 - **Rollback detection needs history.** A machine detects only replays older than the state it last synced. A machine that was offline while the attacker acted has nothing to compare against.
 - **Metadata is visible to anyone with the repo.** Names, directory structure, keywords, descriptions, file sizes and commit times are plaintext.
 - **Revoking a recipient doesn't hide old secrets** from them. Rotate the values. Until every writer has synced the revocation, a writer with a stale copy can still encrypt a new value to the removed key, and sync accepts it: have writers sync before writing after a revocation, and rotate after.

@@ -15,6 +15,8 @@ PAZZ=${PAZZ_BIN:-$ROOT/target/debug/pazz}
 for v in CLAUDECODE CLAUDE_CODE_ENTRYPOINT AI_AGENT CODEX_SANDBOX PAZZ_AGENT; do
   [ -n "${!v:-}" ] && { echo "$v is set: run this from a normal terminal, not from an agent session"; exit 1; }
 done
+# your own pazz settings must not steer a test vault (or the test to your vault)
+unset PAZZ_DIR PAZZ_VAULT PAZZ_ENV PAZZ_BROKER PAZZ_DEPLOY PAZZ_DEPLOY_FILE
 [ -e ~/.pazz-store ] || [ -e ~/.pazz-stores ] && { echo "you already have a pazz vault; refusing"; exit 1; }
 case "$(uname)" in Darwin) CFG="$HOME/Library/Application Support/pazz";; *) CFG="${XDG_CONFIG_HOME:-$HOME/.config}/pazz";; esac
 [ -e "$CFG" ] && { echo "$CFG exists; refusing"; exit 1; }
@@ -35,7 +37,7 @@ no() { if "$@" >/dev/null 2>&1; then echo "  FAIL $D (should fail)"; FAILS=$((FA
 has() { if grep -qF -- "$2" "$1"; then echo "  ok   $D"; else echo "  FAIL $D"; sed 's/^/       /' "$1" | tail -8; FAILS=$((FAILS+1)); fi; }
 a() { "$PAZZ" "$@"; }
 # another machine: its own home and runtime directory, same user
-on() { local m=$1; shift; mkdir -p "$WORK/$m" "$WORK/$m-rt"; chmod 700 "$WORK/$m-rt"; HOME="$WORK/$m" XDG_RUNTIME_DIR="$WORK/$m-rt" "$PAZZ" "$@"; }
+on() { local m=$1; shift; mkdir -p "$WORK/$m" "$WORK/$m-rt"; chmod 700 "$WORK/$m-rt"; HOME="$WORK/$m" XDG_CONFIG_HOME="$WORK/$m/.config" XDG_RUNTIME_DIR="$WORK/$m-rt" "$PAZZ" "$@"; }
 pass() { printf '%s\n' "$P"; }
 
 echo "== machine A: a vault pushed to a fresh remote"
@@ -45,13 +47,13 @@ printf '%s\n%s\n' "$P" "$P" | PAZZ_PASSPHRASE_STDIN=1 a init >/dev/null || { ech
 pass | PAZZ_PASSPHRASE_STDIN=1 a unlock --ttl 30m >/dev/null || exit 1
 printf keep-1 | a insert /keep && printf gone-1 | a insert /gone
 a git remote add origin "$WORK/remote.git" && a sync >/dev/null 2>&1
-FP=$(a fingerprint)
+FP=$(a trust fingerprint)
 echo "  fingerprint $FP"
 
 echo "== fingerprint trust on new machines"
 D="B clones with A's fingerprint";            ok on b init --remote "$WORK/remote.git" --fingerprint "$FP"
 pass | PAZZ_PASSPHRASE_STDIN=1 on b unlock --ttl 30m >/dev/null
-D="  … and shows the same fingerprint";      ok test "$(on b fingerprint)" = "$FP"
+D="  … and shows the same fingerprint";      ok test "$(on b trust fingerprint)" = "$FP"
 D="C refuses a wrong fingerprint";           no on c init --remote "$WORK/remote.git" --fingerprint "0000 0000 0000 0000 0000 0000 0000 0000"
 D="  … and leaves no vault behind";          no test -e "$WORK/c/.pazz-store"
 cp -R "$WORK/remote.git" "$WORK/evil.git"

@@ -20,12 +20,7 @@ fn seeded() -> Env {
 #[test]
 fn agent_session_cannot_show_grep_or_edit() {
     let e = seeded();
-    for args in [
-        &["show", "db-url"][..],
-        &["grep", "host"],
-        &["edit", "db-url"],
-        &["show", "-c", "db-url"],
-    ] {
+    for args in [&["show", "db-url"][..], &["edit", "db-url"]] {
         let r = pz(&e, args, None, AGENT);
         assert!(!r.ok, "{args:?} should be refused");
         assert!(!r.out.contains("Sup3rS3cret") && !r.err.contains("Sup3rS3cret"));
@@ -348,8 +343,8 @@ fn sync_conflict_is_reported_without_corrupting_the_repo() {
     b.ok(&["sync", "--prefer", "local"], None);
     a.ok(&["sync"], None);
     assert_eq!(a.ok(&["show", "/shared"], None), "from-b");
-    a.ok(&["verify"], None);
-    b.ok(&["verify"], None);
+    a.ok(&["trust", "verify"], None);
+    b.ok(&["trust", "verify"], None);
 }
 
 #[test]
@@ -376,7 +371,7 @@ fn sync_conflict_can_be_settled_in_favour_of_the_remote() {
     b.ok(&["sync", "--prefer", "remote"], None);
     assert_eq!(b.ok(&["show", "/shared"], None), "from-a");
     assert_eq!(b.ok(&["show", "/b-only"], None), "kept");
-    b.ok(&["verify"], None);
+    b.ok(&["trust", "verify"], None);
 }
 
 fn two_machines() -> (Env, Env, tempfile::TempDir) {
@@ -408,10 +403,10 @@ fn a_delete_against_a_change_settles_with_either_preference() {
         assert!(!r.ok && r.err.contains("--prefer"), "{}", r.err);
         b.ok(&["sync", "--prefer", prefer], None);
         assert_eq!(b.store().join("shared.age").exists(), kept, "--prefer {prefer}");
-        b.ok(&["verify"], None);
+        b.ok(&["trust", "verify"], None);
         a.ok(&["sync"], None);
         assert_eq!(a.store().join("shared.age").exists(), kept, "--prefer {prefer}");
-        a.ok(&["verify"], None);
+        a.ok(&["trust", "verify"], None);
     }
 }
 
@@ -466,7 +461,7 @@ fn hook_blocks_revealing_and_access_changing_commands() {
     for cmd in [
         "pazz show db-url",
         "pazz db-url",
-        "pazz grep password",
+        "pazz show password",
         "pazz edit x",
         "cd app && pazz show x | cat",
         "echo hi; pazz unlock",
@@ -544,73 +539,6 @@ fn hook_blocks_input_it_cannot_read() {
     c.stdin.take().unwrap().write_all(b"not json").unwrap();
     // fail closed: agents treat any other hook failure as "allowed"
     assert_eq!(c.wait_with_output().unwrap().status.code(), Some(2));
-}
-
-#[test]
-fn guard_claude_installs_hook_and_deny_rules_idempotently() {
-    let e = Env::new();
-    let proj = e.dir("proj/app");
-    let read = || -> serde_json::Value {
-        serde_json::from_str(&fs::read_to_string(proj.join(".claude/settings.json")).unwrap()).unwrap()
-    };
-    e.ok(&["guard", "claude"], None);
-    let first = read();
-    e.ok(&["guard", "claude"], None);
-    let v = read();
-    assert_eq!(v, first);
-    assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
-    assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "pazz hook");
-    let deny = v["permissions"]["deny"].to_string();
-    assert!(deny.contains(".pazz-stores"), "{deny}");
-    // the vault where it really is, not only the default places
-    let store = e.store().canonicalize().unwrap_or(e.store());
-    assert!(deny.contains(store.to_str().unwrap()), "{deny}");
-}
-
-#[test]
-fn guard_claude_never_writes_through_a_symlink() {
-    let e = Env::new();
-    let proj = e.dir("proj/app");
-    let target = e.home.join("profile");
-    fs::write(&target, "keep").unwrap();
-    fs::create_dir_all(proj.join(".claude")).unwrap();
-    std::os::unix::fs::symlink(&target, proj.join(".claude/settings.json")).unwrap();
-    assert!(e.fail(&["guard", "claude"], None).contains("symlink"));
-    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
-}
-
-#[test]
-fn guard_claude_preserves_existing_settings() {
-    let e = Env::new();
-    let proj = e.dir("proj/app");
-    fs::create_dir_all(proj.join(".claude")).unwrap();
-    fs::write(proj.join(".claude/settings.json"), r#"{"model":"x","permissions":{"allow":["Bash(ls)"],"deny":["Bash(rm:*)"]},"hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"other"}]}]}}"#).unwrap();
-    e.ok(&["guard", "claude"], None);
-    let v: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(proj.join(".claude/settings.json")).unwrap()).unwrap();
-    assert_eq!(v["model"], "x");
-    assert_eq!(v["permissions"]["allow"][0], "Bash(ls)");
-    assert!(
-        v["permissions"]["deny"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d == "Bash(rm:*)")
-    );
-    assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
-}
-
-#[test]
-fn guard_codex_writes_forbidden_rules() {
-    let e = Env::new();
-    e.ok(&["guard", "codex"], None);
-    let rules = fs::read_to_string(e.home.join(".codex/rules/pazz.rules")).unwrap();
-    for sub in ["show", "grep", "edit", "unlock", "bind"] {
-        assert!(
-            rules.contains(&format!("[\"pazz\", \"{sub}\"], decision=\"forbidden\"")),
-            "{sub}"
-        );
-    }
 }
 
 // ---- agent hardening

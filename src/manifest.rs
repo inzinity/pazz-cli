@@ -46,7 +46,7 @@ pub fn parse_verified(json: &[u8], sig_b64: &[u8]) -> Result<Manifest> {
         .decode(sig_b64.trim_ascii())
         .unwrap_or_default();
     if !crypto::verify(&store::root_signers()?, &message(json), &sig) {
-        bail!("the vault manifest is not signed by a trusted key (tampered remote?); see `pazz verify`");
+        bail!("the vault manifest is not signed by a trusted key (tampered remote?); see `pazz trust verify`");
     }
     let m: Manifest = serde_json::from_slice(json).context("malformed vault manifest")?;
     for k in m.entries.keys() {
@@ -114,7 +114,7 @@ pub fn check_not_rolled_back(m: &Manifest) -> Result<()> {
     let seen = acked();
     if !covers(&m.clock, &seen) {
         bail!(
-            "the vault manifest is older than one this machine already saw on the remote (rollback?). Inspect `pazz git log`; restore the newer state or run `pazz resign` after review"
+            "the vault manifest is older than one this machine already saw on the remote (rollback?). Inspect `pazz git log`; restore the newer state or run `pazz trust resign` after review"
         );
     }
     Ok(())
@@ -137,7 +137,7 @@ pub fn load() -> Result<Manifest> {
     let json = match store::read_capped(&dir.join(FILE), 16 << 20) {
         Ok(j) => j,
         Err(_) if store::disk_entries("").is_empty() => return Ok(Manifest::default()),
-        Err(_) => bail!("this vault has no signed manifest; review it, then run `pazz resign`"),
+        Err(_) => bail!("this vault has no signed manifest; review it, then run `pazz trust resign`"),
     };
     let sig = store::read_capped(&dir.join(SIG), 1024).unwrap_or_default();
     let m = parse_verified(&json, &sig)?;

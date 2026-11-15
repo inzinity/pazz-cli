@@ -60,7 +60,7 @@ fn concurrent_edits_on_two_machines_merge_and_stay_verified() {
     for m in [&a, &b] {
         assert_eq!(m.ok(&["show", "/from-a"], None), "A");
         assert_eq!(m.ok(&["show", "/from-b"], None), "B");
-        m.ok(&["verify"], None);
+        m.ok(&["trust", "verify"], None);
     }
 }
 
@@ -75,7 +75,7 @@ fn deletions_propagate_between_machines() {
     b.ok(&["sync"], None);
     a.ok(&["sync"], None);
     assert!(a.fail(&["show", "/gone"], None).contains("not found"));
-    a.ok(&["verify"], None);
+    a.ok(&["trust", "verify"], None);
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn sync_with_nothing_to_merge_works_while_locked() {
     a.ok(&["insert", "/y"], Some("w"));
     a.ok(&["sync"], None);
     b.ok(&["sync"], None); // fast-forward: no re-signing needed, so no key needed
-    b.ok(&["verify"], None);
+    b.ok(&["trust", "verify"], None);
 }
 
 #[test]
@@ -159,10 +159,10 @@ fn verify_reports_missing_and_unsigned_entries() {
     let e = Env::ready();
     e.ok(&["insert", "a"], Some("1"));
     e.ok(&["insert", "b"], Some("2"));
-    e.ok(&["verify"], None);
+    e.ok(&["trust", "verify"], None);
     fs::remove_file(e.store().join("proj/app/a.age")).unwrap();
     fs::copy(e.store().join("proj/app/b.age"), e.store().join("proj/app/c.age")).unwrap();
-    let r = e.run(&e.dir("proj/app"), &["verify"], None);
+    let r = e.run(&e.dir("proj/app"), &["trust", "verify"], None);
     assert!(!r.ok);
     assert!(
         r.out.contains("proj/app/a: in the signed manifest but missing"),
@@ -210,7 +210,7 @@ fn deleting_the_manifest_with_entries_is_refused_and_nothing_changes() {
         "{err}"
     );
     assert_eq!(a.ok(&["show", "/victim"], None), "v");
-    a.ok(&["verify"], None);
+    a.ok(&["trust", "verify"], None);
 }
 
 /// A valid newer manifest with stale files must not be merged into a stale machine.
@@ -243,7 +243,7 @@ fn mixing_a_valid_manifest_with_old_files_is_refused() {
     assert!(err.contains("don't match what the signed manifests allow"), "{err}");
     // the stale machine is untouched and still consistent
     assert_eq!(a.ok(&["show", "/apikey"], None), "old-key");
-    a.ok(&["verify"], None);
+    a.ok(&["trust", "verify"], None);
     // and the up-to-date machine refuses the tampered remote as well
     assert!(b.fail(&["sync"], None).contains("don't match"));
     assert_eq!(b.ok(&["show", "/apikey"], None), "rotated-key");
@@ -264,14 +264,14 @@ fn concurrent_edit_and_delete_of_different_entries_merge() {
     for m in [&a, &b] {
         assert!(m.fail(&["show", "/one"], None).contains("not found"));
         assert_eq!(m.ok(&["show", "/two"], None), "2b");
-        m.ok(&["verify"], None);
+        m.ok(&["trust", "verify"], None);
     }
 }
 
 #[test]
 fn a_new_machine_refuses_a_vault_whose_signers_dont_match_the_fingerprint() {
     let (a, bare) = machine_a();
-    let fp = a.ok(&["fingerprint"], None).trim().to_string();
+    let fp = a.ok(&["trust", "fingerprint"], None).trim().to_string();
     // the honest clone: same fingerprint, accepted
     let b = Env::new();
     let r = b.run(
@@ -280,7 +280,7 @@ fn a_new_machine_refuses_a_vault_whose_signers_dont_match_the_fingerprint() {
         None,
     );
     assert!(r.ok && r.err.contains("fingerprint matches"), "{}", r.err);
-    assert_eq!(b.ok(&["fingerprint"], None).trim(), fp);
+    assert_eq!(b.ok(&["trust", "fingerprint"], None).trim(), fp);
     // someone with push access adds a signer of their own before a new machine clones
     let t = attacker(&bare);
     let repo = t.path().join("r");
@@ -350,11 +350,11 @@ fn a_machine_without_a_git_identity_syncs_over_diverged_history() {
 #[test]
 fn the_fingerprint_covers_the_vaults_public_key() {
     let (a, _bare) = machine_a();
-    let before = a.ok(&["fingerprint"], None);
+    let before = a.ok(&["trust", "fingerprint"], None);
     let p = a.store().join(".identity.pub");
     let key = fs::read_to_string(&p).unwrap();
     fs::write(&p, key.replace("age1", "age1x")).unwrap();
-    assert_ne!(a.ok(&["fingerprint"], None), before);
+    assert_ne!(a.ok(&["trust", "fingerprint"], None), before);
 }
 
 #[test]

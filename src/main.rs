@@ -33,7 +33,7 @@ mod vault;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
-use cli::{AutosyncCmd, Cli, Cmd, DeployCmd, GuardTarget};
+use cli::{AutosyncCmd, Cli, Cmd, DeployCmd, TrustCmd};
 use std::time::Duration;
 
 use crate::admin::init;
@@ -43,7 +43,6 @@ use crate::admin::select_for_init;
 use crate::admin::status;
 use crate::admin::sync;
 use crate::admin::vault_cmd;
-use crate::ops::clip_hold;
 use crate::ops::describe;
 use crate::ops::edit;
 use crate::ops::generate;
@@ -122,7 +121,6 @@ fn run() -> Result<()> {
                 name,
                 length,
                 no_symbols,
-                clip: false,
                 in_place: false,
                 force,
                 keyword,
@@ -200,7 +198,7 @@ fn run() -> Result<()> {
             Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
             Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
             _ => anyhow::bail!(
-                "with PAZZ_BROKER set, pazz can run, ls, find, info, generate (not -c or -i), insert, request, import, needs, tag (keywords and description only) and rm (single entries, not -r); values are never shown"
+                "with PAZZ_BROKER set, pazz can run, ls, find, info, generate (not -i), insert, request, import, needs, tag (keywords and description only) and rm (single entries, not -r); values are never shown"
             ),
         };
     }
@@ -215,8 +213,6 @@ fn run() -> Result<()> {
             | Cmd::Env { .. }
             | Cmd::Status
             | Cmd::AgentServe { .. }
-            | Cmd::ClipHold { .. }
-            | Cmd::Guard { .. }
             | Cmd::Hook
             | Cmd::AgentDocs { .. }
             | Cmd::Broker { .. }
@@ -235,14 +231,10 @@ fn run() -> Result<()> {
     // the git vault's own machinery has nothing to work on in a vault kept in another store
     let repo_only = match &cli.cmd {
         Some(Cmd::Init { .. }) => Some("init"),
-        Some(Cmd::Fingerprint) => Some("fingerprint"),
         Some(Cmd::History { .. }) => Some("history"),
-        Some(Cmd::Restore { .. }) => Some("restore"),
         Some(Cmd::Git { .. }) => Some("git"),
         Some(Cmd::Sync { all: false, .. }) => Some("sync"),
         Some(Cmd::Trust { .. }) => Some("trust"),
-        Some(Cmd::Verify) => Some("verify"),
-        Some(Cmd::Resign { .. }) => Some("resign"),
         Some(Cmd::Deploy { .. }) => Some("deploy"),
         _ => None,
     };
@@ -258,13 +250,6 @@ fn run() -> Result<()> {
             github,
             fingerprint,
         }) => init(remote, recipient, path, github, fingerprint),
-        Some(Cmd::Fingerprint) => {
-            println!("{}", store::fingerprint());
-            if !store::pin_matches() {
-                eprintln!("note: this differs from what you last trusted here; see `pazz trust`");
-            }
-            Ok(())
-        }
         Some(Cmd::Unlock { ttl, all }) => {
             let ttl_d = parse_ttl(&ttl)?;
             let targets = if all { vault::all()? } else { vec![vault::current()] };
@@ -337,7 +322,7 @@ fn run() -> Result<()> {
         Some(Cmd::Scope { cmd }) => scope_cmd(cmd),
         Some(Cmd::Env { cmd }) => admin::env_cmd(cmd),
         Some(Cmd::Ls { path }) => ls(path),
-        Some(Cmd::Show { name, clip }) => show(&name, clip),
+        Some(Cmd::Show { name }) => show(&name),
         Some(Cmd::Find { pattern }) => {
             manifest::load()?;
             for s in store::all_secrets("")
@@ -346,20 +331,6 @@ fn run() -> Result<()> {
                 .filter(|s| store::matches(s, &pattern))
             {
                 println!("{}{}", guard::clean(&s), describe(&s));
-            }
-            Ok(())
-        }
-        Some(Cmd::Grep { pattern }) => {
-            guard::require_reveal("grep")?;
-            let p = pattern.to_lowercase();
-            for s in store::all_secrets("") {
-                let pt = store::read(&s)?;
-                for line in String::from_utf8_lossy(&pt)
-                    .lines()
-                    .filter(|l| l.to_lowercase().contains(&p))
-                {
-                    println!("{s}: {line}");
-                }
             }
             Ok(())
         }
@@ -411,15 +382,17 @@ fn run() -> Result<()> {
             description,
         }) => ops::request(&name, force, &keyword, description),
         Some(Cmd::Scan { paths, staged, agents }) => scan::scan(scan::Opts { paths, staged, agents }),
-        Some(Cmd::History { name }) => admin::history(&name),
-        Some(Cmd::Restore { name, commit }) => admin::restore(&name, &commit),
+        Some(Cmd::History { name, restore: None }) => admin::history(&name),
+        Some(Cmd::History {
+            name,
+            restore: Some(commit),
+        }) => admin::restore(&name, &commit),
         Some(Cmd::Log { lines }) => admin::log(lines),
         Some(Cmd::Edit { name }) => edit(&name),
         Some(Cmd::Generate {
             name,
             length,
             no_symbols,
-            clip,
             in_place,
             force,
             quiet,
@@ -429,7 +402,6 @@ fn run() -> Result<()> {
             &name,
             length.unwrap_or(25),
             no_symbols,
-            clip,
             in_place,
             force,
             quiet,
@@ -474,68 +446,25 @@ fn run() -> Result<()> {
         },
         #[cfg(not(unix))]
         Some(Cmd::Autosync { .. }) => anyhow::bail!("autosync needs macOS or Linux"),
-        Some(Cmd::Trust { yes }) => {
-            guard::require_human("trust")?;
-            let diff = store::trust_diff();
-            if diff.is_empty() && store::pin_matches() {
-                eprintln!("nothing changed since you last trusted this vault");
-                return Ok(());
+        Some(Cmd::Trust { cmd: None, yes }) => admin::trust(yes),
+        Some(Cmd::Trust {
+            cmd: Some(TrustCmd::Fingerprint),
+            ..
+        }) => {
+            println!("{}", store::fingerprint());
+            if !store::pin_matches() {
+                eprintln!("note: this differs from what you last trusted here; see `pazz trust`");
             }
-            println!("Changes to who can read or sign vault {}:", vault::current().name);
-            for l in &diff {
-                println!("  {l}");
-            }
-            if !yes && !ops::confirm("Trust these changes?")? {
-                anyhow::bail!("not trusted (review, then run `pazz trust` in a terminal or with --yes)");
-            }
-            store::set_pin()?;
-            eprintln!("trusted");
             Ok(())
         }
-        Some(Cmd::Verify) => admin::verify(),
-        Some(Cmd::Resign { yes }) => {
-            guard::require_human("resign")?;
-            // resign re-pins the trust files below: changes to them go through `pazz trust`
-            store::check_pin()?;
-            // resign vouches for whatever is on disk: show exactly what that adds
-            let problems = manifest::load().map(|m| manifest::audit(&m)).unwrap_or_else(|_| {
-                store::disk_entries("")
-                    .into_iter()
-                    .map(|p| format!("{p}: not covered by a valid manifest"))
-                    .collect()
-            });
-            for p in &problems {
-                println!("  {}", guard::clean(p));
-            }
-            let q = format!(
-                "Sign {} entries of vault {} as they are on disk now?",
-                store::disk_entries("").len(),
-                vault::current().name
-            );
-            if !yes && !ops::confirm(&q)? {
-                anyhow::bail!("not signed");
-            }
-            let own = store::own_signer()?;
-            let f = store::store_dir().join(store::SIGNERS);
-            let cur = std::fs::read_to_string(&f).unwrap_or_default();
-            if !cur.lines().any(|l| l.trim() == own) {
-                let sep = if cur.is_empty() || cur.ends_with('\n') {
-                    ""
-                } else {
-                    "\n"
-                };
-                store::write_private(&f, (cur + sep + &own + "\n").as_bytes())?;
-            }
-            store::set_pin()?;
-            store::reseal_from_disk()?;
-            store::commit("resign all secrets");
-            eprintln!("signed every entry in vault {}", vault::current().name);
-            Ok(())
-        }
-        Some(Cmd::Guard { target, user }) => match target {
-            GuardTarget::Claude => guard::install_claude(user),
-            GuardTarget::Codex => guard::install_codex(),
-        },
+        Some(Cmd::Trust {
+            cmd: Some(TrustCmd::Verify),
+            ..
+        }) => admin::verify(),
+        Some(Cmd::Trust {
+            cmd: Some(TrustCmd::Resign { yes }),
+            ..
+        }) => admin::resign(yes),
         Some(Cmd::Hook) => guard::hook(),
         Some(Cmd::AgentDocs { write, dir }) => {
             if write {
@@ -632,6 +561,5 @@ fn run() -> Result<()> {
             vault::use_vault(vault::by_name(&name)?);
             agent::serve(Duration::from_secs(ttl))
         }
-        Some(Cmd::ClipHold { secs }) => clip_hold(secs),
     }
 }

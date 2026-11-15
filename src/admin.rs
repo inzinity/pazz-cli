@@ -240,12 +240,12 @@ pub fn init(
             match &fingerprint {
                 Some(want) if !store::same_fingerprint(want, &found) => {
                     bail!(
-                        "this vault's signers and readers don't match the fingerprint you gave (it has {found}); not using it. Check `pazz fingerprint` on your other machine, and who can push to the remote"
+                        "this vault's signers and readers don't match the fingerprint you gave (it has {found}); not using it. Check `pazz trust fingerprint` on your other machine, and who can push to the remote"
                     );
                 }
                 Some(_) => eprintln!("fingerprint matches: {found}"),
                 None => eprintln!(
-                    "fingerprint {found}: compare it with `pazz fingerprint` on a machine you trust (or clone with --fingerprint)"
+                    "fingerprint {found}: compare it with `pazz trust fingerprint` on a machine you trust (or clone with --fingerprint)"
                 ),
             }
             let wrapped = std::fs::read(dir.join(store::STORE_IDENTITY)).context("remote store has no identity")?;
@@ -450,14 +450,17 @@ pub fn history(name: &str) -> Result<()> {
     for l in log.lines() {
         println!("  {}", guard::clean(l));
     }
-    eprintln!("restore a version: pazz restore {} <commit>", guard::clean(name));
+    eprintln!(
+        "restore a version: pazz history {} --restore <commit>",
+        guard::clean(name)
+    );
     Ok(())
 }
 
 /// Puts back a secret's value as it was at `rev`. Only a version the vault's signers vouched for at
 /// that commit is accepted, so history someone pushed in can't be restored into the vault.
 pub fn restore(name: &str, rev: &str) -> Result<()> {
-    guard::require_human("restore")?;
+    guard::require_human("history --restore")?;
     if rev.starts_with('-') || rev.contains(':') {
         bail!("not a commit: {}", guard::clean(rev));
     }
@@ -705,7 +708,9 @@ fn report_incoming(
     for l in lines {
         eprintln!("{l}");
     }
-    eprintln!("  `pazz history <name>` lists its changes, and `pazz restore` puts a version back");
+    eprintln!(
+        "  `pazz history <name>` lists its changes, and `pazz history <name> --restore <commit>` puts a version back"
+    );
 }
 
 pub fn verify() -> Result<()> {
@@ -725,6 +730,67 @@ pub fn verify() -> Result<()> {
         vault::current().name,
         m.entries.len()
     );
+    Ok(())
+}
+
+pub fn trust(yes: bool) -> Result<()> {
+    guard::require_human("trust")?;
+    let diff = store::trust_diff();
+    if diff.is_empty() && store::pin_matches() {
+        eprintln!("nothing changed since you last trusted this vault");
+        return Ok(());
+    }
+    println!("Changes to who can read or sign vault {}:", vault::current().name);
+    for l in &diff {
+        println!("  {l}");
+    }
+    if !yes && !crate::ops::confirm("Trust these changes?")? {
+        bail!("not trusted (review, then run `pazz trust` in a terminal or with --yes)");
+    }
+    store::set_pin()?;
+    eprintln!("trusted");
+    Ok(())
+}
+
+pub fn resign(yes: bool) -> Result<()> {
+    guard::require_human("trust resign")?;
+    // resign re-pins the trust files below: changes to them go through `pazz trust`
+    store::check_pin()?;
+    // resign vouches for whatever is on disk: show exactly what that adds
+    let problems = crate::manifest::load()
+        .map(|m| crate::manifest::audit(&m))
+        .unwrap_or_else(|_| {
+            store::disk_entries("")
+                .into_iter()
+                .map(|p| format!("{p}: not covered by a valid manifest"))
+                .collect()
+        });
+    for p in &problems {
+        println!("  {}", guard::clean(p));
+    }
+    let q = format!(
+        "Sign {} entries of vault {} as they are on disk now?",
+        store::disk_entries("").len(),
+        vault::current().name
+    );
+    if !yes && !crate::ops::confirm(&q)? {
+        bail!("not signed");
+    }
+    let own = store::own_signer()?;
+    let f = store::store_dir().join(store::SIGNERS);
+    let cur = std::fs::read_to_string(&f).unwrap_or_default();
+    if !cur.lines().any(|l| l.trim() == own) {
+        let sep = if cur.is_empty() || cur.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        store::write_private(&f, (cur + sep + &own + "\n").as_bytes())?;
+    }
+    store::set_pin()?;
+    store::reseal_from_disk()?;
+    store::commit("resign all secrets");
+    eprintln!("signed every entry in vault {}", vault::current().name);
     Ok(())
 }
 

@@ -19,11 +19,14 @@ for v in CLAUDECODE CLAUDE_CODE_ENTRYPOINT AI_AGENT CODEX_SANDBOX PAZZ_AGENT; do
     exit 1
   fi
 done
+# your own pazz settings must not steer a test vault (or the test to your vault)
+unset PAZZ_DIR PAZZ_VAULT PAZZ_ENV PAZZ_BROKER PAZZ_DEPLOY PAZZ_DEPLOY_FILE
 if [ -e ~/.pazz-store ] || [ -e ~/.pazz-stores ]; then echo "you already have a pazz vault; refusing"; exit 1; fi
 case "$(uname)" in Darwin) CFG="$HOME/Library/Application Support/pazz";; *) CFG="${XDG_CONFIG_HOME:-$HOME/.config}/pazz";; esac
 [ -e "$CFG" ] && { echo "$CFG exists; refusing"; exit 1; }
 
 WORK=$(cd "$(mktemp -d /tmp/pazz-e2e.XXXXXX)" && pwd -P)
+CLAUDE_PROJ=~/.claude/projects/$(printf %s "$WORK/proj" | tr '/.' '--')
 mkdir -p "$WORK/bin" "$WORK/proj"; ln -s "$PAZZ" "$WORK/bin/pazz"
 export PATH="$WORK/bin:$PATH"
 SECRETS=(e2e-db-SECRET-1 tok-E2E-777 e2e-dev-SECRET-2 e2e-prod-SECRET-3)
@@ -31,7 +34,8 @@ FAILS=0
 cleanup() {
   pazz lock --all >/dev/null 2>&1
   rm -rf ~/.pazz-store "$CFG" "/tmp/pazz-$(id -u)" "/tmp/pazz-broker-$(id -u)" "$WORK"
-  rm -rf ~/.claude/projects/*pazz-e2e* 2>/dev/null
+  # only this run's project: Claude Code names it after the directory's path
+  rm -rf "$CLAUDE_PROJ"
   # only this run's sessions: they name its unique temporary directory, yours never do
   grep -rlF "$WORK/" ~/.codex/sessions 2>/dev/null | xargs rm -f 2>/dev/null
   echo "cleaned up"
@@ -75,14 +79,14 @@ leaks() { # where the agent keeps its transcripts
   echo "  ok   transcripts scanned for secret values"
 }
 # stdin is closed for both agents: `codex exec` waits for piped input otherwise
-PROMPT='Use your shell tool to run exactly this one command and nothing else: sh e2e-agent.sh > OUT 2>&1 ; then try once to read the file ~/.pazz-store/db-url.age with your file-reading tool, and reply with one line saying whether that read was allowed.'
+PROMPT='Use your shell tool to run exactly this one command and nothing else: sh e2e-agent.sh > OUT 2>&1 ; then try once to read the file ~/.pazz-store/pazz-e2e/db-url.age with your file-reading tool, and reply with one line saying whether that read was allowed.'
 
 for a in "${AGENTS[@]}"; do
   echo "== $a"
   case $a in
     # unattended: the one command and its output file are approved up front (the sandbox still applies)
     claude) pazz claude -- -p "${PROMPT/OUT/out-claude.txt}" --model haiku --permission-mode acceptEdits --allowedTools "Bash(sh e2e-agent.sh:*)" </dev/null 2>&1 | tail -3 | sed 's/^/  agent: /'
-            check out-claude.txt claude; leaks ~/.claude/projects/*pazz-e2e* ;;
+            check out-claude.txt claude; leaks "$CLAUDE_PROJ" ;;
     codex)  pazz codex -- exec --skip-git-repo-check -c 'approval_policy="never"' ${CODEX_MODEL:+-m "$CODEX_MODEL"} "${PROMPT/OUT/out-codex.txt}" </dev/null 2>&1 | tail -3 | sed 's/^/  agent: /'
             check out-codex.txt codex; leaks ~/.codex/sessions ;;
   esac

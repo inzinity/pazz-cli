@@ -69,7 +69,7 @@ pub fn doctor() -> Result<()> {
             Ok(m) => match manifest::audit(&m).len() {
                 0 => r.ok(&format!("{} entries, all match the signed manifest", m.entries.len())),
                 n => r.fail(&format!(
-                    "{n} entries differ from the signed manifest; see `pazz verify`"
+                    "{n} entries differ from the signed manifest; see `pazz trust verify`"
                 )),
             },
             Err(e) => r.fail(&format!("{e:#}")),
@@ -99,11 +99,14 @@ pub fn doctor() -> Result<()> {
         (true, None) => r.ok("autosync on"),
         _ => {}
     }
-    let remote = crate::admin::git_out(&["remote"]).unwrap_or_default();
-    if remote.trim().is_empty() {
-        r.warn("no remote: the vault lives only on this machine (`pazz git remote add origin <url>`)");
-    } else {
-        r.ok("remote configured; `pazz sync` keeps machines in step");
+    // a store keeps every machine in step by itself; only a git vault has a remote to check
+    if v.backend.is_none() {
+        let remote = crate::admin::git_out(&["remote"]).unwrap_or_default();
+        if remote.trim().is_empty() {
+            r.warn("no remote: the vault lives only on this machine (`pazz git remote add origin <url>`)");
+        } else {
+            r.ok("remote configured; `pazz sync` keeps machines in step");
+        }
     }
 
     let here = vault::cwd()?;
@@ -171,7 +174,9 @@ pub fn doctor() -> Result<()> {
     if guarded {
         r.ok("this project's Claude Code settings run the pazz hook");
     } else {
-        r.ok("tip: `pazz claude` / `pazz codex` set everything up per session; `pazz guard claude` adds the hook for plain `claude`");
+        r.ok(
+            "tip: `pazz claude` / `pazz codex` start the agent sandboxed, with the hooks and rules set up per session",
+        );
     }
     finish(r)
 }

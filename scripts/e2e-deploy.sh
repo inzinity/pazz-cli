@@ -16,6 +16,8 @@ IMAGE=docker.io/library/debian:bookworm-slim
 for v in CLAUDECODE CLAUDE_CODE_ENTRYPOINT AI_AGENT CODEX_SANDBOX PAZZ_AGENT; do
   [ -n "${!v:-}" ] && { echo "$v is set: run this from a normal terminal, not from an agent session"; exit 1; }
 done
+# your own pazz settings must not steer a test vault (or the test to your vault)
+unset PAZZ_DIR PAZZ_VAULT PAZZ_ENV PAZZ_BROKER PAZZ_DEPLOY PAZZ_DEPLOY_FILE
 [ -e ~/.pazz-store ] || [ -e ~/.pazz-stores ] && { echo "you already have a pazz vault; refusing"; exit 1; }
 case "$(uname)" in Darwin) CFG="$HOME/Library/Application Support/pazz";; *) CFG="${XDG_CONFIG_HOME:-$HOME/.config}/pazz";; esac
 [ -e "$CFG" ] && { echo "$CFG exists; refusing"; exit 1; }

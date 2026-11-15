@@ -30,10 +30,13 @@ pazz is not published on crates.io, where a release can never be deleted; `Cargo
 
 ## Going public
 
-When the repository becomes public, switch on the rule for `main` (GitHub enforces it free on public repositories). It requires a pull request with one approval, squash merges only, no force pushes and no deletion; organisation owners may merge their own pull request without a second approval, but still only through a pull request:
+When the repository becomes public, switch on the two rules (GitHub enforces them free on public repositories):
+- `main`: a pull request with one approval, the CI checks passing (tests on Linux and macOS, the Windows build, `cargo deny`), squash merges only, no force pushes and no deletion. Organisation owners may merge their own pull request without a second approval, but still only through a pull request.
+- Release tags (`v*`): only organisation owners may create, move or delete them. The release workflow also refuses a tag whose commit isn't on `main`, and runs the tests and `cargo deny` before building.
 
 ```sh
 gh api -X POST repos/inzinity/pazz-cli/rulesets --input .github/rulesets/main.json
+gh api -X POST repos/inzinity/pazz-cli/rulesets --input .github/rulesets/tags.json
 ```
 
 Repository settings already allow squash merges only and delete merged branches. Also turn on private vulnerability reporting (Settings → Code security), which SECURITY.md points to.

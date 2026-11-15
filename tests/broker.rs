@@ -176,9 +176,7 @@ fn nothing_that_reveals_values_or_changes_access_is_available_through_the_broker
     let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
     for args in [
         &["show", "db-url"][..],
-        &["grep", "x"],
         &["edit", "db-url"],
-        &["generate", "-c", "x"],
         &["unlock"],
         &["git", "log"],
         &["sync"],
@@ -202,7 +200,7 @@ fn locked_vault_fails_fast_instead_of_prompting() {
     let e = seeded();
     let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
     e.ok(&["lock"], None);
-    std::thread::sleep(Duration::from_millis(300));
+    wait_for(|| e.ok(&["status"], None).trim() == "locked");
     let t = Instant::now();
     let r = agent(&e, &b, &e.dir("proj/app"), &["run", "--", "true"]);
     assert!(!r.ok && r.err.contains("locked"), "{}", r.err);
@@ -503,7 +501,7 @@ fn a_running_broker_never_writes_over_changes_made_meanwhile() {
     e.ok(&["insert", "added-by-you"], Some("v1"));
     let r = agent(&e, &b, &e.dir("proj/app"), &["insert", "added-by-agent"]);
     assert!(r.ok, "{}", r.err);
-    e.ok(&["verify"], None);
+    e.ok(&["trust", "verify"], None);
     let ls = e.ok(&["ls"], None);
     assert!(ls.contains("added-by-you") && ls.contains("added-by-agent"), "{ls}");
 }

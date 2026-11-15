@@ -38,15 +38,15 @@ Before the agent starts, pazz shows exactly what the session can reach:
 
 ## What you get
 
-| | Without pazz | `pazz guard` (best effort) | `pazz claude` / `pazz codex` |
+| | Without pazz | Unsandboxed agent (pazz's guards, best effort) | `pazz claude` / `pazz codex` |
 |---|---|---|---|
-| Agent reads `~/.pazz-store`, your key or config | possible | blocked by text matching, bypassable | **blocked by the OS sandbox** |
+| Agent reads `~/.pazz-store`, your key or config | possible | possible | **blocked by the OS sandbox** |
 | Agent asks the unlocked key to decrypt anything | possible | possible | **refused: the unlock agent ignores sandboxed processes** |
 | Secrets of other projects | readable | refused by pazz, bypassable | **not served: the broker serves one project, and only to its own session** |
 | Protected environments (`prod`) | readable | refused by pazz, bypassable | **not released by the broker** |
 | API tokens tagged with `--host` | in the agent's environment | in the environment | **never in the sandbox: the command gets a placeholder, swapped for the value on the way to that host** |
-| Agent creates, stores, tags, removes secrets | yes, anywhere in scope | yes, best effort | **yes, only here and in allowed environments** |
-| A stored value comes back into the chat | possible | refused, bypassable | **not through pazz**: only `run` returns values, to its command, with output masked; a command the agent writes can still print them in a form masking misses |
+| Agent creates, stores, tags, removes secrets | yes, anywhere in scope | yes, confined to this scope, bypassable | **yes, only here and in allowed environments** |
+| A stored value comes back into the chat | possible | refused by the reveal gate, output masked; bypassable | **not through pazz**: only `run` returns values, to its command, with output masked; a command the agent writes can still print them in a form masking misses |
 | Vault left unlocked after the session | — | — | **no: if the session unlocked it, it is locked again at the end** |
 | Prompts for any of the above | — | — | none |
 
@@ -259,7 +259,7 @@ Use `pazz claude` or `pazz codex` for the simplest setup with Claude Code or Cod
 
 ## What the agent cannot do
 
-- **Print a stored value.** `show`, `grep`, `edit`, `-c` and `run --no-mask` don't exist through the broker. A value read into the chat goes to the model provider and into transcripts, so "reading" a secret only ever happens inside a command, via `pazz run`.
+- **Print a stored value.** `show`, `edit` and `run --no-mask` don't exist through the broker. A value read into the chat goes to the model provider and into transcripts, so "reading" a secret only ever happens inside a command, via `pazz run`.
 - **Touch protected environments** (`prod`, `production`, `live` by default), another project's scope, or vault-wide settings: `trust`, `init`, `env protect`, `tag --host`, `sync`.
 - **Escape its project with directory tricks.** These are refused for every operation:
   - a directory named `@prod`;

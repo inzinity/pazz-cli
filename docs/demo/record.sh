@@ -2,8 +2,9 @@
 # Records docs/assets/demo.gif with vhs (brew install vhs), against a throwaway vault and project
 # in ~/pazz-demo, using the real Claude Code. Run it from a normal terminal: scripts refuse agent
 # sessions, and it refuses to run if you already have a pazz vault.
-# Claude Code must already trust ~/pazz-demo/shop (start `claude` there once), as the tape doesn't
-# answer the trust question.
+# Claude Code must already trust ~/pazz-demo/shop, as the tape doesn't answer the trust question:
+# once, `mkdir -p ~/pazz-demo/shop && cd ~/pazz-demo/shop && claude`, accept, quit, and remove
+# ~/pazz-demo again (Claude Code remembers the trust).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 D="$HOME/pazz-demo"
@@ -13,7 +14,9 @@ cargo build --release -q --manifest-path "$ROOT/Cargo.toml"
 
 cleanup() {
   "$D/bin/pazz" lock --all >/dev/null 2>&1 || true
-  rm -rf ~/.pazz-store "$CFG" "/tmp/pazz-$(id -u)" "/tmp/pazz-broker-$(id -u)" "$D" ~/.claude/projects/*pazz-demo*
+  rm -rf ~/.pazz-store "$CFG" "/tmp/pazz-$(id -u)" "/tmp/pazz-broker-$(id -u)" "$D"
+  # only the demo project's transcript: Claude Code names it after the directory's path
+  rm -rf ~/.claude/projects/"$(printf %s "$D/shop" | tr '/.' '--')"
 }
 trap cleanup EXIT
 

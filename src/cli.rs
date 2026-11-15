@@ -28,12 +28,10 @@ pub enum Cmd {
         #[arg(long, num_args = 0..=1, default_missing_value = "pazz-store", value_name = "REPO")]
         github: Option<String>,
         /// With --remote: refuse the vault unless its signers and readers match this
-        /// (`pazz fingerprint` on a machine you trust)
+        /// (`pazz trust fingerprint` on a machine you trust)
         #[arg(long, requires = "remote")]
         fingerprint: Option<String>,
     },
-    /// Who can read and sign this vault, as a code to compare with your other machines
-    Fingerprint,
     /// Decrypt identity once and keep it in a background agent
     Unlock {
         /// e.g. 30m, 8h, 3600
@@ -85,16 +83,10 @@ pub enum Cmd {
     #[command(alias = "list")]
     Ls { path: Option<String> },
     /// Print a secret; walks up parent scopes to find it
-    Show {
-        name: String,
-        #[arg(short, long)]
-        clip: bool,
-    },
+    Show { name: String },
     /// Find secrets by name, keyword or description (never decrypts)
     #[command(alias = "search")]
     Find { pattern: String },
-    /// Search decrypted secret contents
-    Grep { pattern: String },
     /// Add a secret (stdin if piped, hidden prompt on a terminal)
     #[command(alias = "add")]
     Insert {
@@ -145,10 +137,13 @@ pub enum Cmd {
         #[arg(long)]
         agents: bool,
     },
-    /// Every change to a secret (commits, never values)
-    History { name: String },
-    /// Put back a secret's value from an earlier commit (see `pazz history`)
-    Restore { name: String, commit: String },
+    /// Every change to a secret (commits, never values); --restore puts back an earlier value
+    History {
+        name: String,
+        /// Put back the value from this commit (signed versions only)
+        #[arg(long, value_name = "COMMIT")]
+        restore: Option<String>,
+    },
     /// What agents and containers asked for and changed (names, never values)
     Log {
         /// Lines per log
@@ -163,8 +158,6 @@ pub enum Cmd {
         length: Option<usize>,
         #[arg(short, long)]
         no_symbols: bool,
-        #[arg(short, long)]
-        clip: bool,
         /// Replace only the first line, keep the rest
         #[arg(short, long)]
         in_place: bool,
@@ -247,25 +240,14 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: AutosyncCmd,
     },
-    /// Accept the current recipient and signer lists after reviewing a change
+    /// Who can read and sign this vault: review and accept a change to it (default), compare it
+    /// with another machine, check or re-sign every entry
     Trust {
+        #[command(subcommand)]
+        cmd: Option<TrustCmd>,
         /// Accept without asking (you have reviewed the changes)
         #[arg(short, long)]
         yes: bool,
-    },
-    /// Check that every entry is in the signed manifest and nothing is missing or altered
-    Verify,
-    /// Sign every secret as it is now, after reviewing what changed
-    Resign {
-        #[arg(short, long)]
-        yes: bool,
-    },
-    /// Install leak guards for a coding agent (claude or codex)
-    Guard {
-        target: GuardTarget,
-        /// claude: write to ~/.claude/settings.json instead of this project
-        #[arg(long)]
-        user: bool,
     },
     /// PreToolUse hook: reads a tool call as JSON on stdin and blocks risky pazz usage
     Hook,
@@ -389,8 +371,19 @@ pub enum Cmd {
     Completions { shell: clap_complete::Shell },
     #[command(hide = true, name = "__agent")]
     AgentServe { ttl: u64, vault: String },
-    #[command(hide = true, name = "__clip")]
-    ClipHold { secs: u64 },
+}
+
+#[derive(Subcommand)]
+pub enum TrustCmd {
+    /// Who can read and sign this vault, as a code to compare with your other machines
+    Fingerprint,
+    /// Check that every entry is in the signed manifest and nothing is missing or altered
+    Verify,
+    /// Sign every entry as it is now, after reviewing what changed
+    Resign {
+        #[arg(short, long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -442,12 +435,6 @@ pub enum Side {
     Remote,
 }
 
-#[derive(clap::ValueEnum, Clone)]
-pub enum GuardTarget {
-    Claude,
-    Codex,
-}
-
 #[derive(Subcommand)]
 pub enum DeployCmd {
     /// Create a deployment: a machine key that can read one folder; prints its token once
@@ -494,7 +481,7 @@ pub enum VaultCmd {
         /// program speaking pazz's backend protocol (see docs/backends.md)
         #[arg(long)]
         backend: Option<String>,
-        /// Argument for the backend, repeatable: `addr=https://…`, `mount=secret`, `prefix=team` for
+        /// Argument for the backend, repeatable: `addr=https://…`, `mount=secret`, `prefix=team`, `namespace=…`, `cacert=FILE` for
         /// `vault`; passed as is to a helper
         #[arg(long = "backend-arg", requires = "backend")]
         backend_args: Vec<String>,

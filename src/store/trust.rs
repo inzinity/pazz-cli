@@ -1,0 +1,330 @@
+//! Who can read and sign a git vault: recipients, signers, the trust pin and the fingerprint.
+use super::*;
+
+/// Files that decide who can read and sign the vault, and how git merges it.
+pub(super) fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
+    let root = store_dir();
+    walkdir::WalkDir::new(&root)
+        .into_iter()
+        .filter_entry(|e| e.file_name() != ".git")
+        .flatten()
+        .filter(|e| {
+            e.file_name() == RECIPIENTS
+                || e.file_name() == SIGNERS
+                // the vault's own public key: `init -p` keeps it as a reader, so swapping it
+                // would add a reader
+                || (e.depth() == 1 && (e.file_name() == ".gitattributes" || e.file_name() == STORE_PUBKEY))
+        })
+        .map(|e| {
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            let content = if e.path_is_symlink() {
+                b"<symlink>".to_vec()
+            } else if size > TRUST_CAP {
+                // never loaded; its size alone is enough to change the pin
+                format!("<{size} bytes>").into_bytes()
+            } else {
+                // the same on every machine, whatever line endings a checkout uses
+                let b = fs::read(e.path()).unwrap_or_default();
+                String::from_utf8_lossy(&b).replace("\r\n", "\n").into_bytes()
+            };
+            (slash(e.path().strip_prefix(&root).unwrap_or(e.path())), content)
+        })
+        .collect()
+}
+
+/// Who can read and sign this vault, as a short code to compare between machines: identical on
+/// every machine that trusts the same signers and recipients.
+pub fn fingerprint() -> String {
+    let d = digest(&trust_files());
+    (0..32).step_by(4).map(|i| &d[i..i + 4]).collect::<Vec<_>>().join(" ")
+}
+
+/// A fingerprint as typed or pasted: case, spaces and a `SHA256:` prefix don't matter.
+pub fn same_fingerprint(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        s.trim()
+            .trim_start_matches("SHA256:")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    !norm(a).is_empty() && norm(a) == norm(b)
+}
+
+pub(super) fn digest(files: &std::collections::BTreeMap<String, Vec<u8>>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for (p, c) in files {
+        h.update(p.as_bytes());
+        h.update([0]);
+        h.update(c);
+        h.update([0]);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub(super) struct Pin {
+    digest: String,
+    /// what was trusted, so `pazz trust` can show exactly what changed
+    files: std::collections::BTreeMap<String, String>,
+}
+
+pub(super) fn pin_path() -> PathBuf {
+    crate::vault::current().identity.with_file_name("recipients.pin")
+}
+
+pub(super) fn read_pin() -> Option<Pin> {
+    let raw = fs::read_to_string(pin_path()).ok()?;
+    serde_json::from_str(&raw).ok().or(Some(Pin {
+        digest: raw.trim().to_string(),
+        files: Default::default(),
+    }))
+}
+
+pub fn set_pin() -> Result<()> {
+    let files = trust_files();
+    let pin = Pin {
+        digest: digest(&files),
+        files: files
+            .iter()
+            .map(|(k, v)| (k.clone(), String::from_utf8_lossy(v).into_owned()))
+            .collect(),
+    };
+    write_private(&pin_path(), &serde_json::to_vec_pretty(&pin)?)
+}
+
+/// A missing pin is only acceptable for an empty store; otherwise someone must review and `pazz trust`.
+pub fn pin_matches() -> bool {
+    if on_backend() {
+        return true;
+    }
+    match read_pin() {
+        Some(p) => p.digest == digest(&trust_files()),
+        None => disk_entries("").is_empty(),
+    }
+}
+
+/// Line-level changes since the last trusted state, with control characters neutralised.
+pub fn trust_diff() -> Vec<String> {
+    let old = read_pin().map(|p| p.files).unwrap_or_default();
+    let new: std::collections::BTreeMap<String, String> = trust_files()
+        .into_iter()
+        .map(|(k, v)| (k, String::from_utf8_lossy(&v).into_owned()))
+        .collect();
+    let mut out = Vec::new();
+    for path in old.keys().chain(new.keys()).collect::<std::collections::BTreeSet<_>>() {
+        let o: Vec<&str> = old.get(path).map(|s| s.lines().collect()).unwrap_or_default();
+        let n: Vec<&str> = new.get(path).map(|s| s.lines().collect()).unwrap_or_default();
+        for l in n.iter().filter(|l| !o.contains(l)) {
+            out.push(format!("+ {}: {}", crate::guard::clean(path), crate::guard::clean(l)));
+        }
+        for l in o.iter().filter(|l| !n.contains(l)) {
+            out.push(format!("- {}: {}", crate::guard::clean(path), crate::guard::clean(l)));
+        }
+    }
+    out
+}
+
+/// Who can read (`.age-recipients`) and who can write (`.pazz-signers`) are trust decisions. If either
+/// changes outside pazz (e.g. a pull from a compromised remote), refuse to use the store until reviewed.
+pub fn check_pin() -> Result<()> {
+    // the store keeps its own access rules; there are no recipient files to pin
+    if on_backend() {
+        return Ok(());
+    }
+    if !pin_matches() {
+        bail!(
+            "who can read or sign this vault (or its .gitattributes) changed since you last trusted it, or it was never trusted on this machine. Run `pazz trust` to see exactly what changed"
+        );
+    }
+    if !pin_path().exists() {
+        set_pin()?;
+    }
+    Ok(())
+}
+
+/// Marks a deployment's key in a recipients file: `# pazz deploy <name>` on the line before it.
+pub const DEPLOY_MARK: &str = "# pazz deploy ";
+
+/// (member keys, deployment keys) listed in a recipients file.
+pub(super) fn parse_recipients(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut members, mut deploys) = (Vec::new(), Vec::new());
+    let mut marked = false;
+    // a marker applies to the next non-blank line, as `pazz deploy ls` and `rm` read it
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let deploy = std::mem::take(&mut marked);
+        if l.starts_with(DEPLOY_MARK) {
+            marked = true;
+        } else if !l.is_empty() && !l.starts_with('#') {
+            if deploy { &mut deploys } else { &mut members }.push(l.to_string());
+        }
+    }
+    (members, deploys)
+}
+
+/// The deployment lines (marker and key) of `folder`'s own recipients file, if it has one.
+pub fn own_deploy_lines(folder: &str) -> String {
+    let text = fs::read_to_string(store_dir().join(folder).join(RECIPIENTS)).unwrap_or_default();
+    let mut out = String::new();
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    while let Some(l) = lines.next() {
+        if l.starts_with(DEPLOY_MARK) {
+            out += &format!("{l}\n{}\n", lines.next().unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// Keys a secret is encrypted to. Members come from the nearest recipients file at or above its
+/// directory that lists any; deployment keys only from its own directory's file. So a deployment
+/// reads exactly its folder, not the environments and subfolders below it, and a folder whose file
+/// only adds deployments still follows its parent's members as they change.
+pub(super) fn recipient_lines(path: &str) -> Result<Vec<String>> {
+    let root = store_dir();
+    let mut dir = file(path).parent().context("bad path")?.to_path_buf();
+    let mut out = Vec::new();
+    let mut own = true;
+    loop {
+        let f = dir.join(RECIPIENTS);
+        if fs::symlink_metadata(&f).is_ok() {
+            reject_symlinks(&f)?;
+            let (members, deploys) = parse_recipients(&String::from_utf8(read_capped(&f, TRUST_CAP)?)?);
+            if own {
+                out.extend(deploys);
+            }
+            if !members.is_empty() {
+                out.extend(members);
+                return Ok(out);
+            }
+        }
+        own = false;
+        if dir == root || !dir.pop() {
+            bail!("no {RECIPIENTS} found; run `pazz init`");
+        }
+    }
+}
+
+/// The recipients file that applies to `folder` (its own, or the nearest parent's) and its text,
+/// comments included.
+pub fn folder_recipients(folder: &str) -> Result<(PathBuf, String)> {
+    let root = store_dir();
+    let mut dir = root.join(folder);
+    loop {
+        let f = dir.join(RECIPIENTS);
+        if fs::symlink_metadata(&f).is_ok() {
+            reject_symlinks(&f)?;
+            return Ok((f.clone(), fs::read_to_string(f)?));
+        }
+        if dir == root || !dir.pop() {
+            bail!("no {RECIPIENTS} found; run `pazz init`");
+        }
+    }
+}
+
+/// Gives `folder` its own recipients file with `text` and re-encrypts everything under it that
+/// uses that file. Decrypts first, so the change can't lock anyone out midway.
+pub fn set_folder_recipients(folder: &str, text: &str) -> Result<()> {
+    check_pin()?;
+    for l in text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        crypto::parse_recipient(l)?;
+    }
+    let secrets = all_secrets(folder);
+    let plain: Vec<_> = secrets.iter().map(|s| read(s)).collect::<Result<_>>()?;
+    let dir = store_dir().join(folder);
+    let (members, deploys) = parse_recipients(text);
+    if members.is_empty() && deploys.is_empty() {
+        // nothing left of its own: the folder follows its parent again
+        let _ = fs::remove_file(dir.join(RECIPIENTS));
+    } else {
+        fs::create_dir_all(&dir)?;
+        write_private(&dir.join(RECIPIENTS), text.as_bytes())?;
+    }
+    set_pin()?;
+    for (s, p) in secrets.iter().zip(plain) {
+        write(s, &p)?;
+    }
+    Ok(())
+}
+
+pub fn recipients_for(path: &str) -> Result<Vec<x25519::Recipient>> {
+    // reading the list first only so an uninitialised store says "run `pazz init`"; nothing uses it
+    // before the pin is checked
+    let list = recipient_lines(path)?;
+    check_pin()?;
+    list.iter().map(|l| crypto::parse_recipient(l)).collect()
+}
+
+/// Signers fixed by a deployment token. A deployment trusts these, not whatever `.pazz-signers` the
+/// checked-out repo carries, so a compromised repo cannot sign itself in.
+pub(super) static PINNED_SIGNERS: std::sync::Mutex<Option<Vec<ed25519_dalek::VerifyingKey>>> =
+    std::sync::Mutex::new(None);
+
+pub fn pin_signers(keys: Vec<ed25519_dalek::VerifyingKey>) {
+    *PINNED_SIGNERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(keys);
+}
+
+/// Keys allowed to sign this vault's manifest (root `.pazz-signers`, covered by the trust pin).
+pub fn root_signers() -> Result<Vec<ed25519_dalek::VerifyingKey>> {
+    if let Some(keys) = PINNED_SIGNERS.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(keys);
+    }
+    check_pin()?;
+    let f = store_dir().join(SIGNERS);
+    let text =
+        String::from_utf8(read_capped(&f, TRUST_CAP).context("vault has no .pazz-signers; run `pazz trust resign`")?)?;
+    let keys: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(crypto::parse_signer)
+        .collect::<Result<_>>()?;
+    if keys.is_empty() {
+        bail!("no trusted signers in .pazz-signers");
+    }
+    Ok(keys)
+}
+
+pub fn entry_hash_on_disk(path: &str) -> Result<String> {
+    let ct = read_capped(&file(path), MAX_SECRET_FILE)?;
+    Ok(manifest::entry_hash(&ct, &meta_bytes(path)?))
+}
+
+pub fn own_signer() -> Result<String> {
+    if agent::is_unlocked() {
+        agent::signer_public()
+    } else {
+        Ok(crypto::signer_public(&identity()?))
+    }
+}
+
+pub fn sign_msg(msg: &[u8]) -> Result<[u8; 64]> {
+    if !msg.starts_with(manifest::DOMAIN) {
+        bail!("refusing to sign anything but a vault manifest");
+    }
+    if agent::is_unlocked() {
+        agent::sign(msg)
+    } else {
+        Ok(crypto::sign(&identity()?, msg))
+    }
+}
+
+/// Only entries recorded in the signed manifest, with matching content, are ever used.
+pub fn verify_entry(path: &str) -> Result<Vec<u8>> {
+    let ct = read_capped(&file(path), MAX_SECRET_FILE)?;
+    let m = manifest::load()?;
+    match m.entries.get(path) {
+        Some(want) if *want == manifest::entry_hash(&ct, &meta_bytes(path)?) => Ok(ct),
+        Some(_) => {
+            bail!(
+                "{path}: content does not match the signed manifest (tampered or rolled back?); see `pazz trust verify`"
+            )
+        }
+        None => bail!("{path}: not in the signed manifest (not written by a trusted key); see `pazz trust verify`"),
+    }
+}

@@ -355,6 +355,8 @@ fn login(up: &mut dyn Stream, u: &Url, params: &[(String, String)]) -> Result<()
     start.extend_from_slice(&body);
     up.write_all(&start)?;
     let mut scram: Option<(String, String)> = None;
+    // once SCRAM starts, the server must prove it knows the password before pazz trusts the session
+    let mut proven = true;
     loop {
         let (t, b) = read_msg(up)?;
         if t == b'E' {
@@ -368,6 +370,7 @@ fn login(up: &mut dyn Stream, u: &Url, params: &[(String, String)]) -> Result<()
         }
         let code = u32::from_be_bytes(b[..4].try_into().unwrap());
         match code {
+            0 if !proven => bail!("{} accepted the login without proving it knows the password", u.host),
             0 => return Ok(()),
             // the password itself goes only to a server whose certificate was checked
             3 if !u.sslmode.starts_with("verify") => bail!(
@@ -391,6 +394,7 @@ fn login(up: &mut dyn Stream, u: &Url, params: &[(String, String)]) -> Result<()
                 p.extend_from_slice(first.as_bytes());
                 up.write_all(&msg(b'p', &p))?;
                 scram = Some((bare, nonce));
+                proven = false;
             }
             11 => {
                 let (bare, nonce) = scram.as_ref().context("unexpected SCRAM message")?;
@@ -405,6 +409,7 @@ fn login(up: &mut dyn Stream, u: &Url, params: &[(String, String)]) -> Result<()
                 if String::from_utf8_lossy(&b[4..]) != *expect {
                     bail!("{} failed to prove its identity during login", u.host);
                 }
+                proven = true;
             }
             5 => bail!("{} uses MD5 passwords; switch it to SCRAM-SHA-256", u.host),
             c => bail!("{} asks for a login method pazz doesn't speak ({c})", u.host),

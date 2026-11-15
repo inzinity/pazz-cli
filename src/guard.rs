@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::{IsTerminal, Read};
-use std::path::PathBuf;
 
 const AGENT_ENV: &[&str] = &[
     "CLAUDECODE",
@@ -185,7 +184,6 @@ const SAFE_SUBCOMMANDS: &[&str] = &[
     "cp",
     "copy",
     "sync",
-    "verify",
     "agent-docs",
     "env",
     "status",
@@ -287,16 +285,32 @@ pub fn check_text(text: &str) -> Option<String> {
             continue;
         };
         let rest = &toks[i + 1..];
-        let sub = rest
-            .iter()
-            .find(|t| !t.starts_with('-'))
-            .copied()
-            .or(rest.first().copied());
+        // the first word that isn't an option, or the value of `--env NAME`
+        let mut words = rest.iter().copied();
+        let mut sub = None;
+        while let Some(t) = words.next() {
+            if t == "--env" {
+                words.next();
+            } else if !t.starts_with('-') {
+                sub = Some(t);
+                break;
+            } else if sub.is_none() && !t.starts_with("--env=") {
+                sub = Some(t);
+            }
+        }
+        // `trust` only to look: its fingerprint and a verification, never accepting or re-signing
+        let looks = sub == Some("trust")
+            && rest
+                .iter()
+                .skip_while(|t| **t != "trust")
+                .nth(1)
+                .is_some_and(|t| ["verify", "fingerprint"].contains(t));
         if let Some(s) = sub
             && !SAFE_SUBCOMMANDS.contains(&s)
+            && !looks
         {
             return Some(format!(
-                "pazz guard: `pazz {s}` can reveal secrets or change access; allowed: run, find, info, tag, ls, insert, generate -q, rm, mv, cp, sync, status, which"
+                "pazz guard: `pazz {s}` can reveal secrets or change access; allowed: run, find, info, tag, ls, insert, request, import, needs, generate -q, rm, mv, cp, sync, status, which, trust verify, trust fingerprint"
             ));
         }
     }
@@ -521,97 +535,6 @@ fn collect_strings(v: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn read_json(p: &PathBuf) -> Result<Value> {
-    match std::fs::read_to_string(p) {
-        Ok(s) if !s.trim().is_empty() => {
-            serde_json::from_str(&s).with_context(|| format!("{} is not valid JSON", p.display()))
-        }
-        _ => Ok(json!({})),
-    }
-}
-
-pub fn install_claude(user: bool) -> Result<()> {
-    let path = if user {
-        dirs::home_dir().unwrap().join(".claude/settings.json")
-    } else {
-        std::env::current_dir()?.join(".claude/settings.json")
-    };
-    // in a cloned project either could point anywhere, e.g. at a shell profile
-    for p in [path.parent().context("bad path")?, &path] {
-        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
-            bail!("{} is a symlink; refusing to write through it", p.display());
-        }
-    }
-    let mut v = read_json(&path)?;
-    let hook_entry = json!({"matcher": "*", "hooks": [{"type": "command", "command": "pazz hook"}]});
-    let pre = v["hooks"]["PreToolUse"].take();
-    let mut pre = pre.as_array().cloned().unwrap_or_default();
-    if !pre.iter().any(|e| e.to_string().contains("pazz hook")) {
-        pre.push(hook_entry);
-    }
-    v["hooks"]["PreToolUse"] = Value::Array(pre);
-    let prompt = v["hooks"]["UserPromptSubmit"].take();
-    let mut prompt = prompt.as_array().cloned().unwrap_or_default();
-    if !prompt.iter().any(|e| e.to_string().contains("pazz hook")) {
-        prompt.push(json!({"hooks": [{"type": "command", "command": "pazz hook"}]}));
-    }
-    v["hooks"]["UserPromptSubmit"] = Value::Array(prompt);
-    let deny = v["permissions"]["deny"].take();
-    let mut deny = deny.as_array().cloned().unwrap_or_default();
-    // the default places, where vaults added later will live, and wherever today's vaults are
-    let defaults = [
-        "~/.pazz-store",
-        "~/.pazz-stores",
-        "~/.config/pazz",
-        "~/Library/Application Support/pazz",
-    ]
-    .map(|d| format!("Read({d}/**)"));
-    let actual = crate::vault::all()
-        .unwrap_or_default()
-        .into_iter()
-        .flat_map(|v| [v.store, v.identity.parent().map(Into::into).unwrap_or_default()])
-        .map(|p| format!("Read(/{}/**)", p.canonicalize().unwrap_or(p).display()));
-    for d in defaults.into_iter().chain(actual) {
-        if !deny.iter().any(|e| e == &d) {
-            deny.push(json!(d));
-        }
-    }
-    v["permissions"]["deny"] = Value::Array(deny);
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    // a new file renamed into place: never written through a symlink swapped in meanwhile
-    let tmp = path.with_extension("json.pazz-tmp");
-    use std::io::Write;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)?
-        .write_all((serde_json::to_string_pretty(&v)? + "\n").as_bytes())?;
-    std::fs::rename(&tmp, &path)?;
-    eprintln!("claude: hook and deny rules written to {}", path.display());
-    Ok(())
-}
-
-pub fn install_codex() -> Result<()> {
-    let dir = dirs::home_dir().unwrap().join(".codex/rules");
-    std::fs::create_dir_all(&dir)?;
-    let mut out = String::from("# managed by `pazz guard codex`\n");
-    for sub in [
-        "show", "grep", "edit", "unlock", "init", "bind", "unbind", "scope", "trust", "resign", "hook", "guard",
-    ] {
-        out += &format!("prefix_rule(pattern=[\"pazz\", \"{sub}\"], decision=\"forbidden\")\n");
-    }
-    out += "prefix_rule(pattern=[\"pazz\", \"--vault\"], decision=\"forbidden\")\n";
-    out += "prefix_rule(pattern=[\"pazz\", \"vault\", \"add\"], decision=\"forbidden\")\n";
-    for sub in ["set", "unset", "protect", "unprotect"] {
-        out += &format!("prefix_rule(pattern=[\"pazz\", \"env\", \"{sub}\"], decision=\"forbidden\")\n");
-    }
-    out += "prefix_rule(pattern=[\"pazz\", \"vault\", \"rm\"], decision=\"forbidden\")\n";
-    let p = dir.join("pazz.rules");
-    std::fs::write(&p, out)?;
-    eprintln!("codex: rules written to {}", p.display());
-    Ok(())
-}
-
 const DOC_BEGIN: &str = "<!-- pazz:begin (managed by `pazz agent-docs`; edits inside are replaced) -->";
 const DOC_END: &str = "<!-- pazz:end -->";
 
@@ -626,11 +549,11 @@ Secrets for this project are managed by `pazz`. Never print, echo, log or ask fo
 - Need a value only the user has (an API key, a password): `pazz request <name> -d "<what it is for>"` shows the user a dialog; what they type goes straight to the vault and you never see it. Then use it through `pazz run`
 - What this project needs: `pazz needs` lists the secrets named in its `.pazz-needs` file and which are missing; `pazz request` the missing ones
 - Project has a `.env` file: `pazz import` moves its values into the vault (`.env.<env>` files into that environment) without you reading them; then suggest deleting the file
-- Check (outside sandboxed sessions): `pazz verify`, `pazz status`
+- Check (outside sandboxed sessions): `pazz trust verify`, `pazz status`
 
 Sandboxed sessions (`PAZZ_BROKER` is set): `run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `needs`, `tag` and `rm` work for this directory and the environments you may use; names are relative to this directory. When the user gives you a value to keep, store it at once with `printf '%s' '<value>' | pazz insert <name>` and from then on use it only through `pazz run`. Variables that hold a placeholder instead of a value are swapped for the real value on requests to their hosts: use them in requests as normal, don't try to print or decode them. Where `pazz run` also sets `<NAME>_BASE_URL`, send that API's requests to it instead of the API's own address (same path and query); pazz forwards them to the right host with the real value. `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set for you when those keys are placeholders.
 
-Rules: stay in this directory (pazz picks the vault and scope from it); never pass `--vault`, `--no-mask`, or `PAZZ_*` variables; don't use `pazz show`, `grep` or `edit` (they are refused for agents). If pazz says "locked", ask the user to run `pazz unlock`. If a secret is missing, `pazz request` it; don't invent placeholders. Where the project has protected environments such as `prod`, write environment values (`--env dev`), not shared ones.
+Rules: stay in this directory (pazz picks the vault and scope from it); never pass `--vault`, `--no-mask`, or `PAZZ_*` variables; don't use `pazz show` or `edit` (they are refused for agents). If pazz says "locked", ask the user to run `pazz unlock`. If a secret is missing, `pazz request` it; don't invent placeholders. Where the project has protected environments such as `prod`, write environment values (`--env dev`), not shared ones.
 "#;
 
 /// Writes the pazz section into AGENTS.md (creating it if needed) and makes CLAUDE.md point at the same

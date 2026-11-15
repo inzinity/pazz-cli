@@ -2,7 +2,6 @@ use crate::{guard, store, vault};
 use anyhow::{Result, bail};
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 use zeroize::Zeroizing;
 
 pub fn ls(path: Option<String>) -> Result<()> {
@@ -20,7 +19,7 @@ pub fn ls(path: Option<String>) -> Result<()> {
     Ok(())
 }
 
-pub fn show(name: &str, clip: bool) -> Result<()> {
+pub fn show(name: &str) -> Result<()> {
     guard::require_reveal("show")?;
     let path = match store::resolve_any(name) {
         Ok(p) => p,
@@ -34,10 +33,6 @@ pub fn show(name: &str, clip: bool) -> Result<()> {
         }
     };
     let pt = store::read(&scoped(path)?)?;
-    if clip {
-        let first = Zeroizing::new(String::from_utf8_lossy(&pt).lines().next().unwrap_or("").to_string());
-        return clip_spawn(&first);
-    }
     std::io::stdout().write_all(&pt)?;
     if !pt.ends_with(b"\n") && std::io::stdout().is_terminal() {
         println!();
@@ -519,7 +514,6 @@ pub fn generate(
     name: &str,
     len: usize,
     no_symbols: bool,
-    clip: bool,
     in_place: bool,
     force: bool,
     quiet: bool,
@@ -528,9 +522,6 @@ pub fn generate(
 ) -> Result<()> {
     if !(1..=1024).contains(&len) {
         bail!("length must be between 1 and 1024");
-    }
-    if clip {
-        guard::require_reveal("generate -c")?;
     }
     let t = scoped(store::target(name)?)?;
     if guard::agent_session() {
@@ -554,9 +545,7 @@ pub fn generate(
     store::rotated(&t)?;
     apply_meta(&t, keywords, description, Some(&pw))?;
     store::commit(&format!("generate {t}"));
-    if clip {
-        clip_spawn(&pw)?;
-    } else if !quiet {
+    if !quiet {
         if guard::can_reveal() {
             println!("{}", *pw);
         } else {
@@ -782,30 +771,5 @@ pub fn transfer_within(from: &str, to: &str, remove: bool, force: bool) -> Resul
         }
     }
     store::commit(&format!("{} {src} to {dst}", if remove { "move" } else { "copy" }));
-    Ok(())
-}
-
-pub fn clip_spawn(text: &str) -> Result<()> {
-    let mut c = Command::new(std::env::current_exe()?)
-        .arg("__clip")
-        .arg("45")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    c.stdin.take().unwrap().write_all(text.as_bytes())?;
-    eprintln!("copied; clears in 45s");
-    Ok(())
-}
-
-pub fn clip_hold(secs: u64) -> Result<()> {
-    let mut text = Zeroizing::new(String::new());
-    std::io::stdin().read_to_string(&mut text)?;
-    let mut cb = arboard::Clipboard::new()?;
-    cb.set_text(text.to_string())?;
-    std::thread::sleep(Duration::from_secs(secs));
-    if cb.get_text().is_ok_and(|t| Zeroizing::new(t) == text) {
-        cb.clear()?;
-    }
     Ok(())
 }

@@ -96,9 +96,7 @@ fn unlock_status_lock_lifecycle() {
     e.unlock();
     assert!(e.ok(&["status"], None).starts_with("unlocked"));
     e.ok(&["lock"], None);
-    // give the agent a moment to exit
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(e.ok(&["status"], None).trim(), "locked");
+    wait_for(|| e.ok(&["status"], None).trim() == "locked");
 }
 
 #[cfg(unix)]
@@ -449,15 +447,6 @@ fn mv_file_into_existing_directory_keeps_name() {
     e.ok(&["insert", "dir/x"], Some("x"));
     e.ok(&["mv", "db", "dir"], None);
     assert_eq!(e.ok(&["show", "dir/db"], None), "v");
-}
-
-#[test]
-fn grep_searches_decrypted_contents() {
-    let e = Env::ready();
-    e.ok(&["insert", "a"], Some("host=example.com"));
-    e.ok(&["insert", "b"], Some("other"));
-    let out = e.ok(&["grep", "EXAMPLE"], None);
-    assert!(out.contains("a: host=example.com") && !out.contains("b:"));
 }
 
 #[test]

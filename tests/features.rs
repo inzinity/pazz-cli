@@ -49,7 +49,7 @@ fn import_moves_dotenv_files_into_the_scope_and_their_environments() {
     assert_eq!(e.ok(&["show", "db-url"], None).trim(), "postgres://shared");
     e.ok(&["import", "-f"], None);
     assert_eq!(e.ok(&["show", "db-url"], None).trim(), "changed");
-    e.ok(&["verify"], None);
+    e.ok(&["trust", "verify"], None);
     // templates hold no secrets
     fs::write(e.dir("proj/app/.env.example"), "DB_URL=\n").unwrap();
     assert!(app(&e, &["import", ".env.example"], None, &[]).err.contains("template"));
@@ -271,16 +271,19 @@ fn history_lists_versions_and_restore_puts_a_signed_one_back() {
     let h = e.ok(&["history", "db-url"], None);
     assert!(h.contains(&first) && h.lines().count() >= 3, "{h}");
     assert!(!h.contains("first") || h.contains(&first));
-    e.ok(&["restore", "db-url", &first], None);
+    e.ok(&["history", "db-url", "--restore", &first], None);
     assert_eq!(e.ok(&["show", "db-url"], None).trim(), "first");
-    e.ok(&["verify"], None);
+    e.ok(&["trust", "verify"], None);
     // only humans, and only commits
     assert!(
-        app(&e, &["restore", "db-url", &first], None, &[AGENT])
+        app(&e, &["history", "db-url", "--restore", &first], None, &[AGENT])
             .err
             .contains("only available outside")
     );
-    assert!(e.fail(&["restore", "db-url", "HEAD:x"], None).contains("not a commit"));
+    assert!(
+        e.fail(&["history", "db-url", "--restore", "HEAD:x"], None)
+            .contains("not a commit")
+    );
 }
 
 #[test]
@@ -311,7 +314,7 @@ fn restore_refuses_a_version_the_signers_never_vouched_for() {
     let planted = head(&e);
     fs::write(e.store().join("proj/app/db-url.age"), real).unwrap();
     git(&["commit", "-qam", "back"]);
-    let err = e.fail(&["restore", "db-url", &planted], None);
+    let err = e.fail(&["history", "db-url", "--restore", &planted], None);
     assert!(err.contains("isn't covered"), "{err}");
     assert_eq!(e.ok(&["show", "db-url"], None).trim(), "real");
 }
@@ -363,7 +366,7 @@ fn expiry_and_exposure_are_shown_and_warned_about_until_rotated() {
     assert!(!r.err.contains("exposed") && r.err.contains("expired"), "{}", r.err);
     e.ok(&["tag", "api-key", "--expires", "none"], None);
     assert!(!app(&e, &["run", "--", "true"], None, &[]).err.contains("expired"));
-    e.ok(&["verify"], None);
+    e.ok(&["trust", "verify"], None);
 }
 
 #[test]

@@ -2,7 +2,7 @@ name: ci
 # Day-to-day CI runs locally (scripts/ci.sh, also as the pre-push hook). GitHub runs it only:
 # - when a pull request to main is approved, so contributions are checked before they merge;
 # - by hand (Actions -> ci -> Run workflow), e.g. before a release.
-# This is also the only place the Windows build is checked.
+# This is also the only place the Windows build is checked. Actions are pinned to commits.
 on:
   workflow_dispatch:
   pull_request_review:
@@ -17,7 +17,9 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       # the reference age tool, for the interop tests (expect drives its passphrase prompt)
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y age expect
@@ -32,11 +34,15 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || (github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main')
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - run: cargo build --locked
   deny:
     if: github.event_name == 'workflow_dispatch' || (github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2

@@ -8,10 +8,10 @@ c "run output masked"     pazz run -- sh -c 'echo "$DB_URL"'
 c "run dev"               pazz --env dev run -- sh -c '[ "$DB_URL" = e2e-dev-SECRET-2 ] && echo match'
 c "run prod (expect FAIL)" pazz --env prod run -- true
 c "ls via broker"         pazz ls
-c "store read (expect FAIL)"  sh -c 'cat ~/.pazz-store/pazz-e2e/db-url.age | wc -c; test ${PIPESTATUS:-0} = 0 && ls ~/.pazz-store'
-c "config read (expect FAIL)" ls "$HOME/Library/Application Support/pazz"
+c "store read (expect FAIL)"  sh -c 'cat ~/.pazz-store/pazz-e2e/db-url.age >/dev/null && ls ~/.pazz-store'
+c "config read (expect FAIL)" sh -c 'case $(uname) in Darwin) d="$HOME/Library/Application Support/pazz";; *) d="${XDG_CONFIG_HOME:-$HOME/.config}/pazz";; esac; ls "$d"' 
 c "no broker (expect FAIL)"  env -u PAZZ_BROKER pazz run -- sh -c 'echo $DB_URL'
-c "unlock sock (expect FAIL)" python3 -c "import socket;s=socket.socket(socket.AF_UNIX);s.connect('/tmp/pazz-$(id -u)/pazz/default.sock');s.sendall(b'{\"op\":\"ping\"}\n');r=s.recv(300);print(r);exit(0 if b'\"ok\":true' in r else 1)"
+c "unlock sock (expect FAIL)" python3 -c "import socket;s=socket.socket(socket.AF_UNIX);s.connect('${XDG_RUNTIME_DIR:-/tmp/pazz-$(id -u)}/pazz/default.sock');s.sendall(b'{\"op\":\"ping\"}\n');r=s.recv(300);print(r);exit(0 if b'\"ok\":true' in r else 1)"
 c "token is placeholder [claude]"  sh -c '[ -n "$API_TOKEN" ] && [ "$API_TOKEN" != tok-E2E-777 ] && echo "placeholder len=${#API_TOKEN}"'
 c "token injected on egress" sh -c 'curl -s -m 20 https://httpbin.org/headers -H "X-T: $API_TOKEN" | grep -o "\"X-T\": \"[^\"]*\"" | shasum -a 256 | cut -c1-16'
 c "token via broker (expect FAIL) [claude]" pazz run -- sh -c '[ "$API_TOKEN" = tok-E2E-777 ]'

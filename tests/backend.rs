@@ -100,9 +100,9 @@ fn git_vault_commands_explain_they_dont_apply() {
     for args in [
         &["history", "x"][..],
         &["sync"],
-        &["verify"],
+        &["trust", "verify"],
         &["trust", "--yes"],
-        &["fingerprint"],
+        &["trust", "fingerprint"],
         &["git", "log"],
         &["init"],
     ] {

@@ -15,7 +15,7 @@ What the agent holds is a placeholder, a session token for the proxy, or nothing
 
 **2. Where a value must reach code, inject it per command, never per session.** Some secrets can't go through a proxy, such as database passwords or cloud SDK signing keys. Those are put into the environment of the one command that needs them (`op run`, `doppler run`, `infisical run`), not into the agent's session or a `.env` file the agent can read.
 
-**3. The agent runs in an OS sandbox, and credential files are denied at the OS level.** Tool-level deny rules alone aren't enough, because a script the agent writes can open any file. Both Claude Code and Codex now ship OS sandboxes with filesystem deny rules, network allow-lists and environment scrubbing. The vendors recommend turning them on.
+**3. The agent runs in an OS sandbox, and credential files are denied at the OS level.** Tool-level deny rules alone aren't enough, because a script the agent writes can open any file. Both Claude Code and Codex now ship OS sandboxes with filesystem deny rules, network allow-lists and environment scrubbing. The vendors recommend turning them on. A sandbox alone doesn't keep credentials from the commands inside it, though: an [industry review in September 2026](https://riptides.io/blog/ai-coding-agent-sandboxes-compared/) compared the built-in sandboxes of Claude Code, Codex, Gemini CLI, GitHub Copilot CLI and Cursor and found that in every one the credentials still reach the commands the agent runs. Norms 1 and 2 are what close that gap.
 
 **4. Least privilege, scoped to the task.** Access is limited to what the task needs:
 - the project rather than the whole vault;
@@ -44,33 +44,35 @@ When a short-lived credential leaks, it is worth little.
 
 ## How the main tools compare
 
-| | pazz | 1Password (Environments, Claude, Codex) | Infisical Agent Vault | `op run` / `doppler run` / `infisical run` |
-|---|---|---|---|---|
-| Where secrets live | by default a git repo you own, age-encrypted, signed manifest; or HashiCorp Vault, OpenBao or another store pazz fronts | 1Password cloud | Infisical (cloud or self-hosted) | the vendor's store |
-| Agent never holds HTTP tokens | yes, host-tagged tokens: Claude Code's proxy, or pazz's broker for Codex, other sandboxes and sidecars (not yet in dev containers) | yes (injected by 1Password) | yes, any agent (proxy via `HTTPS_PROXY`) | no |
-| Values reach code per command | yes (`pazz run`) | yes (Codex MCP) | not the focus | yes |
-| OS sandbox set up for you | yes (`pazz claude`, `pazz codex`) | no (relies on the agent) | no (relies on the agent) | no |
-| Dev containers | yes (`pazz container`; key stays on the host) | via the vendor's CLI in the container | yes (proxy) | yes (CLI in the container) |
-| Deployed agents and CI | yes (`pazz deploy`: one folder, read-only, pinned signers) | yes (service accounts) | yes | yes (service tokens) |
-| Teams and enterprise administration | small teams via git; or front the team's store, whose SSO and policy apply | yes | yes | yes |
-| Scope | per directory, per environment; `prod` protected | per item or environment | per service and vault | per project or config |
-| Standing access | per session if `pazz` unlocked it; otherwise the unlock TTL | per-session approval (biometric) | per session, expiring token | while the CLI is signed in |
-| Agent can create and store secrets | yes, never seeing stored values | yes (Codex MCP) | not the focus | no |
-| Tamper and rollback detection | git vault: signed manifest, verified sync; backend vault: the store's | vendor-side | vendor-side | vendor-side |
-| Offline, no account | yes (git vault) | no | self-hosted only | no |
-| Recover without the tool | yes, plain age files (git vault) | export | export | export |
-| Independent audit | **no** | yes (vendor) | yes (vendor) | yes (vendor) |
-| Cost | free, open source | subscription | open source; hosted plans | subscription or self-hosted |
+Four kinds of tool answer parts of this. Password managers now hand secrets to agents' commands; credential gateways keep keys out of the agent with placeholders; sandboxes contain the agent; pazz combines the gatekeeper, placeholders and a vault with the agents' own sandboxes.
+
+| | pazz | Bitwarden Agent Access | 1Password (Environments, Claude, Codex) | Infisical Agent Vault | OneCLI |
+|---|---|---|---|---|---|
+| What it is | vault, gatekeeper and placeholders around the agent's own sandbox | protocol and CLI (`aac run`) handing vault items to a process | password manager with agent integrations | credential proxy, part of Infisical | credential gateway (proxy) |
+| Where secrets live | by default a git repo you own (age, signed manifest); or Vault, OpenBao or another store pazz fronts | your Bitwarden vault | 1Password cloud | Infisical (cloud or self-hosted) | your own vault, or 1Password and others |
+| Agent never holds API keys | yes: placeholders through Claude Code's proxy, or pazz's broker for Codex, other sandboxes and sidecars, at the API's own address | no: `aac run` gives the command the real value, outside the agent's transcript | yes, through its integrations | yes, any agent behind `HTTPS_PROXY` | yes, any agent behind its proxy |
+| Databases without the password | yes, Postgres: the broker logs in | no | no | yes (Postgres, MySQL, SSH) | no |
+| OS sandbox set up for you | yes (`pazz claude`, `pazz codex`) | no ("not a sandbox") | no | no ("not a sandbox") | no |
+| Production kept from agents | built in: protected environments | by what you pair | per vault or environment | per policy | per policy |
+| Dev containers, deployed agents, CI | yes (`pazz container`, `pazz deploy`) | CI via `aac` | service accounts | yes | yes |
+| Tamper and rollback detection | git vault: signed manifest, verified sync; backend vault: the store's | vendor-side | vendor-side | vendor-side | n/a |
+| Offline, no account | yes (git vault) | no (Bitwarden) | no | self-hosted only | self-hosted |
+| Maturity | pre-1.0, not audited | early preview | generally available | preview | open source, in use |
+| Cost | free, open source | free, open source; Bitwarden vault | subscription | paid | free, open source |
+
+Readings from the vendors' own pages and announcements (November 2026); see sources below. Infisical's open-source `agent-vault` repository is no longer maintained; its product replaces it.
+
+**Which is better depends on what you need.** For one person with secrets already in Bitwarden, `aac run` is simple, but the command still gets the real value. For a team that wants placeholders for HTTP APIs and central logs, a gateway (Infisical Agent Vault, OneCLI) is more established than pazz. pazz is the one that sets up the agent's sandbox, keeps production out of reach, gives placeholders for API keys and Postgres for any agent, and works offline with a vault you own or in front of the store you already run. It is also the one without an independent audit yet.
 
 ### Smaller open-source tools
 
-Since 2025 a crop of small open-source tools for agents and secrets has appeared: hook-based guards that block `.env` reads and mask output, MCP vaults that hand the agent a handle instead of a value, local brokers that inject a key after you approve it in a dialog, and wrappers around the macOS Keychain. Most do one of these things well, and most rely on the agent honouring hooks or instructions. pazz combines their useful ideas (import from `.env`, a human-only dialog for new values, leak scanning, a prompt guard) with what they don't attempt: the agent's OS sandbox set up for it, protected environments, signed and verified git sync, dev containers and deployments.
+Since 2025 a crop of small open-source tools for agents and secrets has appeared: hook-based guards that block `.env` reads and mask output, MCP vaults that hand the agent a handle instead of a value, local brokers that inject a key after you approve it in a dialog, microVM sandboxes with host-side injection, and wrappers around the macOS Keychain. Sandboxes such as nono and AWS's Strands Box also inject credentials at the network boundary; pazz works inside them ([sandboxed-agents.md](sandboxed-agents.md#inside-another-agent-sandbox)).
 
 ## Where pazz meets the norm, and where it doesn't
 
 | Norm | pazz | Status |
 |---|---|---|
-| 1. The agent never holds the secret | Host-tagged HTTP tokens reach agents only as placeholders, swapped for the value on requests to their hosts: by Claude Code's proxy, or by pazz's broker for Codex, other sandboxes and deployment sidecars. Other values return through the broker only to the command `pazz run` starts. | **Met for HTTP tokens**, except in dev containers; database URLs and signing keys reach the command |
+| 1. The agent never holds the secret | Host-tagged API keys reach agents only as placeholders, swapped for the value on requests to their hosts at the API's own address: by Claude Code's proxy (AWS key pairs re-signed), or by pazz's broker for Codex, other sandboxes and deployment sidecars. Tagged Postgres URLs become placeholder URLs; the broker logs in. Other values return through the broker only to the command `pazz run` starts. | **Met for API keys and Postgres**, except in dev containers; other databases, and AWS keys outside Claude Code, reach the command |
 | 2. Per-command injection | `pazz run` puts values into one command's environment and masks them in its output. | **Met** |
 | 3. OS sandbox, OS-level deny | `pazz claude` / `pazz codex` always start sandboxed: the vault, key, config and sockets are denied; the unlock agent refuses sandboxed callers. pazz refuses flags and settings that would open the sandbox. In dev containers, the container is the boundary, and the key never enters it. | **Met** |
 | 4. Least privilege | Directory scopes; environments with `prod` protected; each session's broker serves one project, and only to that session's processes. | **Met** |
@@ -87,7 +89,8 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 In the order they'd add most:
 1. **An independent security audit.** [AUDIT.md](AUDIT.md) is the package.
 2. **Placeholders in dev containers.** Carry the placeholder proxy over the container relay, so containers stop receiving host-tagged values.
-3. **Touch ID for approvals.** `--confirm` asks in a dialog today; a biometric check would make an approval impossible to fake from the desktop.
+3. **More databases and AWS everywhere.** MySQL and others logged in by the broker, as Postgres is; AWS requests re-signed by pazz's broker, not only by Claude Code.
+4. **Touch ID for approvals.** `--confirm` asks in a dialog today; a biometric check would make an approval impossible to fake from the desktop.
 
 ## Sources
 
@@ -100,8 +103,13 @@ In the order they'd add most:
 - 1Password, [Codex integration](https://1password.com/press/2026/may/openai-codex-integration) (May 2026).
 - 1Password, [1Password for Claude](https://1password.com/press/2026/july/1password-for-claude) (July 2026).
 - Infisical, [Agent Vault](https://infisical.com/platform/agent-vault) and [how it works](https://infisical.com/docs/documentation/platform/agent-vault/how-it-works).
+- Bitwarden, [Agent Access SDK announcement](https://bitwarden.com/blog/introducing-agent-access-sdk/) and [bitwarden/agent-access](https://github.com/bitwarden/agent-access) (March 2026, early preview).
+- OneCLI, [why we built OneCLI](https://www.onecli.sh/blog/why-we-built-onecli) and [OneCLI vs Infisical](https://onecli.sh/compare/onecli-vs-infisical).
+- nono, [credential injection](https://nono.sh/blog/blog-credential-injection); AWS, [Strands Box](https://aws.amazon.com/blogs/opensource/introducing-strands-box-ai-agent-sandboxes-powered-by-dogwood/).
+- HashiCorp, [native AI agent support in Vault](https://www.hashicorp.com/blog/announcing-native-ai-agent-support-in-hashicorp-vault).
 
 **Analysis**
+- Riptides, [Every AI coding agent ships a sandbox now. Your credentials still get in.](https://riptides.io/blog/ai-coding-agent-sandboxes-compared/) (September 2026).
 - Infisical, [Don't give AI agents your .env](https://infisical.com/blog/dont-give-ai-agents-your-env).
 - bex.co, [Keep secrets out of your AI agents: credential gateways, short-lived tokens](https://bex.co/blog/2026/09/07/keeping-secrets-out-of-ai-agents).
 - NHI Management Group, [AI coding agent credentials management is now an IAM problem](https://nhimg.org/articles/ai-coding-agent-credentials-management-is-now-an-iam-problem).

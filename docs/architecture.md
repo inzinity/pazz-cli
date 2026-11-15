@@ -31,7 +31,7 @@ Where each one is enforced:
 
 | Goal | Enforced by | See |
 |---|---|---|
-| 1. An agent uses a secret without seeing it | `pazz run` puts values into one command's environment and masks its output; no other broker operation returns a value; host-tagged API keys reach agents only as placeholders, swapped in by Claude Code's proxy or pazz's broker | [Using a secret](#using-a-secret), [Placeholders](#placeholders) |
+| 1. An agent uses a secret without seeing it | `pazz run` puts values into one command's environment and masks its output; no other broker operation returns a value; host-tagged API keys and Postgres URLs reach agents only as placeholders, swapped in by Claude Code's proxy or pazz's broker | [Using a secret](#using-a-secret), [Placeholders](#placeholders) |
 | 2. The key stays out of the agent's reach | Your machine: the agent's OS sandbox denies the vault, config and sockets, and the unlock agent refuses sandboxed callers. Dev container: the key stays on the host. Deployment: a sidecar holds a machine key | [Trust boundaries](#trust-boundaries) |
 | 3. Reach follows the work | The broker serves one directory's scope and allowed environments, and only its own session's processes. A deployment gets one folder, read-only | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
 | 4. No standing access | Sessions re-lock the vault they unlocked; session and container brokers stop with them; deployment tokens expire and are revoked by re-encryption | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
@@ -79,7 +79,8 @@ flowchart LR
 | Unlock agent | `agent.rs` | holds the decrypted key for a TTL; decrypts and signs over a unix socket; refuses sandboxed callers |
 | Runner | `runner.rs` | `pazz run`: secrets as environment variables, output masked as it streams |
 | Broker | `broker.rs` | serves an agent that must not touch the vault: releases and stores secrets by policy; issues placeholders for host-tagged secrets |
-| Placeholder proxy | `proxy.rs` | token registry, the loopback `NAME_BASE_URL` port tunnelled to the broker, request rewrite, TLS to the tagged host, echo masking |
+| Placeholder proxy | `proxy.rs` | token registry; `pazz run`'s loopback port, tunnelled to the broker, serving `NAME_BASE_URL` and acting as an HTTPS proxy with a per-run CA for tagged hosts; request rewrite, TLS to the tagged host, echo masking |
+| Database placeholders | `pg.rs` | Postgres: the client's startup and token, the broker's own login to the real server (SCRAM-SHA-256, TLS per sslmode), the relay |
 | Launchers | `launch.rs` | `pazz claude` / `pazz codex`: sandbox configuration, a per-session broker, refusal of unsafe flags and settings |
 | Containers | `container.rs` | `pazz container` serves a dev container over the engine's exec pipe; `pazz relay` inside it |
 | Deployments | `deploy.rs` | machine keys for one folder (`deploy add/rm`); the sidecar and CI runner (`deploy serve/run`) with pinned signers |
@@ -203,7 +204,11 @@ sequenceDiagram
     B-->>C: response, any echo of the value masked
 ```
 
-`OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set when those keys are placeholders, so the SDKs work unchanged. Tokens end with their `pazz run`. Dev containers get values: the relay carries one request per line, not a stream. Limits are in [SECURITY.md](../SECURITY.md#known-limitations).
+`OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set when those keys are placeholders, so the SDKs work unchanged. Programs that honour `HTTPS_PROXY` don't need a base URL at all: `pazz run`'s port is also an HTTPS proxy that opens connections to tagged hosts with a certificate authority made for that run (its key stays in that process), sends the request to the broker as above, and passes every other host straight through. Claude Code's proxy re-signs a tagged AWS key pair; pazz's broker refuses tagged AWS keys.
+
+**Databases.** A tagged Postgres URL becomes `postgres://pazz:<token>@127.0.0.1:<port>/<db>`. `pazz run`'s port recognises a Postgres client and tunnels it to the broker, which takes the token as the password, logs in to the real server with the real user and password (SCRAM-SHA-256 with the server's proof checked; TLS as the URL's `sslmode` says; the password in clear only to a verified server), and relays the session until its run ends. In Claude Code sessions too: Claude Code's proxy only speaks HTTP, so pazz allows the sandbox a local port for it.
+
+Tokens end with their `pazz run`. Dev containers get values: the relay carries one request per line, not a stream. Limits are in [SECURITY.md](../SECURITY.md#known-limitations).
 
 ## Deployments
 

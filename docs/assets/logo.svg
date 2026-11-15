@@ -11,18 +11,18 @@
     <!-- zz: one top line and one bottom line shared by both letters -->
     <path d="M188 46 H272 M228 46 L188 86 M272 46 L232 86 M188 86 H272"/>
   </g>
-  <!-- the zz is a track: 0s run in along the top and down through each Z, and come out as 1s
-       heading back towards the terminal -->
-  <path id="z1" d="M188 46 H228 L188 86" fill="none"/>
-  <path id="z2" d="M188 46 H272 L232 86 H188" fill="none"/>
+  <!-- the zz is a track: 0s run in along the top and down through either Z, and come out as 1s
+       along the bottom -->
+  <path id="z1" d="M188 46 H228 L188 86 H272" fill="none"/>
+  <path id="z2" d="M188 46 H272 L232 86 H272" fill="none"/>
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="800" fill="#FFFFFF" stroke="#6D5CF6" stroke-width="5" stroke-linejoin="round" paint-order="stroke">
-    <text text-anchor="middle" dominant-baseline="central" opacity="0">0<animateMotion dur="1.8s" begin="0.00s" repeatCount="indefinite"><mpath href="#z1"/></animateMotion><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.707;0.717;1" dur="1.8s" begin="0.00s" repeatCount="indefinite"/></text>
-    <text text-anchor="middle" dominant-baseline="central" opacity="0">1<animateMotion dur="1.8s" begin="0.00s" repeatCount="indefinite"><mpath href="#z1"/></animateMotion><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.707;0.717;1" dur="1.8s" begin="0.00s" repeatCount="indefinite"/></text>
-    <text text-anchor="middle" dominant-baseline="central" opacity="0">0<animateMotion dur="1.8s" begin="-0.90s" repeatCount="indefinite"><mpath href="#z1"/></animateMotion><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.707;0.717;1" dur="1.8s" begin="-0.90s" repeatCount="indefinite"/></text>
-    <text text-anchor="middle" dominant-baseline="central" opacity="0">1<animateMotion dur="1.8s" begin="-0.90s" repeatCount="indefinite"><mpath href="#z1"/></animateMotion><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.707;0.717;1" dur="1.8s" begin="-0.90s" repeatCount="indefinite"/></text>
-    <text text-anchor="middle" dominant-baseline="central" opacity="0">0<animateMotion dur="3.2s" begin="0.00s" repeatCount="indefinite"><mpath href="#z2"/></animateMotion><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.608;0.618;1" dur="3.2s" begin="0.00s" repeatCount="indefinite"/></text>
-    <text text-anchor="middle" dominant-baseline="central" opacity="0">1<animateMotion dur="3.2s" begin="0.00s" repeatCount="indefinite"><mpath href="#z2"/></animateMotion><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.608;0.618;1" dur="3.2s" begin="0.00s" repeatCount="indefinite"/></text>
-    <text text-anchor="middle" dominant-baseline="central" opacity="0">0<animateMotion dur="3.2s" begin="-1.60s" repeatCount="indefinite"><mpath href="#z2"/></animateMotion><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.608;0.618;1" dur="3.2s" begin="-1.60s" repeatCount="indefinite"/></text>
-    <text text-anchor="middle" dominant-baseline="central" opacity="0">1<animateMotion dur="3.2s" begin="-1.60s" repeatCount="indefinite"><mpath href="#z2"/></animateMotion><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.608;0.618;1" dur="3.2s" begin="-1.60s" repeatCount="indefinite"/></text>
+    <text text-anchor="middle" dominant-baseline="central" opacity="0">0<animateMotion dur="3.0s" begin="-0.00s" repeatCount="indefinite"><mpath href="#z1"/></animateMotion><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.535;0.545;1" dur="3.0s" begin="-0.00s" repeatCount="indefinite"/></text>
+    <text text-anchor="middle" dominant-baseline="central" opacity="0">1<animateMotion dur="3.0s" begin="-0.00s" repeatCount="indefinite"><mpath href="#z1"/></animateMotion><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.535;0.545;1" dur="3.0s" begin="-0.00s" repeatCount="indefinite"/></text>
+    <text text-anchor="middle" dominant-baseline="central" opacity="0">0<animateMotion dur="3.0s" begin="-1.50s" repeatCount="indefinite"><mpath href="#z1"/></animateMotion><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.535;0.545;1" dur="3.0s" begin="-1.50s" repeatCount="indefinite"/></text>
+    <text text-anchor="middle" dominant-baseline="central" opacity="0">1<animateMotion dur="3.0s" begin="-1.50s" repeatCount="indefinite"><mpath href="#z1"/></animateMotion><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.535;0.545;1" dur="3.0s" begin="-1.50s" repeatCount="indefinite"/></text>
+    <text text-anchor="middle" dominant-baseline="central" opacity="0">0<animateMotion dur="3.0s" begin="-0.75s" repeatCount="indefinite"><mpath href="#z2"/></animateMotion><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.778;0.788;1" dur="3.0s" begin="-0.75s" repeatCount="indefinite"/></text>
+    <text text-anchor="middle" dominant-baseline="central" opacity="0">1<animateMotion dur="3.0s" begin="-0.75s" repeatCount="indefinite"><mpath href="#z2"/></animateMotion><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.778;0.788;1" dur="3.0s" begin="-0.75s" repeatCount="indefinite"/></text>
+    <text text-anchor="middle" dominant-baseline="central" opacity="0">0<animateMotion dur="3.0s" begin="-2.25s" repeatCount="indefinite"><mpath href="#z2"/></animateMotion><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.778;0.788;1" dur="3.0s" begin="-2.25s" repeatCount="indefinite"/></text>
+    <text text-anchor="middle" dominant-baseline="central" opacity="0">1<animateMotion dur="3.0s" begin="-2.25s" repeatCount="indefinite"><mpath href="#z2"/></animateMotion><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.778;0.788;1" dur="3.0s" begin="-2.25s" repeatCount="indefinite"/></text>
   </g>
 </svg>

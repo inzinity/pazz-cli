@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 use std::process::Command;
 
-const LABEL: &str = "dev.pazz.autosync";
+const LABEL: &str = "au.com.inzinity.pazz.autosync";
 
 pub fn log_path() -> PathBuf {
     vault::config_root().join("autosync.log")

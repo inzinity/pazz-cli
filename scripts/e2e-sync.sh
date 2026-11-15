@@ -74,7 +74,7 @@ LOG="$CFG/autosync.log"
 run_now() {
   local before; before=$(grep -c '\[pazz autosync\]' "$LOG" 2>/dev/null || true)
   case "$(uname)" in
-    Darwin) launchctl kickstart -k "gui/$(id -u)/dev.pazz.autosync" >/dev/null 2>&1 ;;
+    Darwin) launchctl kickstart -k "gui/$(id -u)/au.com.inzinity.pazz.autosync" >/dev/null 2>&1 ;;
     *) systemctl --user start pazz-autosync.service >/dev/null 2>&1 ;;
   esac
   for _ in $(seq 1 100); do
@@ -88,7 +88,7 @@ if [ "$(uname)" = Darwin ] || command -v systemctl >/dev/null; then
   echo "== autosync with the real scheduler"
   D="A: autosync on";                        ok a autosync on --every 5
   case "$(uname)" in
-    Darwin) D="  … launchd knows the job"; ok launchctl print "gui/$(id -u)/dev.pazz.autosync" ;;
+    Darwin) D="  … launchd knows the job"; ok launchctl print "gui/$(id -u)/au.com.inzinity.pazz.autosync" ;;
     *) D="  … the timer is active"; ok systemctl --user is-active pazz-autosync.timer ;;
   esac
   printf from-b | on b insert /from-b && on b sync >/dev/null 2>&1
@@ -110,7 +110,7 @@ if [ "$(uname)" = Darwin ] || command -v systemctl >/dev/null; then
 
   D="autosync off";                          ok a autosync off
   case "$(uname)" in
-    Darwin) D="  … launchd no longer has it"; no launchctl print "gui/$(id -u)/dev.pazz.autosync" ;;
+    Darwin) D="  … launchd no longer has it"; no launchctl print "gui/$(id -u)/au.com.inzinity.pazz.autosync" ;;
     *) D="  … the timer is gone"; no systemctl --user is-active pazz-autosync.timer ;;
   esac
 else

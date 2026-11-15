@@ -519,7 +519,7 @@ fn autosync_schedules_an_unattended_sync_and_can_be_turned_off() {
     let r = app(&e, &["autosync", "on", "--every", "10"], None, &envs);
     assert!(r.ok, "{}", r.err);
     let job = if cfg!(target_os = "macos") {
-        e.home.join("Library/LaunchAgents/dev.pazz.autosync.plist")
+        e.home.join("Library/LaunchAgents/au.com.inzinity.pazz.autosync.plist")
     } else {
         e.dir(".config/systemd/user/pazz-autosync.service")
     };

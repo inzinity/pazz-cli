@@ -234,6 +234,22 @@ Use nono's own profile for the agent (`nono pull`) so the agent can reach its co
 
 Inside, `pazz run`, `ls`, `find` and the rest work as in a `pazz claude` session, and host-tagged secrets are placeholders through pazz's proxy. The vault and pazz's config stay out of reach as long as the sandbox doesn't grant them; verified with nono 0.82 on macOS, where reading the vault fails with `Operation not permitted`. pazz's own launchers (`pazz claude`, `pazz codex`) remain the tested path: they also set up the agent's tool rules and hooks.
 
+### With or without nono
+
+Both keep the vault, the key and pazz's config out of the agent's reach, and both get scopes, environments, protected `prod`, placeholders and masking from pazz's broker. The difference is who builds the sandbox.
+
+| | `pazz claude` / `pazz codex` (no nono) | nono + `pazz broker` |
+|---|---|---|
+| Sandbox | The agent's own built-in sandbox, as Anthropic and OpenAI recommend | nono's, the same for any agent or tool |
+| Setup | One command | Start the broker, then the agent under nono with the socket allowed |
+| Agents | Claude Code, Codex | Any agent, including ones without a sandbox of their own |
+| Network rules | The agent's domain allow-list | Per tool, down to API method and path |
+| Other tools | Same sandbox for every command | A separate sandbox per tool, with its own files, network and credentials |
+| Extras from pazz | Tool rules, hooks and the prompt guard written for the session; Claude Code's own placeholder proxy; vault locked again when the session ends; broker bound to that session | Broker serves your account (not one session); `--confirm` approvals and `--allow-env` as usual |
+| Extras from nono | | Signed skills and instructions, a tamper-evident audit log, file rollback |
+
+Use `pazz claude` or `pazz codex` for the simplest setup with Claude Code or Codex. Add nono when you want one sandbox policy across several agents and tools, finer network control, or an audit trail of what the agent did.
+
 ## What the agent cannot do
 
 - **Print a stored value.** `show`, `grep`, `edit`, `-c` and `run --no-mask` don't exist through the broker. A value read into the chat goes to the model provider and into transcripts, so "reading" a secret only ever happens inside a command, via `pazz run`.

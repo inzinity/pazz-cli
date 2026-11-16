@@ -2,5 +2,8 @@
 # Runs local CI before every push (enable once per clone: git config core.hooksPath .githooks).
 # The Linux leg needs podman or docker; without one, this OS only. Skip in an emergency with:
 # git push --no-verify
+# Git runs hooks with GIT_DIR (and friends) set, which in a linked worktree makes the tests' own
+# `git init` land in the wrong repository
+unset $(git rev-parse --local-env-vars)
 ci="$(git rev-parse --show-toplevel)/scripts/ci.sh"
 if command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then exec "$ci"; else exec "$ci" native; fi

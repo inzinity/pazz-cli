@@ -26,9 +26,9 @@ pub enum Cmd {
         /// Subfolder or @env whose recipients -r sets
         #[arg(short, long)]
         path: Option<String>,
-        /// Create a private GitHub repo via gh and push (name defaults to pazz-store)
-        #[arg(long, num_args = 0..=1, default_missing_value = "pazz-store", value_name = "REPO")]
-        github: Option<String>,
+        /// Create a private GitHub repo via gh and push (name defaults to pazz-VAULT)
+        #[arg(long, num_args = 0..=1, value_name = "REPO")]
+        github: Option<Option<String>>,
         /// With --remote: refuse the vault unless its signers and readers match this
         /// (`pazz trust fingerprint` on a machine you trust)
         #[arg(long, requires = "remote")]

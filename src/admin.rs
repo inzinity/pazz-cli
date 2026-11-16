@@ -217,7 +217,7 @@ pub fn init(
     remote: Option<String>,
     recipients: Vec<String>,
     path: Option<String>,
-    github: Option<String>,
+    github: Option<Option<String>>,
     fingerprint: Option<String>,
 ) -> Result<()> {
     guard::require_human("init")?;
@@ -340,6 +340,8 @@ pub fn init(
     manifest::store_sealed(manifest::seal(manifest::Manifest::default())?)?;
     store::commit("init pazz store");
     if let Some(repo) = github {
+        // one repo per vault, named for it so several can share an account or organisation
+        let repo = repo.unwrap_or_else(|| format!("pazz-{}", vault::current().name));
         let ok = Command::new("gh")
             .args(["repo", "create", &repo, "--private", "--source"])
             .arg(&dir)

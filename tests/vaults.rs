@@ -149,6 +149,35 @@ fn single_named_vault_applies_everywhere() {
     e.ok(&["lock"], None);
 }
 
+/// A `gh` that only records how it was called, put first on PATH.
+fn fake_gh(e: &Env) -> (String, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = e.dir("ghbin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = bin.join("args");
+    let gh = bin.join("gh");
+    fs::write(&gh, format!("#!/bin/sh\necho \"$@\" > {}\n", log.display())).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    (format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()), log)
+}
+
+/// What `init --vault acme` asked `gh` to do, with a stand-in `gh` that only records its arguments.
+fn gh_call_for_init(extra: &[&str]) -> String {
+    let e = Env::new();
+    let (path, log) = fake_gh(&e);
+    let mut args = vec!["init", "--vault", "acme"];
+    args.extend_from_slice(extra);
+    let r = e.raw_env(&e.dir("proj/app"), &args, Some("p\np\n"), &[("PATH", &path)]);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    fs::read_to_string(log).unwrap()
+}
+
+#[test]
+fn github_repo_is_named_for_its_vault_unless_given() {
+    assert!(gh_call_for_init(&["--github"]).starts_with("repo create pazz-acme --private"));
+    assert!(gh_call_for_init(&["--github", "acme-org/custom"]).starts_with("repo create acme-org/custom --private"));
+}
+
 #[test]
 fn bindings_apply_to_subdirectories_and_longest_path_wins() {
     let m = Multi::new();

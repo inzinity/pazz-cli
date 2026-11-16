@@ -100,6 +100,9 @@ pub fn describe(path: &str) -> String {
     if !m.description.is_empty() {
         out += &format!("  {}", guard::clean(&m.description));
     }
+    if !m.hosts.is_empty() {
+        out += &format!("  (sent to {})", guard::clean(&m.hosts.join(", ")));
+    }
     if !m.expires.is_empty() {
         out += &format!("  (expires {})", guard::clean(&m.expires));
     }

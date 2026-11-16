@@ -84,6 +84,13 @@ exit 7"#,
     assert_eq!(sb["credentials"]["envVars"][0]["name"], "API_TOKEN");
     assert_eq!(sb["credentials"]["envVars"][0]["mode"], "mask");
     assert_eq!(sb["credentials"]["envVars"][0]["injectHosts"][0], "api.example.com");
+    assert_eq!(sb["network"]["allowedDomains"][0], "api.example.com");
+    assert!(
+        r.err
+            .contains("network       only api.example.com; other sites are blocked"),
+        "{}",
+        r.err
+    );
     assert!(s["permissions"]["deny"].to_string().contains("Read(//"));
     assert!(s["hooks"]["PreToolUse"].to_string().contains(" hook"));
     // Claude Code itself holds the real value so its proxy can swap it in; commands get a placeholder
@@ -101,6 +108,15 @@ exit 7"#,
             .unwrap_or(false),
         "settings file left behind"
     );
+}
+
+#[test]
+fn info_and_ls_show_where_a_tagged_secret_is_sent() {
+    let e = seeded();
+    let info = e.ok(&["info", "api-token"], None);
+    assert!(info.contains("(sent to api.example.com)"), "{info}");
+    assert!(!info.contains("tok-real-123"), "{info}");
+    assert!(!e.ok(&["info", "db-url"], None).contains("sent to"));
 }
 
 #[test]

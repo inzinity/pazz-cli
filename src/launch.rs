@@ -466,6 +466,14 @@ fn toml_str(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// Once any secret is host-tagged, Claude Code's proxy lets the agent reach only these domains.
+fn allowed_domains(hosted: &[Hosted]) -> Vec<&str> {
+    let mut domains: Vec<&str> = hosted.iter().flat_map(|h| h.hosts.iter().map(String::as_str)).collect();
+    domains.sort();
+    domains.dedup();
+    domains
+}
+
 fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], local_db: bool) -> Value {
     let deny_read: Vec<String> = private.iter().map(|p| p.display().to_string()).collect();
     // Read/Edit/Grep run outside the sandbox, so they need permission rules as well (`//` = absolute).
@@ -486,11 +494,8 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], local_db
     }
     let mut credentials = Vec::new();
     if !hosted.is_empty() {
-        let mut domains: Vec<&str> = hosted.iter().flat_map(|h| h.hosts.iter().map(String::as_str)).collect();
-        domains.sort();
-        domains.dedup();
         network["tlsTerminate"] = json!({});
-        network["allowedDomains"] = json!(domains);
+        network["allowedDomains"] = json!(allowed_domains(hosted));
         for h in hosted {
             credentials.push(json!({"name": h.var, "mode": "mask", "injectHosts": h.hosts}));
         }
@@ -798,6 +803,12 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     }
     for h in &hosted {
         eprintln!("  masked        ${} → {}", h.var, h.hosts.join(", "));
+    }
+    if !hosted.is_empty() {
+        eprintln!(
+            "  network       only {}; other sites are blocked",
+            allowed_domains(&hosted).join(", ")
+        );
     }
     eprintln!(
         "  vault         {}",

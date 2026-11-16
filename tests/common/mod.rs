@@ -31,6 +31,11 @@ pub struct Out {
 
 impl Env {
     pub fn new() -> Env {
+        // without it every pazz init/unlock runs full scrypt (256 MiB) in a debug build: parallel tests
+        // take minutes each and can slow the whole machine
+        if !cfg!(feature = "fast-kdf") {
+            panic!("run the tests with --features fast-kdf (scripts/ci.sh does)");
+        }
         let home = tempfile::Builder::new().prefix("pzh").tempdir_in("/tmp").unwrap();
         // short path: unix socket paths are length-limited
         let rt = tempfile::Builder::new().prefix("pzr").tempdir_in("/tmp").unwrap();

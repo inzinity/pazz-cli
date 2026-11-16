@@ -319,7 +319,7 @@ pub fn check_text(text: &str) -> Option<String> {
         let after = spaced[i..].split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'));
         if let Some(d) = after.filter(|t| !t.is_empty()).find(|t| DUMPERS.contains(&base(t))) {
             return Some(format!(
-                "pazz guard: `{d}` near `pazz run` could expose or re-encode secrets"
+                "pazz guard: `{d}` near `pazz run` could expose or re-encode secrets; a key tagged with a host is already in the environment as a placeholder, so run the command directly"
             ));
         }
     }

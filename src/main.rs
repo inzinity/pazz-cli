@@ -169,9 +169,10 @@ fn run() -> Result<()> {
                 description,
                 remove: false,
                 hosts,
+                reach,
                 expires: None,
                 exposed: None,
-            }) if hosts.is_empty() => broker::client(
+            }) if hosts.is_empty() && reach.is_empty() => broker::client(
                 &sock,
                 broker::Req {
                     name,
@@ -355,9 +356,10 @@ fn run() -> Result<()> {
             description,
             remove,
             hosts,
+            reach,
             expires,
             exposed,
-        }) => tag(&name, &keywords, description, remove, &hosts, expires, exposed),
+        }) => tag(&name, &keywords, description, remove, &hosts, &reach, expires, exposed),
         Some(Cmd::Info { name }) => {
             let p = scoped(store::resolve_any(&name)?)?;
             println!("{}{}", guard::clean(&p), describe(&p));

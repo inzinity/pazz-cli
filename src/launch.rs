@@ -38,6 +38,7 @@ struct Hosted {
     path: String,
     value: Zeroizing<String>,
     hosts: Vec<String>,
+    reach: Vec<String>,
 }
 
 /// What a session leaves behind is removed when it ends, however it ends: the broker, its socket,
@@ -163,7 +164,8 @@ fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
     let entries = runner::scope_entries(scope, scope)?;
     store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     for (var, path) in entries {
-        let hosts = store::read_meta(&path).hosts;
+        let meta = store::read_meta(&path);
+        let (hosts, reach) = (meta.hosts, meta.reach);
         if hosts.is_empty() {
             continue;
         }
@@ -177,6 +179,7 @@ fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
                 path,
                 value,
                 hosts,
+                reach,
             });
         }
     }
@@ -468,7 +471,10 @@ fn toml_str(s: &str) -> String {
 
 /// Once any secret is host-tagged, Claude Code's proxy lets the agent reach only these domains.
 fn allowed_domains(hosted: &[Hosted]) -> Vec<&str> {
-    let mut domains: Vec<&str> = hosted.iter().flat_map(|h| h.hosts.iter().map(String::as_str)).collect();
+    let mut domains: Vec<&str> = hosted
+        .iter()
+        .flat_map(|h| h.hosts.iter().chain(&h.reach).map(String::as_str))
+        .collect();
     domains.sort();
     domains.dedup();
     domains

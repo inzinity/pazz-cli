@@ -186,6 +186,10 @@ pub enum Cmd {
         /// requests to these hosts (repeatable)
         #[arg(long = "host")]
         hosts: Vec<String>,
+        /// Host an agent's sandbox may also reach, such as a CDN the API's answers point to; no
+        /// credential is sent there (repeatable, `pazz claude` only)
+        #[arg(long = "reach")]
+        reach: Vec<String>,
         /// Date the credential stops working (YYYY-MM-DD, or `none`); pazz warns two weeks ahead
         #[arg(long, value_name = "DATE")]
         expires: Option<String>,

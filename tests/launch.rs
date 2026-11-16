@@ -188,6 +188,56 @@ fn hosts_are_validated_and_set_only_by_humans() {
     e.ok(&["trust", "verify"], None);
 }
 
+#[test]
+fn reach_hosts_open_the_network_without_receiving_the_credential() {
+    let e = seeded();
+    e.fail(&["tag", "api-token", "--reach", "Not A Host"], None);
+    e.fail(&["tag", "api-token", "--reach", "*.com"], None);
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["tag", "api-token", "--reach", "cdn.example.net"],
+        None,
+        &[("CLAUDECODE", "1")],
+    );
+    assert!(!o.status.success(), "an agent must not widen its own network");
+    e.ok(&["tag", "api-token", "--reach", "*.cdn.example.net"], None);
+    e.ok(&["trust", "verify"], None);
+    let info = e.ok(&["info", "api-token"], None);
+    assert!(info.contains("(reaches *.cdn.example.net)"), "{info}");
+
+    let (bin, out) = fake(&e, "claude", "cp \"$2\" $OUT/settings.json");
+    let r = launch(&e, &bin, &["claude", "-p", "hello"]);
+    assert!(r.ok, "{}", r.err);
+    let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
+    let sb = &s["sandbox"];
+    let domains = sb["network"]["allowedDomains"].to_string();
+    assert!(
+        domains.contains("api.example.com") && domains.contains("*.cdn.example.net"),
+        "{domains}"
+    );
+    let inject = sb["credentials"]["envVars"][0]["injectHosts"].to_string();
+    assert!(
+        inject.contains("api.example.com") && !inject.contains("cdn"),
+        "{inject}"
+    );
+    assert!(
+        r.err
+            .contains("only *.cdn.example.net, api.example.com; other sites are blocked"),
+        "{}",
+        r.err
+    );
+
+    e.ok(&["tag", "-r", "api-token", "--reach", "*.cdn.example.net"], None);
+    assert!(!e.ok(&["info", "api-token"], None).contains("reaches"));
+
+    // reach extends a host-tagged secret: alone it would silently do nothing
+    e.fail(&["tag", "db-url", "--reach", "cdn.example.net"], None);
+    // and it goes when the secret's last host does
+    e.ok(&["tag", "api-token", "--reach", "cdn.example.net"], None);
+    e.ok(&["tag", "-r", "api-token", "--host", "api.example.com"], None);
+    assert!(!e.ok(&["info", "api-token"], None).contains("reaches"));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn the_unlocked_key_is_refused_to_sandboxed_processes() {

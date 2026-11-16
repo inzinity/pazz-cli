@@ -62,7 +62,7 @@ pub fn prefetch_meta(paths: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn on_backend() -> bool {
+pub fn on_backend() -> bool {
     crate::vault::current().backend.is_some()
 }
 

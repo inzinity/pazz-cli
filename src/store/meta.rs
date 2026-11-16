@@ -19,6 +19,9 @@ pub struct Meta {
     /// Hosts a sandbox proxy may send this secret to (`pazz claude` masks it everywhere else)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// Hosts the sandbox may also reach in sessions that mask this secret; no credential goes to them
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reach: Vec<String>,
     /// `YYYY-MM-DD` the credential stops working (set by you; pazz warns ahead of it)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub expires: String,
@@ -32,6 +35,7 @@ impl Meta {
         self.keywords.is_empty()
             && self.description.is_empty()
             && self.hosts.is_empty()
+            && self.reach.is_empty()
             && self.expires.is_empty()
             && self.exposed.is_empty()
     }
@@ -127,12 +131,7 @@ pub fn write_meta(path: &str, meta: &Meta) -> Result<()> {
     }
     let _lock = vault_lock();
     reject_symlinks(&meta_file(path))?;
-    let bytes = if meta.keywords.is_empty()
-        && meta.description.is_empty()
-        && meta.hosts.is_empty()
-        && meta.expires.is_empty()
-        && meta.exposed.is_empty()
-    {
+    let bytes = if meta.is_empty() {
         Vec::new()
     } else {
         serde_json::to_vec_pretty(meta)?

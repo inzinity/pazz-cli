@@ -98,7 +98,7 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.filesystem.denyWrite` | the broker socket directory, so no session can replace another's socket |
 | `sandbox.network.allowUnixSockets` | the session's broker socket |
 | `sandbox.credentials.envVars` | one `mask` entry per host-tagged secret, with its hosts as `injectHosts` |
-| `sandbox.network.tlsTerminate`, `allowedDomains` | set when there are host-tagged secrets |
+| `sandbox.network.tlsTerminate`, `allowedDomains` | set when there are host-tagged secrets: only their hosts, plus any `--reach` hosts, can be reached. A reach host never receives the credential, but the agent can send other data there, so give exact hosts you trust (`*.cdn.example.com`, not a shared domain such as `*.amazonaws.com`) |
 | `permissions.deny` | `Read`/`Edit` of the same paths and of `/proc`: Claude's file tools run outside the sandbox |
 | `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `needs`, `tag`, `rm`, `--env …` |
 | `hooks.PreToolUse` | `pazz hook` |

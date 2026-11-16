@@ -103,6 +103,9 @@ pub fn describe(path: &str) -> String {
     if !m.hosts.is_empty() {
         out += &format!("  (sent to {})", guard::clean(&m.hosts.join(", ")));
     }
+    if !m.reach.is_empty() {
+        out += &format!("  (reaches {})", guard::clean(&m.reach.join(", ")));
+    }
     if !m.expires.is_empty() {
         out += &format!("  (expires {})", guard::clean(&m.expires));
     }
@@ -159,12 +162,14 @@ pub fn check_host(h: &str) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn tag(
     name: &str,
     keywords: &[String],
     description: Option<String>,
     remove: bool,
     hosts: &[String],
+    reach: &[String],
     expires: Option<String>,
     exposed: Option<String>,
 ) -> Result<()> {
@@ -190,19 +195,42 @@ pub fn tag(
             check_host(h)?;
         }
     }
+    if !reach.is_empty() {
+        // letting the sandbox connect somewhere new is an access decision too
+        guard::require_human("tag --reach")?;
+        if store::on_backend() {
+            bail!("this vault's backend keeps no reach hosts");
+        }
+        for h in reach {
+            check_host(h)?;
+        }
+        // reach extends a host-tagged secret's network; on its own it would do nothing, silently
+        if !remove && hosts.is_empty() && store::read_meta(&p).hosts.is_empty() {
+            bail!("--reach needs a host: tag {name} with --host first");
+        }
+    }
     if remove {
         let mut m = store::read_meta(&p);
         let drop = store::split_keywords(keywords);
         m.keywords.retain(|k| !drop.contains(k));
         m.hosts.retain(|h| !hosts.contains(h));
+        m.reach.retain(|h| !reach.contains(h));
+        if m.hosts.is_empty() {
+            m.reach.clear();
+        }
         store::write_meta(&p, &m)?;
     } else {
         apply_meta(&p, keywords, description, None)?;
-        if !hosts.is_empty() {
+        if !hosts.is_empty() || !reach.is_empty() {
             let mut m = store::read_meta(&p);
             for h in hosts {
                 if !m.hosts.contains(h) {
                     m.hosts.push(h.clone());
+                }
+            }
+            for h in reach {
+                if !m.reach.contains(h) {
+                    m.reach.push(h.clone());
                 }
             }
             store::write_meta(&p, &m)?;

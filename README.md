@@ -240,6 +240,7 @@ Without prompting you, the agent can find, use, create, store, tag and remove th
 ```sh
 pazz tag stripe-key --host api.stripe.com      # API key: real value only on requests to Stripe
 pazz tag database-url --host db.internal       # Postgres URL: pazz logs in for the agent
+pazz tag image-key --host api.example.com --reach '*.cdn.example.com'  # sandbox may also reach the CDN, which never gets the key
 ```
 
 The agent's commands then get placeholders. Requests to `api.stripe.com` carry the real key, added by Claude Code's own proxy or by pazz's broker; programs reach the API at its normal address, or through `$STRIPE_KEY_BASE_URL`. `$DATABASE_URL` points at a local port where pazz logs in to the real Postgres with the real password. Tagged AWS keys work in Claude Code sessions, which re-sign requests. `pazz insert` and `import` suggest `--host` for recognisable keys. Dev containers, and `pazz run` in your own terminal, get values. See [placeholders](docs/sandboxed-agents.md#placeholders).

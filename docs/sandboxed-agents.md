@@ -36,6 +36,32 @@ Before the agent starts, pazz shows exactly what the session can reach:
   log           ~/Library/Application Support/pazz/broker.log
 ```
 
+## How the pieces fit
+
+pazz and the sandbox do different jobs. **pazz is the interface and the secrets layer**: it stores secrets, tags them, starts sessions and is the only door to a value. **The sandbox is the wall** around the agent: it decides which files and networks the agent's commands can reach. You choose the wall; pazz works inside any of them.
+
+```
+ you (terminal) ── pazz: vault, tags, scopes, init, bind, sessions
+        │
+        ▼
+ ┌─ sandbox: Claude Code's, Codex's, or nono ─────────────┐   the wall
+ │   the agent and every command it runs                  │
+ │   sees placeholders and masked output, never a value   │
+ └───────────────────────┬────────────────────────────────┘
+                         │ the one door: pazz's broker socket
+                         ▼
+                  pazz broker ──► vault, key, config
+                  (outside the wall, released per directory)
+```
+
+| Wall | How you start it | What you get |
+|---|---|---|
+| The agent's own sandbox | `pazz claude`, `pazz codex` | One command; pazz writes the sandbox settings, hooks and prompt guard for the session |
+| nono (or another sandbox) | `pazz broker`, then the agent under `nono run` with the socket allowed ([below](#inside-another-agent-sandbox)) | The wall is nono's: deny by default, per-tool rules, an audit log |
+| None | the agent started directly | pazz's guards catch accidents, but they are not a boundary |
+
+**What pazz protects, and what it does not.** pazz keeps its own vault, key, config and sockets out of the sandbox, and a secret reaches the agent only as a placeholder, or inside a command it runs through `pazz run` with the output masked. It does not know about the other credential files in your home folder. In a test on macOS (Claude Code 2.1.325, nono 0.82), the Claude Code sandbox let a session read `~/.aws/credentials`, `~/.ssh/id_ed25519`, the Fly CLI token and the GitHub CLI token, while the same four files were hidden or blocked inside `nono run --allow-cwd`. Claude Code's sandbox allows reads by default and blocks a list; nono allows only what you grant. If you keep credentials in dotfiles, use a sandbox that denies by default, or move them into pazz.
+
 ## What you get
 
 | | Without pazz | Unsandboxed agent (pazz's guards, best effort) | `pazz claude` / `pazz codex` |
@@ -252,6 +278,7 @@ Both keep the vault, the key and pazz's config out of the agent's reach, and bot
 | Sandbox | The agent's own built-in sandbox, as Anthropic and OpenAI recommend | nono's, the same for any agent or tool |
 | Setup | One command | Start the broker, then the agent under nono with the socket allowed |
 | Agents | Claude Code, Codex | Any agent, including ones without a sandbox of their own |
+| File reads | Allowed except a deny list; with Claude Code, credential files in your home folder stayed readable in a test (see [How the pieces fit](#how-the-pieces-fit)) | Denied except what you grant |
 | Network rules | The agent's domain allow-list | Per tool, down to API method and path |
 | Other tools | Same sandbox for every command | A separate sandbox per tool, with its own files, network and credentials |
 | Extras from pazz | Tool rules, hooks and the prompt guard written for the session; Claude Code's own placeholder proxy; vault locked again when the session ends; broker bound to that session | Broker serves your account (not one session); `--confirm` approvals and `--allow-env` as usual |
@@ -306,6 +333,7 @@ Re-run it after upgrading either agent. Sandbox settings are vendor configuratio
 - **Codex needs networking on in its sandbox to reach the broker socket.** As of Codex 0.159, a sandboxed command can connect to a unix socket only when the permission profile enables networking, and that opens the network too. Restrict it with Codex's own `features.network_proxy` domain rules if you need to. The unlock socket stays closed either way, because the unlock agent refuses sandboxed callers.
 - **Claude Code's masking needs version 2.1.224 or newer with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks.
 - **On macOS, Go programs may not accept Claude Code's placeholders.** Claude Code's proxy re-signs HTTPS with its own certificate, which most programs find through environment variables such as `SSL_CERT_FILE`. Go on macOS verifies against the system keychain instead, and a Go command-line tool (seen with `flyctl`) fails with a certificate error, `x509: OSStatus -26276`, when its credential is host-tagged. A tag also limits the session's network to the tagged hosts, so for such a tool it costs reach and gains nothing. Leave the credential untagged. You can run the tool yourself with `pazz run`, or let the agent do it: `pazz run` hands the real value to that one command and masks its output, but the command itself sees the value (see "Values used by a command are visible to that command", below).
+- **Claude Code's sandbox lets the agent read the rest of your home folder.** pazz denies its own paths, not credential files it doesn't manage (`~/.aws`, `~/.ssh`, CLI login tokens). Run the agent under a sandbox that denies by default, such as nono, or keep those credentials in pazz where it can hold them: an API key as a placeholder, an AWS key pair re-signed by Claude Code's proxy. This was tested with Claude Code only.
 - **Elsewhere, placeholders need a client that honours `HTTPS_PROXY`, or the base URL.** Programs that honour `HTTPS_PROXY` reach the API at its normal address; others send requests to `<NAME>_BASE_URL` (pazz sets `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` itself). A tool that uses neither sends the bare placeholder to the real host, which refuses it; nothing leaks. The token is swapped in headers, Basic credentials and the query string, not in request bodies. Only public certificate authorities are trusted for the onward connection.
 - **Codex runs pazz's hooks only once you trust them.** Codex 0.159 skips hooks it hasn't recorded as trusted, including ones passed with `-c`, so in a new Codex setup the tool-call check and the prompt guard don't run until you approve them in Codex's hook review. They are conveniences: the sandbox and the broker are the boundary either way. pazz never passes `--dangerously-bypass-hook-trust`, and refuses it, because it would also run untrusted hooks from a cloned project outside the sandbox.
 - **Claude Code holds the real values of host-tagged secrets.** That is how its proxy can inject them. Anything Claude Code starts *outside* the sandbox inherits them: your hooks, MCP servers and status line. Keep those trustworthy. Claude Code holds only the project scope's own host-tagged secrets for the session's environment (never a protected one's); `pazz run` with another environment, or from a subdirectory with its own tagged secrets, is refused rather than silently given the wrong key.

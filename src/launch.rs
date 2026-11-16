@@ -105,6 +105,36 @@ fn private_paths() -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
+/// Credential files other tools keep in the home folder. pazz denies only its own paths, so in
+/// Claude Code's sandbox an agent can read any of these that exist; the start-up summary says so.
+const HOME_CREDENTIALS: &[&str] = &[
+    ".aws/credentials",
+    ".config/gh/hosts.yml",
+    ".fly/config.yml",
+    ".docker/config.json",
+    ".kube/config",
+    ".npmrc",
+    ".netrc",
+];
+
+fn readable_credentials() -> Vec<String> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let home = home.canonicalize().unwrap_or(home);
+    let mut found: Vec<PathBuf> = HOME_CREDENTIALS.iter().map(|p| home.join(p)).collect();
+    if let Ok(keys) = std::fs::read_dir(home.join(".ssh")) {
+        found.extend(keys.flatten().map(|k| k.path()).filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("id_") && !n.ends_with(".pub"))
+        }));
+    }
+    let mut names: Vec<String> = found.iter().filter(|p| p.is_file()).map(|p| home_relative(p)).collect();
+    names.sort();
+    names
+}
+
 /// The scope a session for `project` would serve; never the whole vault or an environment level.
 pub(crate) fn project_scope(project: &Path) -> Result<String> {
     let scope = store::scope_prefix_at(project);
@@ -815,6 +845,15 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             "  network       only {}; other sites are blocked",
             allowed_domains(&hosted).join(", ")
         );
+    }
+    if kind == Kind::Claude {
+        let readable = readable_credentials();
+        if !readable.is_empty() {
+            eprintln!(
+                "  also readable {}  (pazz hides only its own files)",
+                readable.join(", ")
+            );
+        }
     }
     eprintln!(
         "  vault         {}",

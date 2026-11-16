@@ -24,7 +24,7 @@ pazz codex                      # instead of: codex
 pazz claude -- --model opus     # anything after -- goes to the agent
 ```
 
-Before the agent starts, pazz shows exactly what the session can reach:
+Before the agent starts, pazz shows exactly what the session can reach. For Claude Code, the `also readable` line names credential files in your home folder (`~/.aws/credentials`, SSH private keys, the GitHub and Fly CLI tokens and a few more) that exist on your machine: pazz denies only its own files, so the agent can read these.
 
 ```
 [pazz] starting claude in its sandbox
@@ -32,6 +32,7 @@ Before the agent starts, pazz shows exactly what the session can reach:
   agent can     find, use, create, store, tag and remove this project's secrets; never shown a value
   environments  shared + dev, test  (never: prod, production, live)
   masked        $STRIPE_KEY → api.stripe.com
+  also readable ~/.aws/credentials, ~/.ssh/id_ed25519  (pazz hides only its own files)
   vault         unlocked for this session only
   log           ~/Library/Application Support/pazz/broker.log
 ```

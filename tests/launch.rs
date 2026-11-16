@@ -120,6 +120,44 @@ fn info_and_ls_show_where_a_tagged_secret_is_sent() {
 }
 
 #[test]
+fn claude_says_which_credential_files_in_the_home_folder_it_can_read() {
+    let e = seeded();
+    let (bin, _) = fake(&e, "claude", "");
+    let r = launch(&e, &bin, &["claude", "-p", "hello"]);
+    assert!(r.ok, "{}", r.err);
+    assert!(!r.err.contains("also readable"), "{}", r.err);
+
+    for f in [
+        ".aws/credentials",
+        ".fly/config.yml",
+        ".ssh/id_ed25519",
+        ".ssh/id_ed25519.pub",
+    ] {
+        let p = e.home.join(f);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "x").unwrap();
+    }
+    let r = launch(&e, &bin, &["claude", "-p", "hello"]);
+    assert!(r.ok, "{}", r.err);
+    assert!(
+        r.err.contains(
+            "also readable ~/.aws/credentials, ~/.fly/config.yml, ~/.ssh/id_ed25519  (pazz hides only its own files)"
+        ),
+        "{}",
+        r.err
+    );
+
+    let (bin, _) = fake(&e, "codex", "");
+    let r = launch(&e, &bin, &["codex", "exec", "hi"]);
+    assert!(r.ok, "{}", r.err);
+    assert!(
+        !r.err.contains("also readable"),
+        "only tested with Claude Code: {}",
+        r.err
+    );
+}
+
+#[test]
 fn codex_gets_deny_read_profile_and_broker_releases_everything_allowed() {
     let e = seeded();
     let (bin, out) = fake(&e, "codex", "");

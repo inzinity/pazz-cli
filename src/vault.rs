@@ -225,9 +225,68 @@ pub fn bound(cfg: &Config, dir: &Path) -> Option<String> {
         .map(|x| x.1)
 }
 
+/// The project a linked git worktree belongs to, as (worktree root, main project). Git links the two
+/// both ways: the worktree's `.git` file names a record under `<main>/.git/worktrees/`, and that
+/// record names the worktree's `.git` file back. Only a pair that agrees counts, so a repo can't
+/// borrow another project's vault by pointing its own `.git` file there: the other end is inside
+/// the project it would borrow, which it doesn't control. `dir` must be canonical.
+pub fn linked_worktree(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let root = dir.ancestors().find(|d| d.join(".git").symlink_metadata().is_ok())?;
+    let dotgit = root.join(".git");
+    if !dotgit.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let read = |p: &Path| -> Option<String> {
+        use std::io::Read;
+        let mut s = String::new();
+        std::fs::File::open(p).ok()?.take(4096).read_to_string(&mut s).ok()?;
+        Some(s)
+    };
+    let text = read(&dotgit)?;
+    let record = root
+        .join(text.lines().next()?.strip_prefix("gitdir: ")?.trim())
+        .canonicalize()
+        .ok()?;
+    let worktrees = record.parent()?;
+    let common = worktrees.parent()?;
+    if worktrees.file_name()? != "worktrees" || common.file_name()? != ".git" {
+        return None;
+    }
+    let back = PathBuf::from(read(&record.join("gitdir"))?.trim())
+        .canonicalize()
+        .ok()?;
+    if back != dotgit.canonicalize().ok()? {
+        return None;
+    }
+    let main = common.parent()?.canonicalize().ok()?;
+    (main != root).then(|| (root.to_path_buf(), main))
+}
+
+/// The directory whose vault, scope and default environment apply to `dir`: the main project, for
+/// a linked worktree you haven't bound or named yourself; `dir` itself otherwise.
+pub fn project_of(dir: &Path) -> PathBuf {
+    let Some((wt, main)) = linked_worktree(dir) else {
+        return dir.to_path_buf();
+    };
+    let Ok(cfg) = load() else {
+        return dir.to_path_buf();
+    };
+    // a binding or scope name you set on the worktree itself (or below it) is yours to keep
+    let own = |p: &str| {
+        let p = expand(p);
+        p.starts_with(&wt) && dir.starts_with(&p)
+    };
+    if cfg.bind.iter().any(|b| own(&b.path)) || cfg.scope.iter().any(|s| own(&s.path)) {
+        return dir.to_path_buf();
+    }
+    dir.strip_prefix(&wt)
+        .map(|rel| main.join(rel))
+        .unwrap_or_else(|_| dir.to_path_buf())
+}
+
 /// `strict`: a terminal is required to pick a vault other than the one bound here.
 pub fn resolve(explicit: Option<&str>, strict: bool) -> Result<Vault> {
-    resolve_at(explicit, strict, &cwd()?)
+    resolve_at(explicit, strict, &project_of(&cwd()?))
 }
 
 /// The canonical current directory.

@@ -111,7 +111,14 @@ pub fn doctor() -> Result<()> {
 
     let here = vault::cwd()?;
     println!("this directory");
-    let scope = store::scope_prefix_at(&here);
+    let project = vault::project_of(&here);
+    if project != here {
+        r.ok(&format!(
+            "a git worktree of {}: its vault and scope apply here",
+            guard::clean(&crate::launch::home_relative(&project))
+        ));
+    }
+    let scope = store::scope_prefix_at(&project);
     if scope.is_empty() {
         r.warn("maps to the whole vault ($HOME, or outside it without a name): agent sessions start from a project directory");
     } else {

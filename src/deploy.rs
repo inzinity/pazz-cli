@@ -322,6 +322,7 @@ pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
         session: None,
         map: Vec::new(),
         fixed: Some(t.folder.clone()),
+        homes: Vec::new(),
         vault: None,
         placeholders: Some(Default::default()),
     };

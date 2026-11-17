@@ -157,6 +157,120 @@ fn claude_says_which_credential_files_in_the_home_folder_it_can_read() {
     );
 }
 
+fn git_in(e: &Env, dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("HOME", &e.home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?} failed");
+}
+
+/// The project `proj/app` as a git repository with a linked worktree beside it at `proj/app-wt`.
+fn with_worktree() -> (Env, PathBuf, PathBuf) {
+    let e = seeded();
+    let app = e.dir("proj/app");
+    git_in(&e, &app, &["init", "-q", "-b", "main"]);
+    git_in(&e, &app, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let wt = e.dir("proj/app-wt");
+    git_in(&e, &app, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "wt"]);
+    (e, app, wt)
+}
+
+fn sees_db(e: &Env, dir: &Path) -> bool {
+    let r = e.run(
+        dir,
+        &["run", "--", "sh", "-c", "[ \"$DB_URL\" = app-db ] && echo db-ok"],
+        None,
+    );
+    r.out.contains("db-ok")
+}
+
+#[test]
+fn a_linked_worktree_uses_its_projects_vault_and_scope() {
+    let (e, app, wt) = with_worktree();
+    assert!(sees_db(&e, &app));
+    assert!(sees_db(&e, &wt), "the worktree should see its project's secrets");
+    let sub = wt.join("sub/dir");
+    fs::create_dir_all(&sub).unwrap();
+    assert!(sees_db(&e, &sub), "so should a folder inside it");
+    let doc = e.run(&wt, &["doctor"], None);
+    assert!(doc.out.contains("a git worktree of ~/proj/app"), "{}", doc.out);
+}
+
+#[test]
+fn a_worktree_inside_its_project_still_sees_the_projects_secrets() {
+    let (e, app, _) = with_worktree();
+    let nested = app.join(".worktrees/inner");
+    git_in(
+        &e,
+        &app,
+        &["worktree", "add", "-q", nested.to_str().unwrap(), "-b", "inner"],
+    );
+    assert!(sees_db(&e, &nested));
+    let sub = nested.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    assert!(sees_db(&e, &sub));
+}
+
+#[test]
+fn a_worktree_you_named_yourself_keeps_your_choice() {
+    let (e, _, wt) = with_worktree();
+    assert!(sees_db(&e, &wt));
+    assert!(e.run(&wt, &["scope", "set", "elsewhere"], None).ok);
+    assert!(!sees_db(&e, &wt));
+}
+
+#[test]
+fn a_git_file_alone_cannot_borrow_another_projects_secrets() {
+    let (e, app, wt) = with_worktree();
+    let record = fs::read_to_string(wt.join(".git")).unwrap();
+    let evil = e.dir("proj/evil");
+    fs::create_dir_all(&evil).unwrap();
+    // pointing at a real record, whose backlink names another directory
+    fs::write(evil.join(".git"), &record).unwrap();
+    assert!(
+        !sees_db(&e, &evil),
+        "the backlink names the real worktree, not this one"
+    );
+    // pointing at a record that doesn't exist, and at the project's own .git directory
+    fs::write(evil.join(".git"), "gitdir: /nonexistent/.git/worktrees/x\n").unwrap();
+    assert!(!sees_db(&e, &evil));
+    fs::write(evil.join(".git"), format!("gitdir: {}\n", app.join(".git").display())).unwrap();
+    assert!(!sees_db(&e, &evil));
+}
+
+#[test]
+fn a_session_in_a_worktree_keeps_its_project_even_if_it_rewrites_its_git_file() {
+    let (e, _, wt) = with_worktree();
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"pazz run -- sh -c '[ "$DB_URL" = app-db ] && echo before' > $OUT/run
+echo "gitdir: /nonexistent" > .git
+pazz run -- sh -c '[ "$DB_URL" = app-db ] && echo after' >> $OUT/run"#,
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let o = e.raw_env(&wt, &["claude", "-p", "hello"], None, &[("PATH", &path)]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert!(err.contains("worktree of ~/proj/app, scope proj/app"), "{err}");
+    let run = read(out.join("run"));
+    assert!(run.contains("before") && run.contains("after"), "{run}");
+}
+
 #[test]
 fn codex_gets_deny_read_profile_and_broker_releases_everything_allowed() {
     let e = seeded();

@@ -147,6 +147,10 @@ pub struct Policy {
     pub map: Vec<(PathBuf, PathBuf)>,
     /// A deployment: serve exactly this folder, read-only, wherever the caller is.
     pub fixed: Option<String>,
+    /// Allowed directories that are linked git worktrees, as (worktree, main project). Settled when
+    /// the broker starts, before any agent runs, and never read from the disk again: a session
+    /// that rewrites its own `.git` file changes nothing.
+    pub homes: Vec<(PathBuf, PathBuf)>,
     /// The vault chosen when the broker started (`pazz --vault work claude`); otherwise each
     /// request uses the vault bound to its directory.
     pub vault: Option<String>,
@@ -205,13 +209,16 @@ pub fn serve(o: Options) -> Result<()> {
     if o.users.is_empty() || o.allow.is_empty() {
         bail!("give the agent's account with --for and at least one directory with --allow");
     }
+    let allow: Vec<PathBuf> = o
+        .allow
+        .iter()
+        .map(|d| d.canonicalize().with_context(|| format!("{}", d.display())))
+        .collect::<Result<_>>()?;
+    let homes = worktree_homes(&allow);
     let policy = Policy {
         uids: o.users.iter().map(|u| uid_of(u)).collect::<Result<_>>()?,
-        allow: o
-            .allow
-            .iter()
-            .map(|d| d.canonicalize().with_context(|| format!("{}", d.display())))
-            .collect::<Result<_>>()?,
+        allow,
+        homes,
         confirm: o.confirm,
         approved: Default::default(),
         quiet_until: Default::default(),
@@ -437,6 +444,15 @@ fn proxy(mut conn: UnixStream, policy: &Policy, op: &str) -> Result<()> {
     Ok(())
 }
 
+/// The served directories that are linked git worktrees, each with its project. Settled once when
+/// serving starts, before any agent runs.
+pub fn worktree_homes(allow: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+    allow
+        .iter()
+        .filter_map(|a| Some(vault::project_of(a)).filter(|p| p != a).map(|p| (a.clone(), p)))
+        .collect()
+}
+
 /// Decides one request. `who` names the caller in the log. Shared by the local socket and the
 /// container relay, so both enforce exactly the same rules.
 pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
@@ -477,7 +493,12 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         }
         bail!("{} is not a directory this broker serves", cwd.display());
     };
-    vault::use_vault(vault::resolve_at(policy.vault.as_deref(), false, &cwd)?);
+    // a served worktree counts as its main project, as settled when the broker started
+    let project_of = |p: &Path| match policy.homes.iter().find(|(wt, _)| p.starts_with(wt)) {
+        Some((wt, main)) => main.join(p.strip_prefix(wt).unwrap_or(Path::new(""))),
+        None => p.to_path_buf(),
+    };
+    vault::use_vault(vault::resolve_at(policy.vault.as_deref(), false, &project_of(&cwd))?);
     // only environments explicitly allowed on the broker; directory defaults are ignored here
     match &req.env {
         Some(e) if !policy.envs.contains(e) => bail!("environment {e:?} is not allowed by this broker"),
@@ -492,14 +513,14 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         bail!("{e} is protected: this session may run with it, not change it");
     }
     // every operation stays inside the served directory's scope, in the requested environment
-    let served = store::scope_prefix_at(root);
+    let served = store::scope_prefix_at(&project_of(root));
     if served.is_empty() {
         bail!(
             "{} maps to the whole vault (it is $HOME, or outside $HOME without a scope name); run `pazz scope set <name>` there first",
             root.display()
         );
     }
-    let scope = store::scope_prefix_at(&cwd);
+    let scope = store::scope_prefix_at(&project_of(&cwd));
     if crate::envs::of_path(&scope).is_some() {
         bail!(
             "scope {} contains an @environment level; work from the project directory and choose the environment with --env",

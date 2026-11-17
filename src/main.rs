@@ -233,7 +233,10 @@ fn run() -> Result<()> {
         Some(Cmd::Unlock { .. } | Cmd::Lock { .. } | Cmd::Which { .. }) => vault::use_vault(vault::resolve(v, false)?),
         _ => {
             vault::use_vault(vault::resolve(v, true)?);
-            envs::set(envs::select(cli.environment.as_deref(), &vault::cwd()?)?);
+            envs::set(envs::select(
+                cli.environment.as_deref(),
+                &vault::project_of(&vault::cwd()?),
+            )?);
         }
     }
     // the git vault's own machinery has nothing to work on in a vault kept in another store

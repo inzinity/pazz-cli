@@ -218,6 +218,7 @@ pub fn connect(o: Options) -> Result<()> {
         map: map.clone(),
         vault: Some(vault::current().name),
         fixed: None,
+        homes: broker::worktree_homes(std::slice::from_ref(&project)),
     };
     store::forbid_prompts();
 

@@ -137,7 +137,7 @@ fn readable_credentials() -> Vec<String> {
 
 /// The scope a session for `project` would serve; never the whole vault or an environment level.
 pub(crate) fn project_scope(project: &Path) -> Result<String> {
-    let scope = store::scope_prefix_at(project);
+    let scope = store::scope_prefix_at(&vault::project_of(project));
     if scope.is_empty() {
         bail!(
             "{} maps to the whole vault (it is $HOME, or outside $HOME without a scope name). Start from a project directory, or give this one a name first: pazz scope set <name>",
@@ -805,9 +805,15 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     let mut protected = envs::protected(&vault::load()?);
     protected.retain(|e| !allow_protected.contains(e));
     eprintln!("[pazz] starting {} in its sandbox", kind.name());
+    let main = vault::project_of(&project);
     eprintln!(
-        "  project       {}  (scope {}, vault {})",
+        "  project       {}  ({}scope {}, vault {})",
         home_relative(&project),
+        if main == project {
+            String::new()
+        } else {
+            format!("worktree of {}, ", home_relative(&main))
+        },
         guard::clean(&scope),
         vault::current().name
     );

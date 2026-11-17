@@ -43,13 +43,17 @@ fn seeded() -> Env {
 
 /// A container engine that knows one container, whose workspace is proj/app mounted at ws/app.
 fn engine(e: &Env) -> (PathBuf, PathBuf, PathBuf) {
+    engine_for(e, &e.dir("proj/app"))
+}
+
+fn engine_for(e: &Env, project: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let bin = e.dir("enginebin");
     fs::create_dir_all(&bin).unwrap();
     let sock = e.rt.join("relay.sock");
     let pidfile = e.dir("relay.pid");
     let mounts = format!(
         r#"[{{"Type":"bind","Source":"{}","Destination":"{}"}},{{"Type":"volume","Source":"x","Destination":"/x"}}]"#,
-        e.dir("proj/app").display(),
+        project.display(),
         e.dir("ws/app").display()
     );
     let script = format!(
@@ -61,7 +65,7 @@ case "$1" in
   exec) echo $$ > {pidfile}; exec {pazz} relay --socket {sock} ;;
 esac
 "#,
-        folder = e.dir("proj/app").display(),
+        folder = project.display(),
         mounts = mounts,
         pidfile = pidfile.display(),
         pazz = env!("CARGO_BIN_EXE_pazz"),
@@ -74,9 +78,13 @@ esac
 }
 
 fn serve(e: &Env, stdin: Option<&str>) -> Host {
-    let (eng, sock, pidfile) = engine(e);
+    serve_in(e, &e.dir("proj/app"), stdin)
+}
+
+fn serve_in(e: &Env, project: &Path, stdin: Option<&str>) -> Host {
+    let (eng, sock, pidfile) = engine_for(e, project);
     let mut c = e.command(
-        &e.dir("proj/app"),
+        project,
         &["container"],
         &[("PAZZ_CONTAINER_ENGINE", eng.to_str().unwrap())],
     );
@@ -183,6 +191,44 @@ fn a_container_uses_its_project_secrets_through_the_host() {
     assert_eq!(e.ok(&["--env", "dev", "show", "made-inside"], None).trim().len(), 25);
     let r = inside(&e, &h, &ws, &["generate", "-q", "shared-one"]);
     assert!(!r.ok && r.err.contains("protected environment"), "{}", r.err);
+}
+
+#[test]
+fn a_container_of_a_worktree_uses_its_projects_secrets() {
+    let e = seeded();
+    let app = e.dir("proj/app");
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&app)
+            .env("HOME", &e.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?} failed");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+    let wt = e.dir("proj/app-wt");
+    git(&["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "wt"]);
+    let h = serve_in(&e, &wt, None);
+    let r = inside(
+        &e,
+        &h,
+        &e.dir("ws/app"),
+        &["run", "--", "sh", "-c", "[ \"$DB_URL\" = app-db ] && echo ok"],
+    );
+    assert!(r.ok && r.out.contains("ok"), "{}", r.err);
 }
 
 #[test]

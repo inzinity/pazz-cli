@@ -4,7 +4,9 @@ use super::*;
 /// Store-relative prefix for the current directory: a scope alias from the user's config if one
 /// covers it, otherwise the path relative to $HOME.
 pub fn scope_prefix() -> String {
-    crate::vault::cwd().map(|d| scope_prefix_at(&d)).unwrap_or_default()
+    crate::vault::cwd()
+        .map(|d| scope_prefix_at(&crate::vault::project_of(&d)))
+        .unwrap_or_default()
 }
 
 /// Scope for a canonical directory, computed lexically from that one path.

@@ -355,7 +355,9 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         .is_none_or(|s| crate::peer::pid(&conn).is_some_and(|p| crate::peer::descends_from(p, s)));
     let result = if !in_session {
         eprintln!("[pazz broker] refused uid {uid}: not part of this agent session");
-        Err(anyhow::anyhow!("this broker serves another agent session"))
+        Err(anyhow::anyhow!(
+            "this broker serves another agent session; a process detached from it (`( cmd &)`, `nohup`, `setsid`) is refused too, so start a long-running command with the tool's own background mode"
+        ))
     } else if policy.uids.is_empty() || policy.uids.contains(&uid) {
         match read_request(&mut conn, Instant::now() + Duration::from_secs(5))
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))

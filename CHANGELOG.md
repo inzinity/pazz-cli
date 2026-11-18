@@ -21,6 +21,7 @@ No release yet. What exists now:
 - `.pazz-needs` and `pazz needs`; `pazz doctor`; `pazz log`.
 
 ### Agents
+- README: "Two ways to run an agent" compares plain and sandboxed sessions and when to choose each.
 - `pazz claude`: a dev server can listen on a local port in the sandbox (it failed with `EPERM` unless a database was tagged). The hook no longer mistakes a redirect such as `pazz 2>/dev/null ls` for a subcommand.
 - `pazz claude` on macOS lets the sandbox use the file-event service, so a file-watching dev server (Vite) starts instead of crashing with `EMFILE`.
 - A `pazz run` from a process detached from the agent session (`( cmd &)`, `nohup`) is refused with a hint to use the tool's background mode; the agent instructions say it too.

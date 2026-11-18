@@ -300,9 +300,25 @@ pazz --env prod push github FLY_API_TOKEN --github-env production
 
 The deployment can't change the vault or read any other folder; `pazz deploy rm` revokes it. Teams with a secrets server (Vault, OpenBao, …) can instead let deployments read it directly with the platform's own identity, through a backend vault; `pazz deploy` machine keys are for the default git vault. Kubernetes, Compose and CI examples: [docs/deployed-agents.md](docs/deployed-agents.md).
 
-### Agents without a sandboxed session
+### Two ways to run an agent
 
-An agent started directly, without `pazz claude` or `pazz codex`, still meets pazz's reveal gate, scope confinement and masking: pazz refuses to reveal values, keeps it to the current scope, refuses protected environments and changes to access rules, and masks `run` output. These stop accidents and prompt injection, **not** an agent running as you that sets out to evade them. Only a sandboxed session keeps the vault out of its reach: use one. `pazz agent-docs --write` puts pazz's instructions in `AGENTS.md` and links `CLAUDE.md` to it.
+Both keep stored values out of the chat: `pazz run` masks output, and `pazz show` and friends are refused for agents. They differ in what happens when an agent goes wrong or is tricked.
+
+| | **Plain** (`claude`, `codex`) | **Sandboxed** (`pazz claude`, `pazz codex`) |
+|---|---|---|
+| **Setup** | `pazz unlock`, and `pazz agent-docs --write` once per project | Nothing: pazz starts the agent and unlocks for the session only |
+| **Values in the chat** | Never shown: reveal gate, masking, tool-call hook | Never shown, same checks |
+| **Accidents and prompt injection** | Stopped by the hook, scope confinement and masking | Same, plus the OS refuses what the agent isn't meant to do |
+| **An agent set on evading** | Not stopped: it runs as you, and the unlocked vault is within reach | The vault, key and other projects are out of reach |
+| **Your other credentials** (`gh`, SSH keys, cloud CLIs) | Readable and usable | `also readable` lists what is still readable; network limited to tagged hosts |
+| **Dev servers, tests, ports, file watching** | As normal | Work, but every new tool can need a setting, and tools that call other hosts (`gh`) or check TLS themselves may not |
+| **Best for** | Your own repos and everyday work, where the aim is no accidental leaks | Untrusted repos, agents that read web pages or other outside content, anything near production credentials |
+
+Pick per project, and move between them freely: the vault and tags are the same. If you run plain agents, keep the vault locked when you aren't working (`pazz lock`), keep other credentials out of plain files (move `gh` and cloud tokens into the vault), and use a sandboxed session wherever the agent reads content you didn't write.
+
+#### Plain agents in detail
+
+An agent started directly, without `pazz claude` or `pazz codex`, still meets pazz's reveal gate, scope confinement and masking: pazz refuses to reveal values, keeps it to the current scope, refuses protected environments and changes to access rules, and masks `run` output. These stop accidents and prompt injection, **not** an agent running as you that sets out to evade them. Only a sandboxed session keeps the vault out of its reach. `pazz agent-docs --write` puts pazz's instructions in `AGENTS.md` and links `CLAUDE.md` to it.
 
 ### Keeping secrets where they belong
 

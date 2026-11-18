@@ -82,6 +82,7 @@ exit 7"#,
     let sock = read(out.join("sock")).trim().to_string();
     assert_eq!(sb["network"]["allowUnixSockets"][0], sock.as_str());
     assert_eq!(sb["network"]["allowLocalBinding"], true);
+    assert_eq!(sb["network"]["allowMachLookup"][0], "com.apple.FSEvents");
     assert_eq!(sb["credentials"]["envVars"][0]["name"], "API_TOKEN");
     assert_eq!(sb["credentials"]["envVars"][0]["mode"], "mask");
     assert_eq!(sb["credentials"]["envVars"][0]["injectHosts"][0], "api.example.com");

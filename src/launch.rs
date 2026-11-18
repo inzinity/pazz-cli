@@ -520,7 +520,12 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
     let mut deny_write = deny_read.clone();
     deny_write.push(socket_dir);
     // local ports: a dev server, and the one `pazz run` serves a database placeholder on
-    let mut network = json!({ "allowUnixSockets": [sock.display().to_string()], "allowLocalBinding": true });
+    // FSEvents: without it fs.watch fails with a misleading EMFILE, which kills Vite and other dev servers
+    let mut network = json!({
+        "allowUnixSockets": [sock.display().to_string()],
+        "allowLocalBinding": true,
+        "allowMachLookup": ["com.apple.FSEvents"],
+    });
     let mut credentials = Vec::new();
     if !hosted.is_empty() {
         network["tlsTerminate"] = json!({});

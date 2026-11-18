@@ -124,6 +124,7 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.filesystem.denyRead` | every vault's store, the pazz config directory, the unlock socket directory |
 | `sandbox.filesystem.denyWrite` | the broker socket directory, so no session can replace another's socket |
 | `sandbox.network.allowUnixSockets` | the session's broker socket |
+| `sandbox.network.allowMachLookup` | always `com.apple.FSEvents` (macOS): the file-event service. Without it `fs.watch` fails with a misleading `EMFILE` and a dev server such as Vite crashes on start |
 | `sandbox.network.allowLocalBinding` | always on: a dev server (`vite dev`, `bun dev`) can listen on a local port, and so can the port `pazz run` serves for a database placeholder. Other hosts stay blocked when any secret is tagged |
 | `sandbox.credentials.envVars` | one `mask` entry per host-tagged secret, with its hosts as `injectHosts` |
 | `sandbox.network.tlsTerminate`, `allowedDomains` | set when there are host-tagged secrets: only their hosts, plus any `--reach` hosts, can be reached. A reach host never receives the credential, but the agent can send other data there, so give exact hosts you trust (`*.cdn.example.com`, not a shared domain such as `*.amazonaws.com`) |

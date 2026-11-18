@@ -21,6 +21,7 @@ No release yet. What exists now:
 - `.pazz-needs` and `pazz needs`; `pazz doctor`; `pazz log`.
 
 ### Agents
+- `pazz claude`: a dev server can listen on a local port in the sandbox (it failed with `EPERM` unless a database was tagged). The hook no longer mistakes a redirect such as `pazz 2>/dev/null ls` for a subcommand.
 - `pazz claude` and `pazz codex`: the agent in its own OS sandbox, with a per-session broker as the only way to secrets. The sandbox denies the vault, key, config and unlock sockets; unsafe flags and settings files are refused; a vault the session unlocked is locked again when it ends.
 - `--allow-env`, `--allow-protected` (one session, run only, each release approved) and `--confirm` (approve each release in a dialog; protected environments once at a time).
 - `pazz claude` asks before starting where the project's own settings or `.mcp.json` define hooks, a status line, credential helpers or MCP servers, which run outside the sandbox. Overlapping sessions keep the vault unlocked until the last one ends.

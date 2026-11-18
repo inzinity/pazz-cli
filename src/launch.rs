@@ -186,11 +186,9 @@ pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Tagged API keys for Claude Code's proxy, and whether any tagged database URL will need a local
-/// port inside the sandbox for its placeholder.
-fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
+/// Tagged API keys for Claude Code's proxy.
+fn hosted_secrets(scope: &str) -> Result<Vec<Hosted>> {
     let mut out = Vec::new();
-    let mut db = false;
     let entries = runner::scope_entries(scope, scope)?;
     store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     for (var, path) in entries {
@@ -201,9 +199,7 @@ fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
         }
         let value = runner::value(&path)?;
         // Claude Code's proxy speaks HTTP; a database goes through pazz's broker instead
-        if crate::pg::is_url(&value) {
-            db = true;
-        } else {
+        if !crate::pg::is_url(&value) {
             out.push(Hosted {
                 var,
                 path,
@@ -213,7 +209,7 @@ fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
             });
         }
     }
-    Ok((out, db))
+    Ok(out)
 }
 
 /// Flags that would switch off or replace the sandbox pazz sets up.
@@ -510,7 +506,7 @@ fn allowed_domains(hosted: &[Hosted]) -> Vec<&str> {
     domains
 }
 
-fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], local_db: bool) -> Value {
+fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value {
     let deny_read: Vec<String> = private.iter().map(|p| p.display().to_string()).collect();
     // Read/Edit/Grep run outside the sandbox, so they need permission rules as well (`//` = absolute).
     // /proc would show Claude Code's own environment, which holds the masked values.
@@ -523,11 +519,8 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], local_db
     let socket_dir = sock.parent().map(|d| d.display().to_string()).unwrap_or_default();
     let mut deny_write = deny_read.clone();
     deny_write.push(socket_dir);
-    let mut network = json!({ "allowUnixSockets": [sock.display().to_string()] });
-    // `pazz run` serves a database placeholder on a local port the command connects to
-    if local_db {
-        network["allowLocalBinding"] = json!(true);
-    }
+    // local ports: a dev server, and the one `pazz run` serves a database placeholder on
+    let mut network = json!({ "allowUnixSockets": [sock.display().to_string()], "allowLocalBinding": true });
     let mut credentials = Vec::new();
     if !hosted.is_empty() {
         network["tlsTerminate"] = json!({});
@@ -730,10 +723,10 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     // host-tagged tokens follow the same rules as the broker: this environment only if allowed,
     // this project's scope only; a protected one's would reach Claude Code without an approval
     envs::set(env.clone().filter(|e| !envs::is_protected(e)));
-    let (hosted, local_db) = if kind == Kind::Claude {
+    let hosted = if kind == Kind::Claude {
         hosted_secrets(&scope)?
     } else {
-        (Vec::new(), false)
+        Vec::new()
     };
     if !hosted.is_empty() && !claude_version_ok()? {
         bail!(
@@ -772,7 +765,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             session.settings = Some(settings.clone());
             store::write_private(
                 &settings,
-                &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted, local_db))?,
+                &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted))?,
             )?;
             let mut c = Command::new("claude");
             c.arg("--settings").arg(&settings);

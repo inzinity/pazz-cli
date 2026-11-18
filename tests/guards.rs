@@ -503,6 +503,9 @@ fn hook_allows_the_safe_workflow() {
         "pazz sync",
         "pazz status",
         "pazz which",
+        "pazz 2>/dev/null ls",
+        "pazz 2> /dev/null ls",
+        "pazz ls 2>&1 | head",
         "git status && npm test",
         "echo pazzword",
     ] {

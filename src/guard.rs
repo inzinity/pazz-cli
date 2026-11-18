@@ -232,6 +232,17 @@ fn base(t: &str) -> &str {
     t.rsplit('/').next().unwrap_or(t)
 }
 
+/// `Some(true)` for a redirect operator whose target is the next word (`2>`), `Some(false)` when the
+/// target is attached (`2>/dev/null`), so `pazz 2>/dev/null ls` still finds `ls`.
+fn redirect(t: &str) -> Option<bool> {
+    let op = t.trim_start_matches(|c: char| c.is_ascii_digit());
+    let rest = op
+        .strip_prefix(">>")
+        .or_else(|| op.strip_prefix('>'))
+        .or_else(|| op.strip_prefix('<'))?;
+    Some(rest.is_empty())
+}
+
 fn is_assignment(t: &str) -> bool {
     t.split_once('=')
         .is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
@@ -291,6 +302,10 @@ pub fn check_text(text: &str) -> Option<String> {
         while let Some(t) = words.next() {
             if t == "--env" {
                 words.next();
+            } else if let Some(r) = redirect(t) {
+                if r {
+                    words.next();
+                }
             } else if !t.starts_with('-') {
                 sub = Some(t);
                 break;

@@ -672,3 +672,158 @@ fn sync_all_passes_by_vaults_kept_on_this_machine_only() {
     let r = e.run(&e.dir("proj/app"), &["sync", "--all"], None);
     assert!(r.ok, "{}", r.err);
 }
+
+/// A `gh` for `push github`: `repo view` names acme/app, and every `secret set` is logged as its
+/// arguments, then the value it was given on stdin.
+fn push_gh(e: &Env) -> (String, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = e.dir("ghbin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = bin.join("calls");
+    let gh = bin.join("gh");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1 $2\" = \"repo view\" ]; then echo acme/app; exit 0; fi\n{{ echo \"$@\"; cat; echo; }} >> {}\n",
+        log.display()
+    );
+    fs::write(&gh, script).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    (format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()), log)
+}
+
+fn push(e: &Env, path: &str, extra: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut args = vec!["push", "github"];
+    args.extend_from_slice(extra);
+    let mut all = vec![("PATH", path)];
+    all.extend_from_slice(envs);
+    e.raw_env(&e.dir("proj/app"), &args, None, &all)
+}
+
+#[test]
+fn push_github_sets_each_secret_with_its_value_on_stdin() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("hunter2-plain"));
+    e.ok(&["insert", "fly-api-token"], Some("tok-xyz"));
+    let (path, log) = push_gh(&e);
+    let r = push(&e, &path, &["--yes"], &[]);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let calls = fs::read_to_string(log).unwrap();
+    let lines: Vec<&str> = calls.lines().collect();
+    assert!(lines.contains(&"secret set DB_URL --repo acme/app"), "{calls}");
+    assert!(lines.contains(&"secret set FLY_API_TOKEN --repo acme/app"), "{calls}");
+    assert!(
+        lines.contains(&"hunter2-plain") && lines.contains(&"tok-xyz"),
+        "{calls}"
+    );
+    // a value is never an argument, and pazz does not print it
+    assert!(
+        lines
+            .iter()
+            .filter(|l| l.starts_with("secret set"))
+            .all(|l| !l.contains("hunter2"))
+    );
+    let shown = String::from_utf8_lossy(&r.stdout).to_string() + &String::from_utf8_lossy(&r.stderr);
+    assert!(
+        !shown.contains("hunter2-plain") && !shown.contains("tok-xyz"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn push_github_can_name_the_secrets_the_repo_and_the_github_environment() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("v1"));
+    e.ok(&["insert", "fly-api-token"], Some("v2"));
+    let (path, log) = push_gh(&e);
+    let r = push(
+        &e,
+        &path,
+        &[
+            "fly-api-token",
+            "--repo",
+            "other/repo",
+            "--github-env",
+            "production",
+            "--yes",
+        ],
+        &[],
+    );
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let calls = fs::read_to_string(log).unwrap();
+    assert!(
+        calls.contains("secret set FLY_API_TOKEN --repo other/repo --env production"),
+        "{calls}"
+    );
+    assert!(!calls.contains("DB_URL"), "{calls}");
+}
+
+#[test]
+fn push_github_dry_run_lists_names_and_sets_nothing() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("hunter2-plain"));
+    let (path, log) = push_gh(&e);
+    let r = push(&e, &path, &["--dry-run"], &[]);
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(
+        r.status.success() && err.contains("DB_URL") && err.contains("acme/app"),
+        "{err}"
+    );
+    assert!(!err.contains("hunter2-plain"));
+    assert!(!log.exists(), "dry run must not call gh secret set");
+}
+
+#[test]
+fn push_github_asks_first_and_never_without_a_terminal() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("v"));
+    let (path, log) = push_gh(&e);
+    let r = push(&e, &path, &[], &[]);
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("--yes"));
+    assert!(!log.exists());
+}
+
+#[test]
+fn push_github_refuses_names_github_would_reject_and_flag_like_repos() {
+    let e = Env::ready();
+    e.ok(&["insert", "github-token"], Some("v"));
+    let (path, log) = push_gh(&e);
+    let r = push(&e, &path, &["--yes"], &[]);
+    assert!(!r.status.success());
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(err.contains("not a name GitHub accepts"), "{err}");
+    e.ok(&["insert", "db-url"], Some("v"));
+    let r = push(&e, &path, &["db-url", "--repo", "--force", "--yes"], &[]);
+    assert!(!r.status.success());
+    assert!(!log.exists());
+}
+
+#[test]
+fn push_github_is_for_humans_only() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("v"));
+    let (path, log) = push_gh(&e);
+    let r = push(&e, &path, &["--yes"], &[("CLAUDECODE", "1")]);
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("outside agent sessions"));
+    assert!(!log.exists());
+}
+
+#[test]
+fn push_github_reports_a_gh_that_refuses_without_reading_the_value() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("v"));
+    let bin = e.dir("badgh");
+    fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    fs::write(&gh, "#!/bin/sh\necho 'not logged in' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let r = push(&e, &path, &["--repo", "acme/app", "--yes"], &[]);
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(!r.status.success());
+    assert!(
+        err.contains("gh could not set DB_URL") && err.contains("0 of 1 set"),
+        "{err}"
+    );
+}

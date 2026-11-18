@@ -26,6 +26,7 @@ mod peer;
 mod pg;
 #[cfg(unix)]
 mod proxy;
+mod push;
 mod runner;
 mod scan;
 mod store;
@@ -387,6 +388,16 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Import { files, force, dry_run }) => dotenv::import(&default_env_file(files), force, dry_run),
+        Some(Cmd::Push {
+            cmd:
+                cli::PushCmd::Github {
+                    names,
+                    repo,
+                    github_env,
+                    dry_run,
+                    yes,
+                },
+        }) => push::github(&names, repo.as_deref(), github_env.as_deref(), dry_run, yes),
         Some(Cmd::Request {
             name,
             force,

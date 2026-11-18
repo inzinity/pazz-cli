@@ -87,7 +87,7 @@ flowchart LR
 | Peer checks | `peer.rs` | whether a socket peer is sandboxed (audit token, namespaces) and which session it belongs to |
 | Guards | `guard.rs`, `envs.rs` | agent detection, protected environments, the PreToolUse hook (best effort) |
 | Vaults | `vault.rs` | config, directory bindings, scope names |
-| Project tools | `dotenv.rs`, `scan.rs`, `needs.rs`, `doctor.rs` | `pazz import`, `pazz scan`, `.pazz-needs`, `pazz doctor` |
+| Project tools | `dotenv.rs`, `scan.rs`, `needs.rs`, `doctor.rs`, `push.rs` | `pazz import`, `pazz scan`, `.pazz-needs`, `pazz doctor`, `pazz push github` |
 | Background sync | `autosync.rs` | `pazz autosync`: a launchd job or systemd user timer running an unattended `sync --all` |
 
 ## Secrets at rest

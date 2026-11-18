@@ -53,6 +53,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `envs.rs` | environments, protected environments, shared values a protected one inherits | agent reach into prod |
 | `dotenv.rs` | `pazz import` parser | errors never echo values |
 | `scan.rs` | `pazz scan`: stored values in files, staged changes, transcripts | git in untrusted repos, human-only |
+| `push.rs` | `pazz push github`: values to `gh secret set` on stdin | human-only, never an argument, repo and environment names checked before they reach `gh` |
 | `needs.rs`, `doctor.rs` | `.pazz-needs`, `pazz doctor` | untrusted project file |
 | `autosync.rs` | scheduled unattended sync (launchd, systemd user timer) | runs without a person; must never prompt, pick a side or accept trust changes |
 | `admin.rs` | init/clone, sync and manifest merge, `trust` (verify, resign), history and `--restore` | merge logic, TOFU, restoring only signed versions |

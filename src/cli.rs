@@ -117,6 +117,11 @@ pub enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Copy this scope's secrets to another service
+    Push {
+        #[command(subcommand)]
+        cmd: PushCmd,
+    },
     /// Ask the person at this machine for a secret in a dialog; the value goes straight to the vault
     Request {
         name: String,
@@ -478,6 +483,27 @@ pub enum DeployCmd {
     Run {
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         cmd: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PushCmd {
+    /// Set them as GitHub Actions secrets through `gh`, for CI (human only: never from an agent session)
+    Github {
+        /// Push only these secrets (name or variable, repeatable); default is every secret in this scope
+        names: Vec<String>,
+        /// OWNER/REPO (default: the repository of this directory)
+        #[arg(long)]
+        repo: Option<String>,
+        /// A GitHub environment (e.g. production) instead of the whole repository
+        #[arg(long = "github-env", value_name = "ENV")]
+        github_env: Option<String>,
+        /// Only list what would be set
+        #[arg(long)]
+        dry_run: bool,
+        /// Don't ask first
+        #[arg(short, long)]
+        yes: bool,
     },
 }
 

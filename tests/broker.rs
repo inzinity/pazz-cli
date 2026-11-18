@@ -186,6 +186,7 @@ fn nothing_that_reveals_values_or_changes_access_is_available_through_the_broker
         &["sync"],
         &["trust"],
         &["tag", "db-url", "--host", "evil.example.com"],
+        &["push", "github", "--repo", "acme/app", "--yes"],
         &["rm", "-r", "-f", "sub"],
     ] {
         let r = agent(&e, &b, &e.dir("proj/app"), args);

@@ -289,6 +289,15 @@ pazz deploy serve --socket /run/pazz/broker.sock    # in the deployment: a sidec
 pazz deploy run -- ./deploy.sh                      # or a CI step
 ```
 
+To keep CI's own copies in step with the vault, push them from the project directory. Rotate a key in the vault, then:
+
+```sh
+pazz --env prod push github --github-env production --dry-run   # names only, nothing sent
+pazz --env prod push github FLY_API_TOKEN --github-env production
+```
+
+`pazz push github` sends each value to `gh secret set` on its standard input (never as an argument, never printed) for the repository of the current directory, or `--repo OWNER/REPO`. Without `--github-env` the secrets are set for the whole repository, and every GitHub environment can read them: pass it for production values. It asks first (`--yes` skips that), refuses names GitHub rejects (such as a `GITHUB_` prefix), and only a person can run it, never an agent session or the broker. It needs the GitHub CLI logged in with access to the repository's secrets. pazz cannot read GitHub secrets back, so it cannot tell whether CI already holds the same value.
+
 The deployment can't change the vault or read any other folder; `pazz deploy rm` revokes it. Teams with a secrets server (Vault, OpenBao, …) can instead let deployments read it directly with the platform's own identity, through a backend vault; `pazz deploy` machine keys are for the default git vault. Kubernetes, Compose and CI examples: [docs/deployed-agents.md](docs/deployed-agents.md).
 
 ### Agents without a sandboxed session
@@ -341,6 +350,7 @@ rm key.txt
 | `edit NAME` | `$EDITOR` on a private temp file |
 | `find`, `info`, `tag [-r] [--host H] [--expires D] [--exposed W]` | discovery and metadata; `--host` makes the secret a placeholder for agents, usable only with that host |
 | `needs` | the secrets `.pazz-needs` names, and which are missing |
+| `push github [NAME…] [--repo OWNER/REPO] [--github-env ENV] [--dry-run] [-y]` | set the scope's secrets as GitHub Actions secrets through `gh`; people only |
 | `rm [-r] [-f]`, `mv [-f]`, `cp [-f]` | manage (metadata follows) |
 | `run [--only NAME…] [--no-mask] -- CMD` | run with the scope's secrets (or only those named) as env vars, output masked |
 | `scan [PATH…] [--staged] [--agents]` | find stored values in files, commits about to happen, agent transcripts |

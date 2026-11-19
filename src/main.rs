@@ -14,6 +14,7 @@ mod deploy;
 mod doctor;
 mod dotenv;
 mod envs;
+mod grants;
 mod guard;
 #[cfg(unix)]
 mod launch;
@@ -185,6 +186,15 @@ fn run() -> Result<()> {
             Some(Cmd::Rm {
                 name, recursive: false, ..
             }) => broker::client(&sock, broker::Req { name, ..req("rm") }),
+            Some(Cmd::RequestAccess { kind, value, why }) => broker::client(
+                &sock,
+                broker::Req {
+                    name: kind,
+                    argv: value.into_iter().collect(),
+                    description: why,
+                    ..req("access")
+                },
+            ),
             Some(Cmd::Request {
                 name,
                 force,
@@ -404,6 +414,12 @@ fn run() -> Result<()> {
             keyword,
             description,
         }) => ops::request(&name, force, &keyword, description),
+        Some(Cmd::Allow { cmd }) => grants::allow_cmd(cmd),
+        Some(Cmd::RequestAccess { .. }) => {
+            anyhow::bail!(
+                "`request-access` works inside `pazz claude`; outside it, run `pazz allow host NAME` or `pazz allow tls-compat`"
+            )
+        }
         Some(Cmd::Scan { paths, staged, agents }) => scan::scan(scan::Opts { paths, staged, agents }),
         Some(Cmd::History { name, restore: None }) => admin::history(&name),
         Some(Cmd::History {

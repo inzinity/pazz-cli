@@ -362,6 +362,8 @@ rm key.txt
 | `insert NAME [-m] [-e] [-f] [-k KW] [-d DESC]` | add a secret from a hidden prompt or stdin |
 | `import [FILE…] [-f] [--dry-run]` | move `.env` files into the vault (`.env.<env>` to that environment) |
 | `request NAME [-f] [-k] [-d]` | ask the person at this machine for a value in a dialog; for agents |
+| `allow host NAME…`, `allow tls-compat`, `allow rm KIND [VALUE]`, `allow ls` | what this project's `pazz claude` sessions may do beyond the defaults: reach a host, or use Claude Code's weaker network isolation so `gh` can verify TLS. Yours to set; an agent can't |
+| `request-access host NAME \| tls-compat [-w WHY]` | from a sandboxed session: ask you to allow one of those; you answer in a dialog, and it applies from the next session |
 | `generate NAME [LEN] [-n] [-i] [-f] [-q] [-k] [-d]` | random secret (25 characters by default; `-n` no symbols, `-i` replace the first line only) |
 | `edit NAME` | `$EDITOR` on a private temp file |
 | `find`, `info`, `tag [-r] [--host H] [--expires D] [--exposed W]` | discovery and metadata; `--host` makes the secret a placeholder for agents, usable only with that host |

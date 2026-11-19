@@ -57,6 +57,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 | `needs.rs`, `doctor.rs` | `.pazz-needs`, `pazz doctor` | untrusted project file |
 | `autosync.rs` | scheduled unattended sync (launchd, systemd user timer) | runs without a person; must never prompt, pick a side or accept trust changes |
 | `admin.rs` | init/clone, sync and manifest merge, `trust` (verify, resign), history and `--restore` | merge logic, TOFU, restoring only signed versions |
+| `grants.rs` | per-project sandbox grants (`allow`, `request-access`): hosts and weaker TLS isolation, kept in the user's config, approved in a dialog | an agent granting itself access, over-wide hosts, dialog text |
 | `ops.rs` | secret commands (insert, generate, request, tag, rm, mv, cp, …), dialogs | agent scope confinement, dialog text |
 | `main.rs`, `cli.rs` | dispatch, argument definitions | which commands require a human |
 
@@ -81,7 +82,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 - `signer` returns the public signer key;
 - `lock` stops the agent.
 
-**Broker socket**: default `/tmp/pazz-broker-<uid>/broker.sock`, mode 0666 in a 0711 directory. A request is one JSON line: `op` (`env`, `names`, `ls`, `find`, `info`, `request`, `generate`, `insert`, `tag`, `rm`), `cwd`, `argv`, and optionally `env`, `name`, `value`, `keywords`, `description`, `length`, `no_symbols`, `force`, `only`. The peer uid comes from `getpeereid`/`SO_PEERCRED`; a session broker also checks that the peer descends from its session (`--session`).
+**Broker socket**: default `/tmp/pazz-broker-<uid>/broker.sock`, mode 0666 in a 0711 directory. A request is one JSON line: `op` (`env`, `names`, `ls`, `find`, `info`, `request`, `access`, `generate`, `insert`, `tag`, `rm`), `cwd`, `argv`, and optionally `env`, `name`, `value`, `keywords`, `description`, `length`, `no_symbols`, `force`, `only`. The peer uid comes from `getpeereid`/`SO_PEERCRED`; a session broker also checks that the peer descends from its session (`--session`).
 
 ## Questions we would like answered
 

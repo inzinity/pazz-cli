@@ -482,6 +482,8 @@ fn hook_blocks_revealing_and_access_changing_commands() {
         "cat ~/.config/pazz/vaults/work/identity.age",
         "env -u CLAUDECODE pazz show x",
         "/opt/homebrew/bin/pazz show x",
+        "pazz allow host evil.example.com",
+        "pazz allow tls-compat",
     ] {
         let (code, msg) = hook(cmd);
         assert_eq!(code, 2, "should block: {cmd}");
@@ -503,6 +505,7 @@ fn hook_allows_the_safe_workflow() {
         "pazz sync",
         "pazz status",
         "pazz which",
+        "pazz request-access host api.github.com --why \"list pull requests\"",
         "pazz 2>/dev/null ls",
         "pazz 2> /dev/null ls",
         "pazz ls 2>&1 | head",

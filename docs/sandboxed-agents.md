@@ -130,6 +130,7 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.network.allowLocalBinding` | always on: a dev server (`vite dev`, `bun dev`) can listen on a local port, and so can the port `pazz run` serves for a database placeholder. Other hosts stay blocked when any secret is tagged |
 | `sandbox.credentials.envVars` | one `mask` entry per host-tagged secret, with its hosts as `injectHosts` |
 | `sandbox.network.tlsTerminate`, `allowedDomains` | set when there are host-tagged secrets: only their hosts, plus any `--reach` hosts, can be reached. A reach host never receives the credential, but the agent can send other data there, so give exact hosts you trust (`*.cdn.example.com`, not a shared domain such as `*.amazonaws.com`) |
+| `sandbox.enableWeakerNetworkIsolation` | `false`, unless you ran `pazz allow tls-compat` for this project (see [Allowing more](#allowing-more-when-the-sandbox-blocks-something)) |
 | `permissions.deny` | `Read`/`Edit` of the same paths and of `/proc`: Claude's file tools run outside the sandbox |
 | `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `needs`, `tag`, `rm`, `--env …` |
 | `hooks.PreToolUse` | `pazz hook` |
@@ -149,6 +150,23 @@ It refuses to start if any of them:
 It asks you first if the project's own settings or `.mcp.json` (in the starting directory or a parent below your home) define hooks, a status line, credential helpers or MCP servers: Claude Code runs those outside the sandbox, as you, while the vault is unlocked.
 
 It also refuses `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` and `--permission-mode bypassPermissions` after `--`.
+
+### Allowing more when the sandbox blocks something
+
+Some tools can't work inside the defaults: once a secret is host-tagged, the agent reaches only the tagged hosts, and on macOS a Go program such as `gh` can't verify TLS through Claude Code's proxy. Instead of turning the sandbox off, widen it by exactly what is needed, for one project:
+
+```sh
+pazz allow host api.github.com        # reachable when tagged secrets limit the network
+pazz allow tls-compat                 # Claude Code's weaker network isolation, so `gh` can verify TLS
+pazz allow ls                         # what is allowed, for which directory
+pazz allow rm host api.github.com     # take one back
+```
+
+Grants cover the project (and its worktrees) or, with `--path DIR`, everything below DIR, so one grant can cover a whole group of projects. They live in your config, not in the project: a cloned repo can't grant itself anything, and an agent can't run `pazz allow`. Hosts are names or `*.example.com`; `*` and `*.com` are refused. The banner shows what a session got.
+
+The agent can ask instead of failing: `pazz request-access host api.github.com --why "list pull requests"` (or `tls-compat`) opens a dialog outside the sandbox that names the project, the exact change and the agent's reason, which pazz doesn't verify. Only "Allow for this project" grants it; after a "no" the agent waits a minute before it can ask again. A grant applies from the next `pazz claude` start in the project, because Claude Code reads its sandbox settings once, so the agent tells you to restart. `pazz claude -- --continue` resumes the same conversation with the grant applied. (Tested: editing the settings file mid-session does not change the running sandbox.)
+
+Grants only widen the network and TLS handling. Nothing here gives an agent a secret, the vault or a protected environment. `tls-compat` is weaker isolation on macOS and matters most where credential files such as the GitHub CLI token are readable, so prefer a narrow token in the vault tagged to one host over making `gh` work with your own login.
 
 With host-tagged secrets, pazz checks that Claude Code is at least 2.1.224, the version that introduced credential masking. Otherwise it refuses to start rather than give the real values to an agent that might not mask them.
 
@@ -294,7 +312,7 @@ Use `pazz claude` or `pazz codex` for the simplest setup with Claude Code or Cod
 ## What the agent cannot do
 
 - **Print a stored value.** `show`, `edit` and `run --no-mask` don't exist through the broker. A value read into the chat goes to the model provider and into transcripts, so "reading" a secret only ever happens inside a command, via `pazz run`.
-- **Touch protected environments** (`prod`, `production`, `live` by default), another project's scope, or vault-wide settings: `trust`, `init`, `env protect`, `tag --host`, `sync`.
+- **Touch protected environments** (`prod`, `production`, `live` by default), another project's scope, or vault-wide settings: `trust`, `init`, `env protect`, `tag --host`, `sync`, `allow`. It can only ask for more access; your answer in a dialog is what grants it.
 - **Escape its project with directory tricks.** These are refused for every operation:
   - a directory named `@prod`;
   - a scope name on a subdirectory that points elsewhere;

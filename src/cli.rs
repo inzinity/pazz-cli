@@ -76,6 +76,21 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: EnvCmd,
     },
+    /// What this project's `pazz claude` sessions may do beyond the defaults (kept in your config)
+    Allow {
+        #[command(subcommand)]
+        cmd: AllowCmd,
+    },
+    /// From a sandboxed session: ask the person to allow something the sandbox blocks; they answer in a dialog
+    RequestAccess {
+        /// `host` or `tls-compat`
+        kind: String,
+        /// The host name, for `host`
+        value: Option<String>,
+        /// What it is for; shown in the dialog
+        #[arg(short, long)]
+        why: Option<String>,
+    },
     /// Pin a directory tree to a stable scope name (kept in your config, not in the project)
     Scope {
         #[command(subcommand)]
@@ -431,6 +446,32 @@ pub enum EnvCmd {
     Protect { env: String },
     /// Let agents use this environment again
     Unprotect { env: String },
+}
+
+#[derive(Subcommand)]
+pub enum AllowCmd {
+    /// Let sandboxed sessions reach HOST when host-tagged secrets limit the network
+    Host {
+        #[arg(required = true)]
+        hosts: Vec<String>,
+        /// Directory the grant covers, with everything below it (default: this project)
+        #[arg(long)]
+        path: Option<std::path::PathBuf>,
+    },
+    /// Use Claude Code's weaker network isolation, so Go programs such as `gh` can verify TLS (macOS)
+    TlsCompat {
+        #[arg(long)]
+        path: Option<std::path::PathBuf>,
+    },
+    /// Remove a grant: `rm host NAME` or `rm tls-compat`
+    Rm {
+        kind: String,
+        value: Option<String>,
+        #[arg(long)]
+        path: Option<std::path::PathBuf>,
+    },
+    /// All grants
+    Ls,
 }
 
 #[derive(Subcommand)]

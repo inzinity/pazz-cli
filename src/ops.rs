@@ -457,11 +457,14 @@ pub enum Approval {
 /// yes (no desktop, closed, timed out) is a no.
 /// `session`: also offer to allow the same secrets for the rest of the session.
 pub fn ask_approval(msg: &str, session_ok: bool) -> Approval {
-    let (once, session) = ("Allow once", "Allow for session");
-    let buttons = if session_ok {
-        r#"{"Deny", "Allow once", "Allow for session"}"#
-    } else {
-        r#"{"Deny", "Allow once"}"#
+    ask_choice(msg, "Allow once", session_ok.then_some("Allow for session"))
+}
+
+/// A dialog with Deny and one or two ways to say yes; the first yes is `Once`, the second `Session`.
+pub fn ask_choice(msg: &str, once: &str, session: Option<&str>) -> Approval {
+    let buttons = match session {
+        Some(s) => format!(r#"{{"Deny", "{once}", "{s}"}}"#),
+        None => format!(r#"{{"Deny", "{once}"}}"#),
     };
     let mut c = if cfg!(target_os = "macos") {
         let mut c = Command::new("osascript");
@@ -490,8 +493,8 @@ pub fn ask_approval(msg: &str, session_ok: bool) -> Approval {
         ])
         .arg(format!("--ok-label={once}"))
         .arg(format!("--text={msg}"));
-        if session_ok {
-            c.arg(format!("--extra-button={session}"));
+        if let Some(s) = session {
+            c.arg(format!("--extra-button={s}"));
         }
         c
     } else {
@@ -501,10 +504,10 @@ pub fn ask_approval(msg: &str, session_ok: bool) -> Approval {
         return Approval::Deny;
     };
     let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if answer == session && session_ok {
+    if session.is_some_and(|s| answer == s) {
         Approval::Session
     } else if answer == once || (out.status.success() && answer.is_empty()) {
-        // zenity says "Allow once" by exiting 0 with nothing on stdout
+        // zenity says the ok label by exiting 0 with nothing on stdout
         Approval::Once
     } else {
         Approval::Deny

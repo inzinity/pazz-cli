@@ -30,6 +30,20 @@ pub struct Config {
     /// Environments agents may never use; `None` means the defaults (prod, production, live).
     #[serde(default)]
     pub protected_envs: Option<Vec<String>>,
+    /// What a project's sandboxed sessions may do beyond the defaults (`pazz allow`).
+    #[serde(default)]
+    pub grant: Vec<Grant>,
+}
+
+/// One widening of the sandbox for a directory tree. Lives in the user's config, never in project
+/// files: a cloned repo must not be able to grant itself anything.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct Grant {
+    pub path: String,
+    /// `host` or `tls-compat`
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

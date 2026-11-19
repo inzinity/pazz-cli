@@ -7,6 +7,7 @@
 //! environments, and only to processes of this session. For Claude Code, secrets tagged with `--host`
 //! never enter the sandbox at all: commands see a placeholder that the sandbox proxy replaces on
 //! requests to those hosts.
+use crate::grants::{self, Grants};
 use crate::{agent, envs, guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -496,17 +497,18 @@ fn toml_str(s: &str) -> String {
 }
 
 /// Once any secret is host-tagged, Claude Code's proxy lets the agent reach only these domains.
-fn allowed_domains(hosted: &[Hosted]) -> Vec<&str> {
+fn allowed_domains<'a>(hosted: &'a [Hosted], grants: &'a Grants) -> Vec<&'a str> {
     let mut domains: Vec<&str> = hosted
         .iter()
         .flat_map(|h| h.hosts.iter().chain(&h.reach).map(String::as_str))
+        .chain(grants.hosts.iter().map(String::as_str))
         .collect();
     domains.sort();
     domains.dedup();
     domains
 }
 
-fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value {
+fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], grants: &Grants) -> Value {
     let deny_read: Vec<String> = private.iter().map(|p| p.display().to_string()).collect();
     // Read/Edit/Grep run outside the sandbox, so they need permission rules as well (`//` = absolute).
     // /proc would show Claude Code's own environment, which holds the masked values.
@@ -529,7 +531,7 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
     let mut credentials = Vec::new();
     if !hosted.is_empty() {
         network["tlsTerminate"] = json!({});
-        network["allowedDomains"] = json!(allowed_domains(hosted));
+        network["allowedDomains"] = json!(allowed_domains(hosted, grants));
         for h in hosted {
             credentials.push(json!({"name": h.var, "mode": "mask", "injectHosts": h.hosts}));
         }
@@ -554,6 +556,7 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
             // nor are the vault and config, which a broker re-reads on every request
             "filesystem": { "denyRead": deny_read, "denyWrite": deny_write },
             "network": network,
+            "enableWeakerNetworkIsolation": grants.tls_compat,
             "credentials": { "envVars": credentials, "awsPairs": aws_pairs },
         },
         "permissions": {
@@ -565,6 +568,7 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted]) -> Value
                 "Bash(pazz generate:*)",
                 "Bash(pazz insert:*)",
                 "Bash(pazz request:*)",
+                "Bash(pazz request-access:*)",
                 "Bash(pazz import:*)",
                 "Bash(pazz needs:*)",
                 "Bash(pazz tag:*)",
@@ -733,6 +737,11 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     } else {
         Vec::new()
     };
+    let grants = if kind == Kind::Claude {
+        grants::for_project(&vault::load()?, &vault::project_of(&project))
+    } else {
+        Grants::default()
+    };
     if !hosted.is_empty() && !claude_version_ok()? {
         bail!(
             "Claude Code {}.{}.{} or newer is needed to keep host-tagged secrets out of the sandbox; update Claude Code (`claude update`)",
@@ -770,7 +779,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             session.settings = Some(settings.clone());
             store::write_private(
                 &settings,
-                &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted))?,
+                &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted, &grants))?,
             )?;
             let mut c = Command::new("claude");
             c.arg("--settings").arg(&settings);
@@ -847,8 +856,11 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     if !hosted.is_empty() {
         eprintln!(
             "  network       only {}; other sites are blocked",
-            allowed_domains(&hosted).join(", ")
+            allowed_domains(&hosted, &grants).join(", ")
         );
+    }
+    if grants.tls_compat {
+        eprintln!("  allowed       weaker network isolation, so Go programs such as gh can verify TLS (pazz allow ls)");
     }
     if kind == Kind::Claude {
         let readable = readable_credentials();

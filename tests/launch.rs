@@ -1098,3 +1098,149 @@ fn a_session_that_unlocked_leaves_the_vault_unlocked_for_another_still_running()
     assert!(start());
     wait_for(|| !e.ok(&["status"], None).contains("unlocked"));
 }
+
+fn dialog_saying(e: &Env, answer: &str) -> String {
+    let dbin = e.dir("dialogbin");
+    fs::create_dir_all(&dbin).unwrap();
+    for name in ["osascript", "zenity"] {
+        fs::write(dbin.join(name), format!("#!/bin/sh\necho '{answer}'\n")).unwrap();
+        fs::set_permissions(dbin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    dbin.display().to_string()
+}
+
+fn settings_of(e: &Env, bin: &Path, out: &Path) -> (serde_json::Value, String) {
+    let r = launch(e, bin, &["claude", "-p", "hello"]);
+    assert!(r.ok, "{}", r.err);
+    let s = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
+    (s, r.err)
+}
+
+#[test]
+fn grants_widen_the_sandbox_for_the_project_and_only_when_you_set_them() {
+    let e = seeded();
+    let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
+    let (s, _) = settings_of(&e, &bin, &out);
+    assert_eq!(s["sandbox"]["enableWeakerNetworkIsolation"], false);
+    assert!(!s["sandbox"]["network"]["allowedDomains"].to_string().contains("github"));
+
+    e.ok(&["allow", "host", "API.GitHub.com", "uploads.github.com"], None);
+    e.ok(&["allow", "tls-compat"], None);
+    let list = e.ok(&["allow", "ls"], None);
+    assert!(
+        list.contains("reach api.github.com") && list.contains("weaker network isolation"),
+        "{list}"
+    );
+    let (s, err) = settings_of(&e, &bin, &out);
+    assert_eq!(s["sandbox"]["enableWeakerNetworkIsolation"], true);
+    let domains = s["sandbox"]["network"]["allowedDomains"].to_string();
+    assert!(
+        domains.contains("api.github.com")
+            && domains.contains("uploads.github.com")
+            && domains.contains("api.example.com"),
+        "{domains}"
+    );
+    assert!(err.contains("weaker network isolation"), "{err}");
+    assert!(err.contains("api.github.com"), "{err}");
+
+    // another project gets nothing
+    let other = e.dir("proj/other");
+    fs::create_dir_all(&other).unwrap();
+    assert!(!e.run(&other, &["allow", "ls"], None).out.contains("proj/other"));
+
+    e.ok(&["allow", "rm", "host", "api.github.com"], None);
+    e.ok(&["allow", "rm", "tls-compat"], None);
+    let (s, _) = settings_of(&e, &bin, &out);
+    assert_eq!(s["sandbox"]["enableWeakerNetworkIsolation"], false);
+    let domains = s["sandbox"]["network"]["allowedDomains"].to_string();
+    assert!(
+        !domains.contains("api.github.com") && domains.contains("uploads.github.com"),
+        "{domains}"
+    );
+    e.fail(&["allow", "rm", "host", "api.github.com"], None);
+}
+
+#[test]
+fn grants_refuse_hosts_too_wide_to_mean_anything_and_agents_cannot_set_them() {
+    let e = seeded();
+    let long = format!("{}.com", "a".repeat(250));
+    e.fail(&["allow", "host", &long], None);
+    for bad in [
+        "*",
+        "*.com",
+        "https://api.github.com",
+        "a b",
+        "api..github.com",
+        "-x.com",
+        "",
+    ] {
+        e.fail(&["allow", "host", bad], None);
+    }
+    e.ok(&["allow", "host", "*.github.com"], None);
+    for args in [
+        &["allow", "host", "evil.example.com"][..],
+        &["allow", "tls-compat"],
+        &["allow", "rm", "tls-compat"],
+    ] {
+        let o = e.raw_env(&e.dir("proj/app"), args, None, &[("CLAUDECODE", "1")]);
+        assert!(!o.status.success(), "an agent must not grant itself: {args:?}");
+    }
+    assert!(!e.ok(&["allow", "ls"], None).contains("evil"));
+}
+
+#[test]
+fn an_agent_can_ask_for_access_and_only_your_answer_grants_it() {
+    let e = seeded();
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"pazz request-access host 'bad host' > $OUT/ok 2>&1
+pazz request-access host api.github.com --why "list pull requests" >> $OUT/ok 2>&1
+pazz request-access tls-compat >> $OUT/ok 2>&1
+exit 0"#,
+    );
+    // a malformed ask is refused before any dialog and doesn't silence asking; a "no" grants
+    // nothing and turns the next ask away without a second dialog
+    let dbin = dialog_saying(&e, "Deny");
+    let path = format!("{}:{}:{}", bin.display(), dbin, std::env::var("PATH").unwrap());
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude"],
+        None,
+        &[("PATH", &path), ("DISPLAY", ":0")],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let ok = read(out.join("ok"));
+    assert!(ok.contains("is not a host name"), "{ok}");
+    assert!(ok.contains("the user declined"), "{ok}");
+    assert!(ok.contains("wait a minute"), "{ok}");
+    assert_eq!(e.ok(&["allow", "ls"], None).trim(), "");
+
+    // yes: kept for this project, and the next session starts with it
+    let dbin = dialog_saying(&e, "Allow for this project");
+    let path = format!("{}:{}:{}", bin.display(), dbin, std::env::var("PATH").unwrap());
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude"],
+        None,
+        &[("PATH", &path), ("DISPLAY", ":0")],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let ok = read(out.join("ok"));
+    assert!(
+        ok.contains("allowed for this project: reach api.github.com; to apply it"),
+        "{ok}"
+    );
+    let list = e.ok(&["allow", "ls"], None);
+    assert!(
+        list.contains("reach api.github.com") && list.contains("weaker network isolation"),
+        "{list}"
+    );
+}
+
+#[test]
+fn asking_for_access_outside_a_session_points_to_pazz_allow() {
+    let e = seeded();
+    let err = e.fail(&["request-access", "host", "api.github.com"], None);
+    assert!(err.contains("pazz allow"), "{err}");
+}

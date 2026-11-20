@@ -451,10 +451,18 @@ pub enum Approval {
     Deny,
     Once,
     Session,
+    /// the dialog timed out: the person may be away, which is not a "no"
+    NoAnswer,
 }
 
+/// How long an approval dialog waits; long enough to come back to the desk.
+pub const DIALOG_SECS: u32 = 300;
+
+/// What the agent is told when a dialog times out, so it neither reads it as a "no" nor gives up.
+pub const NO_ANSWER: &str = "no answer: the dialog closed unanswered after 5 minutes; ask again when the user is back";
+
 /// Asks the person to approve a release, in a dialog outside the agent's reach. Anything but a clear
-/// yes (no desktop, closed, timed out) is a no.
+/// yes (no desktop, closed, timed out) releases nothing.
 /// `session`: also offer to allow the same secrets for the rest of the session.
 pub fn ask_approval(msg: &str, session_ok: bool) -> Approval {
     ask_choice(msg, "Allow once", session_ok.then_some("Allow for session"))
@@ -472,9 +480,9 @@ pub fn ask_choice(msg: &str, once: &str, session: Option<&str>) -> Approval {
             "-e",
             "on run argv",
             "-e",
-            &format!("set r to display dialog (item 1 of argv) with title \"pazz\" buttons {buttons} default button \"Deny\" cancel button \"Deny\" giving up after 120"),
+            &format!("set r to display dialog (item 1 of argv) with title \"pazz\" buttons {buttons} default button \"Deny\" cancel button \"Deny\" giving up after {DIALOG_SECS}"),
             "-e",
-            "if gave up of r then return \"Deny\"",
+            "if gave up of r then return \"NoAnswer\"",
             "-e",
             "return button returned of r",
             "-e",
@@ -484,15 +492,10 @@ pub fn ask_choice(msg: &str, once: &str, session: Option<&str>) -> Approval {
         c
     } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
         let mut c = Command::new("zenity");
-        c.args([
-            "--question",
-            "--no-markup",
-            "--title=pazz",
-            "--timeout=120",
-            "--cancel-label=Deny",
-        ])
-        .arg(format!("--ok-label={once}"))
-        .arg(format!("--text={msg}"));
+        c.args(["--question", "--no-markup", "--title=pazz", "--cancel-label=Deny"])
+            .arg(format!("--timeout={DIALOG_SECS}"))
+            .arg(format!("--ok-label={once}"))
+            .arg(format!("--text={msg}"));
         if let Some(s) = session {
             c.arg(format!("--extra-button={s}"));
         }
@@ -504,7 +507,10 @@ pub fn ask_choice(msg: &str, once: &str, session: Option<&str>) -> Approval {
         return Approval::Deny;
     };
     let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if session.is_some_and(|s| answer == s) {
+    // zenity exits 5 on its timeout
+    if answer == "NoAnswer" || out.status.code() == Some(5) {
+        Approval::NoAnswer
+    } else if session.is_some_and(|s| answer == s) {
         Approval::Session
     } else if answer == once || (out.status.success() && answer.is_empty()) {
         // zenity says the ok label by exiting 0 with nothing on stdout

@@ -131,19 +131,20 @@ pub fn allow_cmd(cmd: AllowCmd) -> Result<()> {
 }
 
 /// The agent asks, from inside a sandboxed session; what the person answers in the dialog is the grant.
-pub fn request(project: &Path, who: &str, kind: &str, value: Option<&str>, why: Option<&str>) -> Result<String> {
+pub fn request(project: &Path, kind: &str, value: Option<&str>, why: Option<&str>) -> Result<String> {
     let g = parse(kind, value)?;
     if has(&vault::load()?, project, &g) {
         return Ok(format!("already allowed: {}", describe(&g)));
     }
     let msg = format!(
-        "{who} asks to let this project's sandboxed sessions:\n  {}\n\nProject: {}\n\nIt says this is for (not verified):\n  {}\n\nAllowing lasts until you remove it with `pazz allow rm`, and applies from the next `pazz claude` start (`pazz claude -- --continue` resumes this conversation).",
+        "An agent session asks to let this project's sandboxed sessions:\n  {}\n\nProject: {}\n\nIt says this is for (not verified):\n  {}\n\nApplies from the next `pazz claude` start; `pazz claude -- --continue` resumes this conversation. Lasts until `pazz allow rm`.",
         describe(&g),
         ops::dialog_text(&project.display().to_string(), 160),
         ops::dialog_text(why.unwrap_or("(no reason given)"), 200),
     );
     match ops::ask_choice(&msg, "Allow for this project", None) {
         ops::Approval::Deny => bail!("the user declined"),
+        ops::Approval::NoAnswer => bail!(ops::NO_ANSWER),
         _ => {
             // read again: the dialog can stay open for minutes, and the config may have changed
             let mut cfg = vault::load()?;

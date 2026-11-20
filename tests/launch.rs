@@ -820,8 +820,13 @@ fn approver(e: &Env, button: &str) -> PathBuf {
 
 #[test]
 fn with_confirm_each_release_waits_for_the_person() {
-    // after a "no", the next request is refused without a new dialog
-    for (button, runs_ok, asked) in [("Deny", 0, 1), ("Allow once", 2, 2), ("Allow for session", 2, 1)] {
+    // after a "no", the next request is refused without a new dialog; a timed-out dialog isn't a "no"
+    for (button, runs_ok, asked) in [
+        ("Deny", 0, 1),
+        ("NoAnswer", 0, 2),
+        ("Allow once", 2, 2),
+        ("Allow for session", 2, 1),
+    ] {
         let e = seeded();
         let dbin = approver(&e, button);
         let (bin, out) = fake(
@@ -847,8 +852,11 @@ exit 0"#,
         let run = read(out.join("run"));
         assert_eq!(run.matches("ran").count(), runs_ok, "{button}: {run}");
         assert_eq!(read(e.dir("asked")).lines().count(), asked, "{button}");
-        if runs_ok == 0 {
+        if button == "Deny" {
             assert!(run.contains("declined"), "{run}");
+        }
+        if button == "NoAnswer" {
+            assert!(run.contains("no answer") && !run.contains("declined"), "{run}");
         }
     }
 }
@@ -1199,6 +1207,22 @@ pazz request-access host api.github.com --why "list pull requests" >> $OUT/ok 2>
 pazz request-access tls-compat >> $OUT/ok 2>&1
 exit 0"#,
     );
+    // a dialog that times out is no answer, not a "no": nothing granted, and the next ask still
+    // gets its own dialog
+    let dbin = dialog_saying(&e, "NoAnswer");
+    let path = format!("{}:{}:{}", bin.display(), dbin, std::env::var("PATH").unwrap());
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude"],
+        None,
+        &[("PATH", &path), ("DISPLAY", ":0")],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let ok = read(out.join("ok"));
+    assert_eq!(ok.matches("no answer: the dialog closed unanswered").count(), 2, "{ok}");
+    assert!(!ok.contains("declined"), "{ok}");
+    assert_eq!(e.ok(&["allow", "ls"], None).trim(), "");
+
     // a malformed ask is refused before any dialog and doesn't silence asking; a "no" grants
     // nothing and turns the next ask away without a second dialog
     let dbin = dialog_saying(&e, "Deny");

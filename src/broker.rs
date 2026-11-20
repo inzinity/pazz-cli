@@ -684,7 +684,6 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             let granted = outside_answer(|| {
                 crate::grants::request(
                     &project_of(&cwd),
-                    who,
                     &req.name,
                     req.argv.first().map(String::as_str),
                     req.description.as_deref(),
@@ -692,6 +691,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             });
             let msg = match granted {
                 Ok(m) => m,
+                Err(e) if e.to_string() == ops::NO_ANSWER => return Err(e),
                 Err(e) => {
                     set_quiet(policy);
                     return Err(e);
@@ -993,7 +993,7 @@ fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&
             check_quiet(policy)?;
             // names first: they're what's at stake; the command is only what the agent says
             let msg = format!(
-                "{who} asks for these secrets:\n  {}\n\nEnvironment: {}\nScope: {}\n\nIt says they are for (not verified):\n  {}\n\nAllowing releases the values to the agent's process.",
+                "An agent session asks for these secrets:\n  {}\n\nEnvironment: {}\nScope: {}\n\nIt says they are for (not verified):\n  {}\n\nAllowing releases the values to the agent's process.",
                 ops::dialog_text(&names.join(", "), 400),
                 crate::envs::current().unwrap_or_else(|| "shared values only".into()),
                 ops::dialog_text(scope, 120),
@@ -1015,6 +1015,7 @@ fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&
                     set_quiet(policy);
                     false
                 }
+                ops::Approval::NoAnswer => bail!(ops::NO_ANSWER),
             })
         }
     }

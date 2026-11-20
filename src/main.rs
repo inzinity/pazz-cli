@@ -186,11 +186,10 @@ fn run() -> Result<()> {
             Some(Cmd::Rm {
                 name, recursive: false, ..
             }) => broker::client(&sock, broker::Req { name, ..req("rm") }),
-            Some(Cmd::RequestAccess { kind, value, why }) => broker::client(
+            Some(Cmd::RequestAccess { grants, why }) => broker::client(
                 &sock,
                 broker::Req {
-                    name: kind,
-                    argv: value.into_iter().collect(),
+                    argv: grants,
                     description: why,
                     ..req("access")
                 },

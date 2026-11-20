@@ -1203,7 +1203,8 @@ fn an_agent_can_ask_for_access_and_only_your_answer_grants_it() {
         &e,
         "claude",
         r#"pazz request-access host 'bad host' > $OUT/ok 2>&1
-pazz request-access host api.github.com --why "list pull requests" >> $OUT/ok 2>&1
+pazz request-access host >> $OUT/ok 2>&1
+pazz request-access host api.github.com tls-compat --why "list pull requests" >> $OUT/ok 2>&1
 pazz request-access tls-compat >> $OUT/ok 2>&1
 exit 0"#,
     );
@@ -1222,6 +1223,7 @@ exit 0"#,
     assert_eq!(ok.matches("no answer: the dialog closed unanswered").count(), 2, "{ok}");
     assert!(!ok.contains("declined"), "{ok}");
     assert_eq!(e.ok(&["allow", "ls"], None).trim(), "");
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("grants changed"));
 
     // a malformed ask is refused before any dialog and doesn't silence asking; a "no" grants
     // nothing and turns the next ask away without a second dialog
@@ -1235,12 +1237,12 @@ exit 0"#,
     );
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let ok = read(out.join("ok"));
-    assert!(ok.contains("is not a host name"), "{ok}");
+    assert!(ok.contains("is not a host name") && ok.contains("which host?"), "{ok}");
     assert!(ok.contains("the user declined"), "{ok}");
     assert!(ok.contains("wait a minute"), "{ok}");
     assert_eq!(e.ok(&["allow", "ls"], None).trim(), "");
 
-    // yes: kept for this project, and the next session starts with it
+    // yes, to both in one dialog: kept for this project, and the next session starts with it
     let dbin = dialog_saying(&e, "Allow for this project");
     let path = format!("{}:{}:{}", bin.display(), dbin, std::env::var("PATH").unwrap());
     let o = e.raw_env(
@@ -1252,9 +1254,13 @@ exit 0"#,
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let ok = read(out.join("ok"));
     assert!(
-        ok.contains("allowed for this project: reach api.github.com; to apply it"),
+        ok.contains("allowed for this project: reach api.github.com, weaker network isolation"),
         "{ok}"
     );
+    assert!(ok.contains("already allowed"), "{ok}");
+    // without a terminal to ask on, pazz says how to resume with them
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("grants changed; `pazz claude -- --continue`"), "{err}");
     let list = e.ok(&["allow", "ls"], None);
     assert!(
         list.contains("reach api.github.com") && list.contains("weaker network isolation"),
@@ -1267,4 +1273,57 @@ fn asking_for_access_outside_a_session_points_to_pazz_allow() {
     let e = seeded();
     let err = e.fail(&["request-access", "host", "api.github.com"], None);
     assert!(err.contains("pazz allow"), "{err}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exiting_after_a_grant_offers_to_resume_the_conversation_with_it() {
+    let e = seeded();
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"echo "run $*" >> $OUT/runs
+cp "$2" $OUT/settings.json
+[ -f $OUT/asked ] || { touch $OUT/asked; pazz request-access tls-compat; }
+exit 0"#,
+    );
+    let dbin = dialog_saying(&e, "Allow for this project");
+    let path = format!("{}:{}:{}", bin.display(), dbin, std::env::var("PATH").unwrap());
+    let app = e.dir("proj/app");
+    // the question is only asked on a terminal: `script` gives pazz one
+    let inner = e.command(&app, &[], &[("PATH", &path), ("DISPLAY", ":0")]);
+    let mut c = std::process::Command::new("script");
+    c.args([
+        "-q",
+        "/dev/null",
+        env!("CARGO_BIN_EXE_pazz"),
+        "claude",
+        "--",
+        "--model",
+        "x",
+    ])
+    .current_dir(&app);
+    for (k, v) in inner.get_envs() {
+        match v {
+            Some(v) => c.env(k, v),
+            None => c.env_remove(k),
+        };
+    }
+    let mut o = c
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(o.stdin.as_mut().unwrap(), b"\n").unwrap();
+    let o = o.wait_with_output().unwrap();
+    let shown = String::from_utf8_lossy(&o.stdout);
+    assert!(shown.contains("Resume the conversation with them?"), "{shown}");
+    let runs = read(out.join("runs"));
+    assert_eq!(runs.lines().count(), 2, "{runs}");
+    assert!(!runs.lines().next().unwrap().contains("--continue"), "{runs}");
+    assert!(runs.lines().nth(1).unwrap().ends_with("--model x --continue"), "{runs}");
+    // the second start's sandbox has the grant
+    let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
+    assert_eq!(s["sandbox"]["enableWeakerNetworkIsolation"], true);
 }

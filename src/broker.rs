@@ -674,21 +674,14 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         }
         "access" => {
             // a malformed ask is the agent's mistake, not the user's "no": it doesn't silence asking
-            crate::grants::parse(&req.name, req.argv.first().map(String::as_str))?;
+            crate::grants::parse_all(&req.argv)?;
             check_quiet(policy)?;
             eprintln!(
-                "[pazz broker] {who} asks for access: {} {:?}",
-                guard::clean(&req.name),
+                "[pazz broker] {who} asks for access: {:?}",
                 req.argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>()
             );
-            let granted = outside_answer(|| {
-                crate::grants::request(
-                    &project_of(&cwd),
-                    &req.name,
-                    req.argv.first().map(String::as_str),
-                    req.description.as_deref(),
-                )
-            });
+            let granted =
+                outside_answer(|| crate::grants::request(&project_of(&cwd), &req.argv, req.description.as_deref()));
             let msg = match granted {
                 Ok(m) => m,
                 Err(e) if e.to_string() == ops::NO_ANSWER => return Err(e),

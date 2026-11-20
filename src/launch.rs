@@ -11,6 +11,7 @@ use crate::grants::{self, Grants};
 use crate::{agent, envs, guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -705,6 +706,33 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
     std::process::exit(code)
 }
 
+/// What `now` allows that `before` didn't.
+fn added(before: &Grants, now: &Grants) -> Vec<String> {
+    let mut what: Vec<String> = now
+        .hosts
+        .iter()
+        .filter(|h| !before.hosts.contains(h))
+        .map(|h| format!("reach {h}"))
+        .collect();
+    if now.tls_compat && !before.tls_compat {
+        what.push("weaker network isolation".into());
+    }
+    what
+}
+
+/// Asks on the terminal whether to restart the agent with the grants approved during its session.
+fn resume_with(what: &[String]) -> bool {
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    eprint!(
+        "[pazz] grants changed during this session ({}). Resume the conversation with them? [Y/n] ",
+        what.join(", ")
+    );
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok() && !answer.trim().to_ascii_lowercase().starts_with('n')
+}
+
 pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm: bool, args: &[String]) -> Result<()> {
     guard::require_human(kind.name())?;
     check_args(kind, args)?;
@@ -773,41 +801,54 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         relock,
     };
 
-    let mut c = match kind {
-        Kind::Claude => {
-            let settings = state.join(format!("claude-{pid}.json"));
-            session.settings = Some(settings.clone());
-            store::write_private(
-                &settings,
-                &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted, &grants))?,
-            )?;
-            let mut c = Command::new("claude");
-            c.arg("--settings").arg(&settings);
-            c.env("PAZZ_BROKER", &sock);
-            if let Some(e) = &env {
-                c.env("PAZZ_ENV", e);
+    let settings = state.join(format!("claude-{pid}.json"));
+    if kind == Kind::Claude {
+        session.settings = Some(settings.clone());
+    }
+    let command = |grants: &Grants, args: &[String]| -> Result<Command> {
+        let mut c = match kind {
+            Kind::Claude => {
+                store::write_private(
+                    &settings,
+                    &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted, grants))?,
+                )?;
+                let mut c = Command::new("claude");
+                c.arg("--settings").arg(&settings);
+                c.env("PAZZ_BROKER", &sock);
+                if let Some(e) = &env {
+                    c.env("PAZZ_ENV", e);
+                }
+                // the real values stay in Claude Code's own process; its sandbox proxy swaps them in
+                for h in &hosted {
+                    c.env(&h.var, h.value.as_str());
+                }
+                c.args(args);
+                c
             }
-            // the real values stay in Claude Code's own process; its sandbox proxy swaps them in
-            for h in &hosted {
-                c.env(&h.var, h.value.as_str());
+            Kind::Codex => {
+                let mut c = Command::new("codex");
+                // Codex drops every top-level -c once a subcommand has a -c of its own (seen in 0.159),
+                // so the overrides go after the subcommand, where they merge with the user's
+                let sub = args
+                    .first()
+                    .filter(|a| ["exec", "e", "review", "resume", "fork"].contains(&a.as_str()));
+                c.args(sub);
+                c.args(codex_args(&private, &project, &sock, env.as_deref()));
+                c.args(&args[sub.map_or(0, |_| 1)..]);
+                c
             }
-            c.args(args);
-            c
+        };
+        c.env("PAZZ_AGENT", "1");
+        // a backend's credentials in this environment (a store token) stay out of the agent's
+        for vt in vault::all()? {
+            if let Some(b) = &vt.backend {
+                for e in crate::backend::private(b)?.1 {
+                    c.env_remove(e);
+                }
+            }
         }
-        Kind::Codex => {
-            let mut c = Command::new("codex");
-            // Codex drops every top-level -c once a subcommand has a -c of its own (seen in 0.159),
-            // so the overrides go after the subcommand, where they merge with the user's
-            let sub = args
-                .first()
-                .filter(|a| ["exec", "e", "review", "resume", "fork"].contains(&a.as_str()));
-            c.args(sub);
-            c.args(codex_args(&private, &project, &sock, env.as_deref()));
-            c.args(&args[sub.map_or(0, |_| 1)..]);
-            c
-        }
+        Ok(c)
     };
-    c.env("PAZZ_AGENT", "1");
 
     let mut protected = envs::protected(&vault::load()?);
     protected.retain(|e| !allow_protected.contains(e));
@@ -881,23 +922,37 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     );
     eprintln!("  log           {}", home_relative(&log));
 
-    // a backend's credentials in this environment (a store token) stay out of the agent's
-    for vt in vault::all()? {
-        if let Some(b) = &vt.backend {
-            for e in crate::backend::private(b)?.1 {
-                c.env_remove(e);
-            }
+    let mut grants = grants;
+    let mut args = args.to_vec();
+    let code = loop {
+        let status = command(&grants, &args)?.spawn().and_then(|mut ch| {
+            // the agent handles Ctrl-C itself; this process only has to outlive it and clean up
+            unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+            ch.wait()
+        });
+        let code = status
+            .with_context(|| format!("could not start {} (is it installed and on PATH?)", kind.name()))?
+            .code()
+            .unwrap_or(1);
+        // a grant approved during the session only reaches the sandbox when Claude Code starts again;
+        // resuming here keeps the broker and the unlocked vault, so there is no passphrase to retype
+        if kind != Kind::Claude || args.iter().any(|a| a == "-p" || a == "--print") {
+            break code;
         }
-    }
-    let status = c.spawn().and_then(|mut ch| {
-        // the agent handles Ctrl-C itself; this process only has to outlive it and clean up
-        unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
-        ch.wait()
-    });
-    let code = status
-        .with_context(|| format!("could not start {} (is it installed and on PATH?)", kind.name()))?
-        .code()
-        .unwrap_or(1);
+        let now = grants::for_project(&vault::load()?, &main);
+        let what = added(&grants, &now);
+        if what.is_empty() {
+            break code;
+        }
+        if !resume_with(&what) {
+            eprintln!("[pazz] grants changed; `pazz claude -- --continue` resumes this conversation with them");
+            break code;
+        }
+        grants = now;
+        if !args.iter().any(|a| a == "--continue" || a == "-c") {
+            args.push("--continue".into());
+        }
+    };
     drop(session);
     std::process::exit(code)
 }

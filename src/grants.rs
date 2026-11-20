@@ -53,6 +53,26 @@ pub fn parse(kind: &str, value: Option<&str>) -> Result<Grant> {
     })
 }
 
+/// `host NAME` (repeatable) and `tls-compat` in any order, as one list.
+pub fn parse_all(words: &[String]) -> Result<Vec<Grant>> {
+    let mut out: Vec<Grant> = Vec::new();
+    let mut w = words.iter();
+    while let Some(kind) = w.next() {
+        let g = if kind == HOST {
+            parse(HOST, w.next().map(String::as_str))?
+        } else {
+            parse(kind, None)?
+        };
+        if !out.contains(&g) {
+            out.push(g);
+        }
+    }
+    if out.is_empty() {
+        bail!("what to allow? e.g. `host api.github.com tls-compat`");
+    }
+    Ok(out)
+}
+
 pub fn describe(g: &Grant) -> String {
     if g.kind == HOST {
         format!("reach {}", g.value)
@@ -131,14 +151,18 @@ pub fn allow_cmd(cmd: AllowCmd) -> Result<()> {
 }
 
 /// The agent asks, from inside a sandboxed session; what the person answers in the dialog is the grant.
-pub fn request(project: &Path, kind: &str, value: Option<&str>, why: Option<&str>) -> Result<String> {
-    let g = parse(kind, value)?;
-    if has(&vault::load()?, project, &g) {
-        return Ok(format!("already allowed: {}", describe(&g)));
+pub fn request(project: &Path, words: &[String], why: Option<&str>) -> Result<String> {
+    let cfg = vault::load()?;
+    let wanted: Vec<Grant> = parse_all(words)?
+        .into_iter()
+        .filter(|g| !has(&cfg, project, g))
+        .collect();
+    if wanted.is_empty() {
+        return Ok("already allowed".into());
     }
+    let list = wanted.iter().map(describe).collect::<Vec<_>>().join("\n  ");
     let msg = format!(
-        "An agent session asks to let this project's sandboxed sessions:\n  {}\n\nProject: {}\n\nIt says this is for (not verified):\n  {}\n\nApplies from the next `pazz claude` start; `pazz claude -- --continue` resumes this conversation. Lasts until `pazz allow rm`.",
-        describe(&g),
+        "An agent session asks to let this project's sandboxed sessions:\n  {list}\n\nProject: {}\n\nIt says this is for (not verified):\n  {}\n\nApplies when you exit this session: `pazz claude` then offers to resume the conversation with it. Lasts until `pazz allow rm`.",
         ops::dialog_text(&project.display().to_string(), 160),
         ops::dialog_text(why.unwrap_or("(no reason given)"), 200),
     );
@@ -148,11 +172,13 @@ pub fn request(project: &Path, kind: &str, value: Option<&str>, why: Option<&str
         _ => {
             // read again: the dialog can stay open for minutes, and the config may have changed
             let mut cfg = vault::load()?;
-            add(&mut cfg, project, g.clone());
+            for g in &wanted {
+                add(&mut cfg, project, g.clone());
+            }
             vault::save(&cfg)?;
             Ok(format!(
-                "allowed for this project: {}; to apply it, the user restarts with `pazz claude -- --continue`, which resumes this conversation",
-                describe(&g)
+                "allowed for this project: {}; to apply it, the user exits this session (/exit) and pazz offers to resume this conversation with it",
+                list.replace("\n  ", ", ")
             ))
         }
     }

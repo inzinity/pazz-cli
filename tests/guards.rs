@@ -505,7 +505,7 @@ fn hook_allows_the_safe_workflow() {
         "pazz sync",
         "pazz status",
         "pazz which",
-        "pazz request-access host api.github.com --why \"list pull requests\"",
+        "pazz request-access host api.github.com tls-compat --why \"list pull requests\"",
         "pazz 2>/dev/null ls",
         "pazz 2> /dev/null ls",
         "pazz ls 2>&1 | head",

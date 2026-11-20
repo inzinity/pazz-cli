@@ -1088,10 +1088,22 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
     } else {
         Some(crate::proxy::listen(sock, &r.placeholders)?)
     };
-    let plain = local
-        .as_ref()
-        .map(|l| crate::proxy::command_env(&r.placeholders, l))
-        .unwrap_or_default();
+    let settings = crate::settings::current(env.filter(|e| *e != "none"))?;
+    crate::settings::check_against(
+        &settings,
+        r.env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain(r.placeholders.iter().map(|p| (p.var.as_str(), ""))),
+    )?;
+    let mut plain: Vec<(String, Zeroizing<String>)> =
+        settings.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect();
+    plain.extend(
+        local
+            .as_ref()
+            .map(|l| crate::proxy::command_env(&r.placeholders, l))
+            .unwrap_or_default(),
+    );
     let code = runner::exec(cmd, &r.env, &plain, mask)?;
     // the run's CA goes with it
     drop(local);

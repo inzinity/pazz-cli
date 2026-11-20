@@ -176,14 +176,17 @@ pub fn run_with_secrets(cmd: &[String], mask: bool, only: &[String]) -> Result<(
         .into_iter()
         .filter_map(|(k, p)| value_if_readable(&p).transpose().map(|v| v.map(|v| (k, v))))
         .collect::<Result<_>>()?;
+    let settings = crate::settings::current(crate::envs::current().as_deref())?;
+    crate::settings::check_against(&settings, secrets.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
+    let plain: Vec<(String, Zeroizing<String>)> = settings.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect();
     if vault::is_multi() {
         eprintln!("[pazz] vault: {}", vault::current().name);
     }
-    std::process::exit(exec(cmd, &secrets, &[], mask)?)
+    std::process::exit(exec(cmd, &secrets, &plain, mask)?)
 }
 
 /// Runs `cmd` with `secrets` in its environment, masking them in its output, and `plain` variables
-/// (placeholders and their addresses, worthless elsewhere) unmasked; returns its exit code.
+/// (settings, and placeholders and their addresses, worthless elsewhere) unmasked; returns its exit code.
 pub fn exec(
     cmd: &[String],
     secrets: &[(String, Zeroizing<String>)],

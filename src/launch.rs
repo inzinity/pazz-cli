@@ -578,6 +578,9 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], grants: 
                 "Bash(pazz request-access:*)",
                 "Bash(pazz import:*)",
                 "Bash(pazz needs:*)",
+                "Bash(pazz set:*)",
+                "Bash(pazz unset:*)",
+                "Bash(pazz settings:*)",
                 "Bash(pazz tag:*)",
                 "Bash(pazz rm:*)",
                 "Bash(pazz --env:*)",
@@ -660,6 +663,7 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
                 "permissions": { "allow": [
                     "Bash(pazz run:*)", "Bash(pazz ls:*)", "Bash(pazz find:*)", "Bash(pazz info:*)",
                     "Bash(pazz generate:*)", "Bash(pazz insert:*)", "Bash(pazz request:*)", "Bash(pazz import:*)", "Bash(pazz needs:*)",
+                    "Bash(pazz set:*)", "Bash(pazz unset:*)", "Bash(pazz settings:*)",
                     "Bash(pazz tag:*)", "Bash(pazz rm:*)",
                     "Bash(pazz --env:*)",
                 ]},
@@ -954,6 +958,13 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     }
     if grants.tls_compat {
         eprintln!("  allowed       weaker network isolation, so Go programs such as gh can verify TLS (pazz allow ls)");
+    }
+    let files = crate::settings::dotenv_files(&main);
+    if !files.is_empty() {
+        eprintln!(
+            "  warning       {} hold values in plain text the agent can read; `pazz import` them, then delete",
+            files.join(", ")
+        );
     }
     if kind == Kind::Claude {
         let readable = readable_credentials();

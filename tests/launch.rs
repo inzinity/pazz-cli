@@ -887,13 +887,24 @@ fn codex_gets_the_prompt_guard_and_refuses_bypassing_hook_trust() {
 #[test]
 fn needs_works_through_the_broker() {
     let e = seeded();
-    fs::write(e.dir("proj/app/.pazz-needs"), "db-url\napi-token\nmissing-one\n").unwrap();
-    let (bin, out) = fake(&e, "claude", "pazz needs > $OUT/needs 2>&1; echo $? >> $OUT/needs");
+    fs::write(
+        e.dir("proj/app/pazz.toml"),
+        "[needs]\ndb-url = \"\"\napi-token = \"\"\nmissing-one = \"\"\n\n[settings]\nPORT = 3000\n",
+    )
+    .unwrap();
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"pazz needs > $OUT/needs 2>&1; echo $? >> $OUT/needs
+pazz run -- sh -c 'echo "port $PORT"' > $OUT/run 2>&1"#,
+    );
     assert!(launch(&e, &bin, &["claude"]).ok);
     let n = read(out.join("needs"));
     // api-token is host-tagged: the broker withholds it, Claude Code provides it as a variable
     assert!(n.contains("ok       DB_URL") && n.contains("ok       API_TOKEN"), "{n}");
     assert!(n.contains("MISSING  MISSING_ONE") && n.trim_end().ends_with('1'), "{n}");
+    // settings reach a brokered run too, read from the project
+    assert!(read(out.join("run")).contains("port 3000"));
 }
 
 #[test]

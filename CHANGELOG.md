@@ -18,7 +18,7 @@ No release yet. What exists now:
 - `pazz import` moves `.env` files into the vault (`.env.<env>` to that environment); `pazz request` lets an agent ask you for a value in a dialog; it goes straight to the vault.
 - `pazz run [--only NAME…]`: secrets as environment variables for one command, output masked as it streams (prompts show at once), including common encodings; names that change how programs run are never exported.
 - `pazz scan [--staged] [--agents]`: finds actual stored values in files, staged changes and agent transcripts; transcript hits are marked exposed.
-- `.pazz-needs` and `pazz needs`; `pazz doctor`; `pazz log`.
+- `pazz.toml`, committed with a project: settings (`pazz set`, `unset`, `settings`; plain values `pazz run` passes unmasked, shared or per environment, refused if they look like secrets) and `[needs]` for `pazz needs`. `pazz status` and `pazz claude` warn about `.env` files left behind. `pazz doctor`; `pazz log`.
 
 ### Agents
 - README: "Two ways to run an agent" compares plain and sandboxed sessions and when to choose each.

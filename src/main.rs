@@ -30,6 +30,7 @@ mod proxy;
 mod push;
 mod runner;
 mod scan;
+mod settings;
 mod store;
 mod vault;
 
@@ -73,6 +74,24 @@ fn run() -> Result<()> {
     // the hook runs outside any sandbox for every tool call, including in brokered sessions
     if matches!(cli.cmd, Some(Cmd::Hook)) {
         return guard::hook();
+    }
+    // settings live in the project, not a vault: the same with or without a broker. They are written
+    // for an environment only when --env is given, not for the directory's or session's default
+    let env_given = std::env::args().any(|a| a == "--env" || a.starts_with("--env="));
+    let set_env = cli.environment.as_deref().filter(|e| env_given && *e != "none");
+    match &cli.cmd {
+        Some(Cmd::Set { name, value, force }) => return settings::set(name, value, set_env, *force),
+        Some(Cmd::Unset { name }) => return settings::unset(name, set_env),
+        Some(Cmd::Settings) => {
+            // in a session the environment comes with it (PAZZ_ENV); the agent can't read your config
+            let env = if std::env::var_os("PAZZ_BROKER").is_some() {
+                cli.environment.clone().filter(|e| e != "none")
+            } else {
+                envs::select(cli.environment.as_deref(), &vault::project_of(&vault::cwd()?))?
+            };
+            return settings::list(env.as_deref());
+        }
+        _ => {}
     }
     // the relay runs inside a container, and deployments run on machines, without a vault config
     #[cfg(unix)]
@@ -216,7 +235,7 @@ fn run() -> Result<()> {
             Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
             Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
             _ => anyhow::bail!(
-                "with PAZZ_BROKER set, pazz can run, ls, env ls, find, info, generate (not -i), insert, request, import, needs, tag (keywords and description only) and rm (single entries, not -r); values are never shown"
+                "with PAZZ_BROKER set, pazz can run, ls, env ls, find, info, generate (not -i), insert, request, import, needs, set, unset, settings, tag (keywords and description only) and rm (single entries, not -r); values are never shown"
             ),
         };
     }
@@ -504,6 +523,7 @@ fn run() -> Result<()> {
             ..
         }) => admin::resign(yes),
         Some(Cmd::Hook) => guard::hook(),
+        Some(Cmd::Set { .. } | Cmd::Unset { .. } | Cmd::Settings) => unreachable!("handled before any vault is chosen"),
         Some(Cmd::AgentDocs { write, dir }) => {
             if write {
                 guard::write_agent_docs(&dir.unwrap_or(std::env::current_dir()?))

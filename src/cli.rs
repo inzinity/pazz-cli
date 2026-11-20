@@ -50,8 +50,22 @@ pub enum Cmd {
     },
     /// Show which vaults are unlocked
     Status,
-    /// The secrets this project lists in .pazz-needs, and which are missing
+    /// The secrets this project lists under [needs] in pazz.toml, and which are missing
     Needs,
+    /// Set a setting in the project's pazz.toml: a plain value every `pazz run` gets (a port, a URL,
+    /// a flag), committed with the code. Never a secret: values that look like one are refused
+    Set {
+        /// The variable (PORT, APP_URL)
+        name: String,
+        value: String,
+        /// Store a value that looks like a secret but isn't (not for agents)
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove a setting from pazz.toml
+    Unset { name: String },
+    /// The settings a `pazz run` here gets, for this environment
+    Settings,
     /// Check the vault, this directory and the agents' setup, and say what to fix
     Doctor,
     /// Manage vaults (separate repo, identity and passphrase each)

@@ -128,6 +128,13 @@ pub fn status() -> Result<()> {
             println!("{state}");
         }
     }
+    let files = crate::settings::dotenv_files(&vault::project_of(&vault::cwd()?));
+    if !files.is_empty() {
+        eprintln!(
+            "warning: {} here hold values in plain text; `pazz import` moves the secrets into the vault and `pazz set` keeps settings in pazz.toml, then delete them",
+            files.join(", ")
+        );
+    }
     Ok(())
 }
 

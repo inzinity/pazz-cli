@@ -176,6 +176,9 @@ const SAFE_SUBCOMMANDS: &[&str] = &[
     "request",
     "import",
     "needs",
+    "set",
+    "unset",
+    "settings",
     "generate",
     "rm",
     "remove",
@@ -326,7 +329,7 @@ pub fn check_text(text: &str) -> Option<String> {
             && !looks
         {
             return Some(format!(
-                "pazz guard: `pazz {s}` can reveal secrets or change access; allowed: run, find, info, tag, ls, insert, request, request-access, import, needs, generate -q, rm, mv, cp, sync, status, which, env, agent-docs, trust verify, trust fingerprint"
+                "pazz guard: `pazz {s}` can reveal secrets or change access; allowed: run, find, info, tag, ls, insert, request, request-access, import, needs, set, unset, settings, generate -q, rm, mv, cp, sync, status, which, env, agent-docs, trust verify, trust fingerprint"
             ));
         }
     }
@@ -569,7 +572,8 @@ Secrets for this project are managed by `pazz`. Never print, echo, log or ask fo
 - Create: `pazz generate -q <name> -k <keywords> -d "<what it is for>"` (never prints the value; add `--env dev` to create it for one environment only)
 - Need a value only the user has (an API key, a password): `pazz request <name> -d "<what it is for>"` shows the user a dialog; what they type goes straight to the vault and you never see it. Then use it through `pazz run`
 - Something the sandbox blocks (a host such as api.github.com, or `gh` failing a TLS check): `pazz request-access host <name> tls-compat --why "<reason>"` (any of `host <name>`, repeatable, and `tls-compat`) shows the user one dialog. Grants apply only after a restart, so ask for everything the command needs at once: `gh` and other Go tools need both `host api.github.com` and `tls-compat`. If they allow it, tell them to exit (`/exit`): pazz then offers to resume this conversation with the grant applied. "no answer" means the dialog timed out, not a refusal: ask again when the user says so. Don't retry in a loop
-- What this project needs: `pazz needs` lists the secrets named in its `.pazz-needs` file and which are missing; `pazz request` the missing ones
+- Settings (a port, a URL, a flag; never a secret): `pazz set NAME VALUE` (add `--env dev` for one environment) writes the project's `pazz.toml`, which is committed; `pazz run` passes settings unmasked, and `pazz settings` lists them. Put configuration there, not in a `.env` file, and secrets in the vault
+- What this project needs: `pazz needs` lists the secrets named under `[needs]` in `pazz.toml` (`name = "what it is for"`) and which are missing; `pazz request` the missing ones
 - Project has a `.env` file: `pazz import` moves its values into the vault (`.env.<env>` files into that environment) without you reading them; then suggest deleting the file
 - Check (outside sandboxed sessions): `pazz trust verify`, `pazz status`
 

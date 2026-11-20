@@ -1,10 +1,7 @@
-//! `.pazz-needs`: the secrets a project needs, by name only, committed with its code. pazz uses it to
-//! say what's missing (and an agent to `pazz request` it), never to choose a vault, scope or value.
-use crate::{guard, runner};
+//! `[needs]` in `pazz.toml`: the secrets a project needs, by name only, committed with its code. pazz
+//! uses it to say what's missing (and an agent to `pazz request` it), never to choose a vault, scope or value.
+use crate::{guard, runner, settings};
 use anyhow::{Result, bail};
-use std::path::PathBuf;
-
-pub const FILE: &str = ".pazz-needs";
 
 pub struct Need {
     pub name: String,
@@ -12,66 +9,31 @@ pub struct Need {
     pub description: String,
 }
 
-/// The nearest `.pazz-needs` at or above this directory, within the project: the search stops at the
-/// git repository's root or $HOME. A file someone else owns (e.g. in a shared /tmp) is ignored.
-fn find() -> Option<PathBuf> {
-    let home = dirs::home_dir().and_then(|h| h.canonicalize().ok());
-    let mut dir = std::env::current_dir().ok()?.canonicalize().ok()?;
-    loop {
-        let f = dir.join(FILE);
-        if f.is_file() && owned_by_me(&f) {
-            return Some(f);
-        }
-        if dir.join(".git").exists() || Some(&dir) == home.as_ref() || !dir.pop() {
-            return None;
-        }
+/// A secret name (db-url) or the variable it becomes (DB_URL).
+fn need(name: &str, description: &str) -> Result<Need> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        bail!(
+            "pazz.toml [needs]: {:?} is not a secret name (letters, digits, - and _)",
+            guard::clean(name)
+        );
     }
-}
-
-#[cfg(unix)]
-fn owned_by_me(f: &std::path::Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(f).is_ok_and(|m| m.uid() == unsafe { libc::getuid() })
-}
-
-#[cfg(not(unix))]
-fn owned_by_me(_: &std::path::Path) -> bool {
-    true
-}
-
-/// `name  # what it is for` per line.
-fn parse(text: &str) -> Result<Vec<Need>> {
-    let mut out = Vec::new();
-    for (i, l) in text.lines().enumerate() {
-        let (name, description) = l.split_once('#').map_or((l, ""), |(n, d)| (n, d));
-        let name = name.trim();
-        if name.is_empty() {
-            continue;
-        }
-        // a secret name (db-url) or the variable it becomes (DB_URL)
-        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            bail!(
-                "{FILE} line {}: {:?} is not a secret name (lowercase, digits, - and _)",
-                i + 1,
-                guard::clean(name)
-            );
-        }
-        out.push(Need {
-            name: crate::dotenv::secret_name(name),
-            var: runner::env_name(name),
-            description: description.trim().to_string(),
-        });
-    }
-    Ok(out)
+    Ok(Need {
+        name: crate::dotenv::secret_name(name),
+        var: runner::env_name(name),
+        description: description.trim().to_string(),
+    })
 }
 
 pub fn read() -> Result<Option<Vec<Need>>> {
-    let Some(f) = find() else { return Ok(None) };
-    let text = std::fs::read(&f)?;
-    if text.len() > 64 << 10 {
-        bail!("{} is too large", f.display());
+    let Some(doc) = settings::read()? else { return Ok(None) };
+    if doc.get("needs").is_none() {
+        return Ok(None);
     }
-    parse(&String::from_utf8_lossy(&text)).map(Some)
+    settings::needs(&doc)?
+        .iter()
+        .map(|(n, d)| need(n, d))
+        .collect::<Result<_>>()
+        .map(Some)
 }
 
 /// Needs that neither the vault (`have`, variable names) nor this process's environment provide. A
@@ -99,7 +61,9 @@ pub fn warn(have: &[String]) {
 /// `pazz needs`: each need and whether it's there; how to add what isn't.
 pub fn report(have: &[String]) -> Result<()> {
     let Some(needs) = read()? else {
-        bail!("no {FILE} here or above; list the secrets this project needs in one, a name per line");
+        bail!(
+            "no [needs] in a pazz.toml here or above; list the secrets this project needs there, `name = \"what it is for\"`"
+        );
     };
     let mut gone = 0;
     for n in &needs {
@@ -136,12 +100,10 @@ mod tests {
 
     #[test]
     fn names_and_descriptions() {
-        let n = parse("# needed\n\ndb-url   # postgres\nstripe_key\n").unwrap();
-        assert_eq!(n.len(), 2);
-        assert_eq!((n[0].var.as_str(), n[0].description.as_str()), ("DB_URL", "postgres"));
-        assert_eq!(n[1].var, "STRIPE_KEY");
-        assert_eq!(parse("DB_URL\n").unwrap()[0].name, "db-url");
-        assert!(parse("../etc/passwd\n").is_err());
-        assert!(parse("@prod/x\n").is_err());
+        let n = need("db-url", " postgres ").unwrap();
+        assert_eq!((n.var.as_str(), n.description.as_str()), ("DB_URL", "postgres"));
+        assert_eq!(need("DB_URL", "").unwrap().name, "db-url");
+        assert!(need("../etc/passwd", "").is_err());
+        assert!(need("@prod/x", "").is_err());
     }
 }

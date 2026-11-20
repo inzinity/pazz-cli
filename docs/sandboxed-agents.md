@@ -132,7 +132,7 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.network.tlsTerminate`, `allowedDomains` | set when there are host-tagged secrets: only their hosts, plus any `--reach` hosts, can be reached. A reach host never receives the credential, but the agent can send other data there, so give exact hosts you trust (`*.cdn.example.com`, not a shared domain such as `*.amazonaws.com`). Without host-tagged secrets, `allowedDomains` holds only the hosts you granted (`pazz allow host`); other hosts are approved per command as usual |
 | `sandbox.enableWeakerNetworkIsolation` | `false`, unless you ran `pazz allow tls-compat` for this project (see [Allowing more](#allowing-more-when-the-sandbox-blocks-something)) |
 | `permissions.deny` | `Read`/`Edit` of the same paths and of `/proc`: Claude's file tools run outside the sandbox |
-| `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `needs`, `tag`, `rm`, `--env …` |
+| `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `needs`, `set`, `unset`, `settings`, `tag`, `rm`, `--env …` |
 | `hooks.PreToolUse` | `pazz hook` |
 | `hooks.UserPromptSubmit` | `pazz hook`: stops a message you type that contains a credential |
 
@@ -239,7 +239,7 @@ pazz claude --confirm                            # a dialog before each release:
 **Missing secrets**
 
 ```sh
-printf 'db-url  # postgres\nstripe-key  # test mode\n' > .pazz-needs   # commit it: names only
+printf '[needs]\ndb-url = "postgres"\nstripe-key = "test mode"\n' >> pazz.toml   # commit it: names only
 # in the session:
 pazz needs                                       # MISSING  STRIPE_KEY  test mode  (pazz request stripe-key)
 pazz request stripe-key -d "test mode"           # you type it into a pazz dialog; the agent never sees it

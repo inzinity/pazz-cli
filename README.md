@@ -40,7 +40,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 
 ## Why pazz
 
-- **No more `.env` files.** Plaintext `.env` files are readable by every agent, script and stray commit. pazz keeps secrets encrypted and injects them only into the command that needs them; `pazz import` moves your existing ones in.
+- **No more `.env` files.** Plaintext `.env` files are readable by every agent, script and stray commit. pazz keeps secrets encrypted in your vault and settings (ports, URLs, flags) in a committed `pazz.toml`, and `pazz run` gives a command both; `pazz import` moves your existing files in.
 - **Enforced, not requested.** `pazz claude` and `pazz codex` start the agent in its own OS sandbox, where the vault and key are out of reach and pazz is the only way to secrets. Commands get values, output is masked as `***`, and the conversation never holds them.
 - **Placeholders for API keys and databases.** A key tagged with its host never enters the sandbox: the agent holds a placeholder that is swapped for the value only on requests to that host. A tagged Postgres URL works the same way: pazz logs in for the agent.
 - **Production stays out of reach.** Agents get `dev` and `test`; `prod` opens only when you allow it for one session, to run with, never to change.
@@ -70,6 +70,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 |---|---|
 | `pazz init` | create your vault, once per machine (`--github` makes a private repo for it) |
 | `pazz insert NAME` / `pazz import` | add a secret from a hidden prompt; move `.env` files into the vault |
+| `pazz set NAME VALUE` | add a setting (not a secret) to the project's committed `pazz.toml` |
 | `pazz run -- CMD` | run a command with this project's secrets as env vars, output masked |
 | `pazz claude` / `pazz codex` | start the agent in its sandbox, with pazz as its only way to secrets |
 | `pazz tag NAME --host HOST` | agents get a placeholder that works only on requests to that host |
@@ -142,6 +143,7 @@ pazz unlock --ttl 8h        # enter your passphrase once; a background agent hol
 
 cd ~/Projects/myapp
 pazz import                                         # .env into the vault (name .env.<env> files to import those); delete the files after
+pazz set PORT 3000                                  # a setting, not a secret: goes in pazz.toml, committed
 pazz insert db-url -k postgres -d "app database"    # hidden prompt, or piped stdin
 pazz --env prod insert db-url                       # a different value for prod
 pazz tag stripe-key --host api.stripe.com          # agents get a placeholder, never the key
@@ -244,7 +246,7 @@ pazz claude --confirm       # approve each release in a dialog: once, or for the
 pazz claude --allow-protected prod   # prod for this session only: run with it, never change it, each release approved
 ```
 
-Without prompting you, the agent can find, use, create, store, tag and remove this project's secrets, import its `.env` files, see what `.pazz-needs` lists as missing, and `pazz request` a value you type into a dialog outside the sandbox. It is never shown a stored value: only `pazz run` receives values, for the command it starts, with output masked. The sandbox denies the vault, key and config; the unlock agent refuses sandboxed callers; pazz refuses to start a session it can't keep sandboxed. Details: [docs/sandboxed-agents.md](docs/sandboxed-agents.md).
+Without prompting you, the agent can find, use, create, store, tag and remove this project's secrets, import its `.env` files, set settings in `pazz.toml`, see what its `[needs]` lists as missing, and `pazz request` a value you type into a dialog outside the sandbox. It is never shown a stored value: only `pazz run` receives values, for the command it starts, with output masked. The sandbox denies the vault, key and config; the unlock agent refuses sandboxed callers; pazz refuses to start a session it can't keep sandboxed. Details: [docs/sandboxed-agents.md](docs/sandboxed-agents.md).
 
 ### Placeholders
 
@@ -333,7 +335,33 @@ pazz history db-url --restore 3f2a9c1   # put back a signed earlier version
 pazz log                    # what agent sessions and containers asked for and changed
 ```
 
-`pazz scan` looks for your actual values and their common encodings, prints names and places only, and only you can run it. A project can list the secrets it needs in `.pazz-needs` (names only); `pazz needs` and `pazz run` say what's missing. `pazz doctor` lists anything exposed, expired or expiring.
+### Secrets and settings
+
+A project's environment has two kinds of value, and pazz keeps each where it belongs, so no `.env` file is needed:
+
+| | Secrets | Settings |
+|---|---|---|
+| Examples | API keys, passwords, database URLs | `PORT`, `APP_URL`, `NODE_ENV`, feature flags |
+| Kept in | your vault, encrypted | `pazz.toml` in the project, committed with the code |
+| Added with | `pazz insert`, `pazz request`, `pazz import` | `pazz set NAME VALUE` (`--env prod` for one environment) |
+| In `pazz run` | masked in output; a placeholder for agents | passed as they are |
+| Who sees them | you, and commands you run | everyone with the repository, agents included |
+
+```toml
+[settings]
+PORT = 3000
+APP_URL = "http://localhost:3000"
+
+[settings.prod]
+APP_URL = "https://example.com"
+
+[needs]
+stripe-key = "payments, test mode"
+```
+
+`pazz.toml` is safe to commit because pazz keeps secrets out of it: `pazz set` refuses a value that looks like one (a known key format, a private key, a URL with a password, a long random token), `pazz run` refuses to load such a value, or one equal to a secret, or a name that is both, and `pazz scan --staged` finds stored values in it like anywhere else. A value that only looks like a secret takes `pazz set --force`, which agents can't use. `pazz status` and `pazz claude` warn about `.env` files left in a project.
+
+`pazz scan` looks for your actual values and their common encodings, prints names and places only, and only you can run it. A project can list the secrets it needs under `[needs]` in `pazz.toml` (names only); `pazz needs` and `pazz run` say what's missing. `pazz doctor` lists anything exposed, expired or expiring.
 
 ### Syncing
 
@@ -367,7 +395,8 @@ rm key.txt
 | `generate NAME [LEN] [-n] [-i] [-f] [-q] [-k] [-d]` | random secret (25 characters by default; `-n` no symbols, `-i` replace the first line only) |
 | `edit NAME` | `$EDITOR` on a private temp file |
 | `find`, `info`, `tag [-r] [--host H] [--expires D] [--exposed W]` | discovery and metadata; `--host` makes the secret a placeholder for agents, usable only with that host |
-| `needs` | the secrets `.pazz-needs` names, and which are missing |
+| `needs` | the secrets `[needs]` in `pazz.toml` names, and which are missing |
+| `set NAME VALUE [--force]`, `unset NAME`, `settings` | settings in `pazz.toml`: plain values `pazz run` passes unmasked; `--env E` for one environment |
 | `push github [NAME…] [--repo OWNER/REPO] [--github-env ENV] [--dry-run] [-y]` | set the scope's secrets as GitHub Actions secrets through `gh`; people only |
 | `rm [-r] [-f]`, `mv [-f]`, `cp [-f]` | manage (metadata follows) |
 | `run [--only NAME…] [--no-mask] -- CMD` | run with the scope's secrets (or only those named) as env vars, output masked |

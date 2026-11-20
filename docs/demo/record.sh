@@ -40,7 +40,7 @@ echo "connecting to $DATABASE_URL"
 echo "applied 3 migrations"
 SH
 chmod +x migrate.sh
-printf 'database-url\nstripe-key\n' > .pazz-needs
+printf '[needs]\ndatabase-url = ""\nstripe-key = ""\n' > pazz.toml
 # tells Claude Code to use pazz (AGENTS.md, CLAUDE.md)
 "$D/bin/pazz" agent-docs --write >/dev/null
 # a debug log that captured a connection string: what `pazz scan` is for

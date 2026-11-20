@@ -1,0 +1,377 @@
+//! `pazz.toml`: what pazz knows about a project besides its secrets, committed with its code.
+//! `[settings]` are plain values every `pazz run` gets (ports, URLs, flags), shared or per environment;
+//! `[needs]` names the secrets the project needs. Secrets never go here: a value that looks like one is
+//! refused when it is set and when it is loaded, so the file stays safe to commit.
+use crate::{envs, guard, runner};
+use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+use toml_edit::{DocumentMut, Item, Table, value};
+
+pub const FILE: &str = "pazz.toml";
+
+/// The nearest `pazz.toml` at or above this directory, within the project: the search stops at the
+/// git repository's root or $HOME. A file someone else owns (e.g. in a shared /tmp) is ignored.
+pub fn find() -> Option<PathBuf> {
+    let home = dirs::home_dir().and_then(|h| h.canonicalize().ok());
+    let mut dir = std::env::current_dir().ok()?.canonicalize().ok()?;
+    loop {
+        let f = dir.join(FILE);
+        if f.is_file() && owned_by_me(&f) {
+            return Some(f);
+        }
+        if dir.join(".git").exists() || Some(&dir) == home.as_ref() || !dir.pop() {
+            return None;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn owned_by_me(f: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(f).is_ok_and(|m| m.uid() == unsafe { libc::getuid() })
+}
+
+#[cfg(not(unix))]
+fn owned_by_me(_: &Path) -> bool {
+    true
+}
+
+/// Where `pazz set` writes: the project's `pazz.toml`, or a new one at the repository's root.
+fn target() -> Result<PathBuf> {
+    if let Some(f) = find() {
+        return Ok(f);
+    }
+    let here = std::env::current_dir()?.canonicalize()?;
+    let root = here.ancestors().find(|d| d.join(".git").exists()).unwrap_or(&here);
+    Ok(root.join(FILE))
+}
+
+fn load(f: &Path) -> Result<DocumentMut> {
+    let text = std::fs::read(f)?;
+    if text.len() > 64 << 10 {
+        bail!("{} is too large", f.display());
+    }
+    String::from_utf8_lossy(&text)
+        .parse()
+        .with_context(|| format!("{} is not valid TOML", f.display()))
+}
+
+pub fn read() -> Result<Option<DocumentMut>> {
+    find().map(|f| load(&f)).transpose()
+}
+
+/// A setting is an environment variable: `PORT`, `APP_URL` (`app-url` is taken to mean `APP_URL`).
+fn check_name(name: &str) -> Result<String> {
+    let n = runner::env_name(name);
+    if n.is_empty() || n.starts_with(|c: char| c.is_ascii_digit()) || !guard::env_allowed(&n) {
+        bail!("{:?} can't be a setting", guard::clean(name));
+    }
+    Ok(n)
+}
+
+/// Shannon entropy in bits per character.
+fn entropy(s: &str) -> f64 {
+    let mut counts = std::collections::HashMap::new();
+    for c in s.chars() {
+        *counts.entry(c).or_insert(0usize) += 1;
+    }
+    let n = s.chars().count() as f64;
+    counts
+        .values()
+        .map(|&c| {
+            let p = c as f64 / n;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+/// Whether a value looks like a credential: a key format, a private key, a URL with a password, or a
+/// long random-looking token. Conservative on purpose: a setting refused by mistake costs `--force`.
+pub fn looks_secret(v: &str) -> bool {
+    const PREFIXES: [&str; 22] = [
+        "sk_",
+        "sk-",
+        "rk_",
+        "pk_live_",
+        "whsec_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxs-",
+        "AKIA",
+        "ASIA",
+        "AIza",
+        "ya29.",
+        "npm_",
+        "eyJ",
+    ];
+    if v.contains("-----BEGIN") {
+        return true;
+    }
+    // scheme://user:password@host
+    if let Some((_, rest)) = v.split_once("://")
+        && let Some((auth, _)) = rest.split_once('@')
+        && !auth.contains('/')
+        && auth.contains(':')
+    {
+        return true;
+    }
+    v.split(|c: char| !(c.is_ascii_alphanumeric() || "+/=_-.".contains(c)))
+        .flat_map(|t| t.split(['/', '.']).chain(std::iter::once(t)))
+        .any(|t| {
+            PREFIXES.iter().any(|p| t.starts_with(p) && t.len() >= p.len() + 8)
+                || (t.len() >= 20
+                    && t.chars().any(|c| c.is_ascii_digit())
+                    && t.chars().any(|c| c.is_ascii_alphabetic())
+                    && entropy(t) >= 3.5)
+        })
+}
+
+fn as_text(v: &toml_edit::Value) -> Option<String> {
+    match v {
+        toml_edit::Value::String(s) => Some(s.value().clone()),
+        toml_edit::Value::Integer(i) => Some(i.value().to_string()),
+        toml_edit::Value::Float(f) => Some(f.value().to_string()),
+        toml_edit::Value::Boolean(b) => Some(b.value().to_string()),
+        _ => None,
+    }
+}
+
+/// `[settings]` for `env`: the shared values, with that environment's table on top.
+fn for_env(doc: &DocumentMut, env: Option<&str>) -> Result<Vec<(String, String)>> {
+    let Some(table) = doc.get("settings") else {
+        return Ok(Vec::new());
+    };
+    let table = table
+        .as_table_like()
+        .context("[settings] in pazz.toml must be a table")?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut put = |k: &str, v: &toml_edit::Value| -> Result<()> {
+        let name = check_name(k)?;
+        if name != k {
+            bail!("pazz.toml: write {} as {name}", guard::clean(k));
+        }
+        let v = as_text(v).with_context(|| format!("pazz.toml: {name} must be a string, number or true/false"))?;
+        if looks_secret(&v) {
+            bail!(
+                "pazz.toml: {name} looks like a secret, so pazz won't load it; secrets go in the vault (`pazz insert`), and its old value should be rotated, since this file is committed"
+            );
+        }
+        out.retain(|(n, _)| *n != name);
+        out.push((name, v));
+        Ok(())
+    };
+    let mut envs = Vec::new();
+    for (k, item) in table.iter() {
+        match item {
+            Item::Value(v) if !v.is_inline_table() => put(k, v)?,
+            _ => envs.push((k, item)),
+        }
+    }
+    if let Some(e) = env
+        && let Some((_, item)) = envs.iter().find(|(k, _)| *k == e)
+    {
+        let t = item
+            .as_table_like()
+            .with_context(|| format!("[settings.{e}] in pazz.toml must be a table"))?;
+        for (k, item) in t.iter() {
+            let v = item
+                .as_value()
+                .with_context(|| format!("pazz.toml: settings.{e}.{k} must be a value"))?;
+            put(k, v)?;
+        }
+    }
+    Ok(out)
+}
+
+/// The settings a run gets in `env` (none: the shared ones only).
+pub fn current(env: Option<&str>) -> Result<Vec<(String, String)>> {
+    match read()? {
+        Some(doc) => for_env(&doc, env),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Settings and secrets go to the same environment: a name in both, or a setting whose value is one
+/// of the secrets, means something is in the wrong place.
+pub fn check_against<'a>(
+    settings: &[(String, String)],
+    secrets: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    for (k, v) in secrets {
+        if settings.iter().any(|(n, _)| n == k) {
+            bail!("{k} is both a setting in pazz.toml and a secret; keep one (`pazz unset {k}` or `pazz rm`)");
+        }
+        if settings.iter().any(|(_, s)| !v.is_empty() && s == v) {
+            bail!(
+                "a setting in pazz.toml holds the value of the secret {k}; remove it from the file, and rotate the secret, since the file is committed"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `[needs]`: secret name = what it is for.
+pub fn needs(doc: &DocumentMut) -> Result<Vec<(String, String)>> {
+    let Some(t) = doc.get("needs") else {
+        return Ok(Vec::new());
+    };
+    let t = t.as_table_like().context("[needs] in pazz.toml must be a table")?;
+    t.iter()
+        .map(|(k, v)| {
+            let description = v.as_str().unwrap_or_default().to_string();
+            Ok((k.to_string(), description))
+        })
+        .collect()
+}
+
+pub fn set(name: &str, v: &str, env: Option<&str>, force: bool) -> Result<()> {
+    let name = check_name(name)?;
+    if looks_secret(v) {
+        if !force {
+            bail!(
+                "that value looks like a secret; secrets go in the vault (`pazz insert {}`), never in pazz.toml, which is committed. If it really isn't one: --force",
+                name.to_ascii_lowercase().replace('_', "-")
+            );
+        }
+        guard::require_human("set --force")?;
+    }
+    let f = target()?;
+    let mut doc = if f.exists() { load(&f)? } else { DocumentMut::new() };
+    let settings = doc.entry("settings").or_insert(Item::Table(Table::new()));
+    let table = match env {
+        Some(e) => {
+            envs::validate(e)?;
+            let t = settings
+                .as_table_mut()
+                .context("[settings] in pazz.toml must be a table")?;
+            t.set_implicit(true);
+            t.entry(e).or_insert(Item::Table(Table::new()))
+        }
+        None => settings,
+    }
+    .as_table_mut()
+    .context("pazz.toml: that settings table is not a table")?;
+    table[&name] = value(v);
+    std::fs::write(&f, doc.to_string())?;
+    eprintln!(
+        "{name} set{} in {} (commit it with your code)",
+        env.map(|e| format!(" for {e}")).unwrap_or_default(),
+        f.display()
+    );
+    Ok(())
+}
+
+pub fn unset(name: &str, env: Option<&str>) -> Result<()> {
+    let name = check_name(name)?;
+    let Some(f) = find() else {
+        bail!("no {FILE} here or above");
+    };
+    let mut doc = load(&f)?;
+    let gone = doc
+        .get_mut("settings")
+        .and_then(|s| match env {
+            Some(e) => s.get_mut(e),
+            None => Some(s),
+        })
+        .and_then(|t| t.as_table_like_mut())
+        .and_then(|t| t.remove(&name))
+        .is_some();
+    if !gone {
+        bail!(
+            "no setting {name}{}",
+            env.map(|e| format!(" for {e}")).unwrap_or_default()
+        );
+    }
+    std::fs::write(&f, doc.to_string())?;
+    Ok(())
+}
+
+/// `pazz settings`: what a run here gets, and from where.
+pub fn list(env: Option<&str>) -> Result<()> {
+    let Some(f) = find() else {
+        bail!("no {FILE} here or above; `pazz set NAME VALUE` makes one");
+    };
+    for (k, v) in for_env(&load(&f)?, env)? {
+        println!("{k}={}", guard::clean(&v));
+    }
+    Ok(())
+}
+
+/// `.env` files with values in them, in `dir`: templates (`.env.example`) don't count.
+pub fn dotenv_files(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| {
+            (n == ".env" || n.starts_with(".env."))
+                && ![".example", ".sample", ".template", ".dist"]
+                    .iter()
+                    .any(|s| n.ends_with(s))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_are_told_apart_from_settings() {
+        for s in [
+            "sk_live_51HxQ2bLkdjf8sdf8",
+            "ghp_abcdefghijklmnop1234",
+            "AKIAIOSFODNN7EXAMPLE",
+            "postgres://app:hunter22@db:5432/app",
+            "https://hooks.slack.com/services/T0001/B0001/XyZ12abcDEF34ghiJKL56mno",
+            "-----BEGIN PRIVATE KEY-----",
+            "fal_k9Qx2LmP4vT8nR1sW6yZ3bC7",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig",
+        ] {
+            assert!(looks_secret(s), "{s}");
+        }
+        for s in [
+            "3000",
+            "true",
+            "development",
+            "http://localhost:3000",
+            "https://example.com/app/feature-flags",
+            "postgres://localhost:5432/app",
+            "info",
+            "us-east-1",
+            "my-bucket-name-for-uploads",
+        ] {
+            assert!(!looks_secret(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn an_environment_overrides_the_shared_settings() {
+        let doc: DocumentMut = "[settings]\nPORT = 3000\nAPP_URL = \"http://localhost:3000\"\n\n[settings.prod]\nAPP_URL = \"https://example.com\"\n"
+            .parse()
+            .unwrap();
+        let shared = for_env(&doc, None).unwrap();
+        assert_eq!(shared.len(), 2);
+        let prod = for_env(&doc, Some("prod")).unwrap();
+        assert!(prod.contains(&("APP_URL".into(), "https://example.com".into())));
+        assert!(prod.contains(&("PORT".into(), "3000".into())));
+        let bad: DocumentMut = "[settings]\nTOKEN = \"ghp_abcdefghijklmnop1234\"\n".parse().unwrap();
+        assert!(for_env(&bad, None).is_err());
+        let lower: DocumentMut = "[settings]\nport = 1\n".parse().unwrap();
+        assert!(for_env(&lower, None).is_err());
+        let path: DocumentMut = "[settings]\nPATH = \"/tmp\"\n".parse().unwrap();
+        assert!(for_env(&path, None).is_err());
+    }
+}

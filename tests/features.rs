@@ -390,7 +390,11 @@ fn scan_marks_values_found_in_agent_transcripts_as_exposed() {
 fn needs_lists_what_the_project_names_and_run_says_what_is_missing() {
     let e = Env::ready();
     e.ok(&["insert", "db-url"], Some("db"));
-    fs::write(e.dir("proj/.pazz-needs"), "db-url  # postgres\nstripe-key # payments\n").unwrap();
+    fs::write(
+        e.dir("proj/pazz.toml"),
+        "[needs]\ndb-url = \"postgres\"\nstripe-key = \"payments\"\n",
+    )
+    .unwrap();
     let r = app(&e, &["needs"], None, &[]);
     assert!(!r.ok, "missing must fail");
     assert!(
@@ -403,18 +407,93 @@ fn needs_lists_what_the_project_names_and_run_says_what_is_missing() {
     assert!(r.err.contains("needs STRIPE_KEY"), "{}", r.err);
     e.ok(&["insert", "stripe-key"], Some("s"));
     assert!(app(&e, &["needs"], None, &[]).ok);
-    fs::write(e.dir("proj/.pazz-needs"), "../../etc\n").unwrap();
+    fs::write(e.dir("proj/pazz.toml"), "[needs]\n\"../../etc\" = \"\"\n").unwrap();
     assert!(app(&e, &["needs"], None, &[]).err.contains("not a secret name"));
 }
 
 #[test]
 fn needs_is_looked_up_within_the_project_only() {
     let e = Env::ready();
-    fs::write(e.dir("proj/.pazz-needs"), "from-above\n").unwrap();
+    fs::write(e.dir("proj/pazz.toml"), "[needs]\nfrom-above = \"\"\n").unwrap();
     fs::create_dir_all(e.dir("proj/app/.git")).unwrap();
     // proj/app is its own repository: a file above its root doesn't apply
     let r = app(&e, &["needs"], None, &[]);
-    assert!(!r.ok && r.err.contains("no .pazz-needs"), "{}", r.err);
+    assert!(!r.ok && r.err.contains("no [needs]"), "{}", r.err);
+}
+
+#[test]
+fn settings_are_plain_values_every_run_gets_and_never_secrets() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("postgres://app:hunter22@db/app"));
+    fs::create_dir_all(e.dir("proj/.git")).unwrap();
+    e.ok(&["set", "PORT", "3000"], None);
+    e.ok(&["set", "app-url", "http://localhost:3000"], None);
+    e.ok(&["--env", "prod", "set", "APP_URL", "https://example.com"], None);
+    // written at the repository's root, to be committed with the code
+    let file = fs::read_to_string(e.dir("proj/pazz.toml")).unwrap();
+    assert!(
+        file.contains("PORT = \"3000\"") && file.contains("[settings.prod]"),
+        "{file}"
+    );
+    assert!(e.ok(&["settings"], None).contains("APP_URL=http://localhost:3000"));
+
+    // a run gets them unmasked; secrets stay masked
+    let r = app(&e, &["run", "--", "sh", "-c", "echo $APP_URL $PORT $DB_URL"], None, &[]);
+    assert!(r.out.contains("http://localhost:3000 3000 ***"), "{}", r.out);
+    let r = app(
+        &e,
+        &["--env", "prod", "run", "--", "sh", "-c", "echo $APP_URL"],
+        None,
+        &[],
+    );
+    assert!(r.out.contains("https://example.com"), "{}", r.out);
+
+    // values that look like secrets are refused, unless a person says otherwise
+    for v in ["sk_live_51HxQ2bLkdjf8sdf8", "postgres://app:hunter22@db/app"] {
+        assert!(e.fail(&["set", "KEY", v], None).contains("looks like a secret"));
+    }
+    let agent = app(
+        &e,
+        &["set", "--force", "KEY", "sk_live_51HxQ2bLkdjf8sdf8"],
+        None,
+        &[("CLAUDECODE", "1")],
+    );
+    assert!(!agent.ok, "an agent must not force a secret into the file");
+    e.ok(&["set", "--force", "BUILD_ID", "a8f3k2m9x7q1w5e4r6t8"], None);
+    e.ok(&["unset", "BUILD_ID"], None);
+    assert!(
+        !fs::read_to_string(e.dir("proj/pazz.toml"))
+            .unwrap()
+            .contains("BUILD_ID")
+    );
+
+    // a secret pasted into the file by hand stops every run
+    fs::write(
+        e.dir("proj/pazz.toml"),
+        "[settings]\nPORT = 3000\nTOKEN = \"ghp_abcdefghijklmnop1234\"\n",
+    )
+    .unwrap();
+    let r = app(&e, &["run", "--", "true"], None, &[]);
+    assert!(!r.ok && r.err.contains("looks like a secret"), "{}", r.err);
+
+    // nor can a setting shadow or copy a secret
+    fs::write(e.dir("proj/pazz.toml"), "[settings]\nDB_URL = \"x\"\n").unwrap();
+    let r = app(&e, &["run", "--", "true"], None, &[]);
+    assert!(!r.ok && r.err.contains("both a setting"), "{}", r.err);
+    e.ok(&["insert", "plain-word"], Some("development"));
+    fs::write(e.dir("proj/pazz.toml"), "[settings]\nNODE_ENV = \"development\"\n").unwrap();
+    let r = app(&e, &["run", "--", "true"], None, &[]);
+    assert!(!r.ok && r.err.contains("holds the value of the secret"), "{}", r.err);
+}
+
+#[test]
+fn status_warns_about_env_files_left_in_the_project() {
+    let e = Env::ready();
+    fs::write(e.dir("proj/app/.env.example"), "KEY=\n").unwrap();
+    assert!(!app(&e, &["status"], None, &[]).err.contains("plain text"));
+    fs::write(e.dir("proj/app/.env"), "KEY=v\n").unwrap();
+    let r = app(&e, &["status"], None, &[]);
+    assert!(r.err.contains(".env here hold values in plain text"), "{}", r.err);
 }
 
 #[test]

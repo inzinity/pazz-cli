@@ -1270,7 +1270,7 @@ exit 0"#,
     assert!(ok.contains("already allowed"), "{ok}");
     // without a terminal to ask on, pazz says how to resume with them
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(err.contains("grants changed; `pazz claude -- --continue`"), "{err}");
+    assert!(err.contains("grants changed; `pazz claude -- --resume "), "{err}");
     let list = e.ok(&["allow", "ls"], None);
     assert!(
         list.contains("reach api.github.com") && list.contains("weaker network isolation"),
@@ -1294,7 +1294,7 @@ fn exiting_after_a_grant_offers_to_resume_the_conversation_with_it() {
         "claude",
         r#"echo run >> $OUT/runs
 cp "$2" $OUT/settings.json
-[ -f $OUT/asked ] || { touch $OUT/asked; pazz request-access tls-compat; }
+[ -f $OUT/asked ] || { touch $OUT/asked; cp $OUT/args $OUT/first; pazz request-access tls-compat; }
 exit 0"#,
     );
     let dbin = dialog_saying(&e, "Allow for this project");
@@ -1331,10 +1331,33 @@ exit 0"#,
     assert!(shown.contains("Resume the conversation with them?"), "{shown}");
     let runs = read(out.join("runs"));
     assert_eq!(runs.lines().count(), 2, "{runs}");
-    // the second start keeps the person's own arguments and resumes the conversation
+    // the second start keeps the person's own arguments and resumes this conversation by its id,
+    // not the folder's latest, which may be another session's
+    let first = read(out.join("first"));
+    let id = first.lines().skip_while(|l| *l != "--session-id").nth(1).unwrap();
+    assert_eq!(id.len(), 36, "{first}");
     let args = read(out.join("args"));
-    assert!(args.ends_with("--model\nx\n--continue\n"), "{args}");
+    assert!(
+        args.ends_with(&format!("--model\nx\n--resume\n{id}\n")) && !args.contains("--session-id"),
+        "{args}"
+    );
     // the second start's sandbox has the grant
     let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
     assert_eq!(s["sandbox"]["enableWeakerNetworkIsolation"], true);
+}
+
+#[test]
+fn a_granted_host_is_allowed_where_no_secret_is_tagged_to_a_host() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-url"], Some("app-db"));
+    let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
+    let (s, _) = settings_of(&e, &bin, &out);
+    assert!(s["sandbox"]["network"].get("allowedDomains").is_none(), "{s}");
+    e.ok(&["allow", "host", "api.github.com"], None);
+    let (s, err) = settings_of(&e, &bin, &out);
+    let net = &s["sandbox"]["network"];
+    assert_eq!(net["allowedDomains"], serde_json::json!(["api.github.com"]));
+    // nothing to inject, so the network isn't narrowed to it either
+    assert!(net.get("tlsTerminate").is_none(), "{net}");
+    assert!(err.contains("allowed       reach api.github.com"), "{err}");
 }

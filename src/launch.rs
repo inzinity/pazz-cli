@@ -539,6 +539,9 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], grants: 
         for h in hosted {
             credentials.push(json!({"name": h.var, "mode": "mask", "injectHosts": h.hosts}));
         }
+    } else if !grants.hosts.is_empty() {
+        // the network isn't narrowed here, but an unlisted host still needs approving per command
+        network["allowedDomains"] = json!(grants.hosts);
     }
     // AWS signs every request with its keys: a masked pair is re-signed by Claude Code's proxy
     let has = |v: &str| hosted.iter().any(|h| h.var == v);
@@ -708,6 +711,46 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
         .code()
         .unwrap_or(1);
     std::process::exit(code)
+}
+
+enum Conversation {
+    Id(String),
+    Latest,
+}
+
+/// Splits off the flags that pick Claude Code's conversation, and says which one they pick (none:
+/// a new one).
+fn conversation(args: &[String]) -> (Vec<String>, Option<Conversation>) {
+    let mut rest = Vec::new();
+    let mut picked = None;
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (a.as_str(), None),
+        };
+        match flag {
+            "--continue" | "-c" => picked = Some(Conversation::Latest),
+            // a fork gets an id of its own, which pazz doesn't learn
+            "--fork-session" => picked = Some(Conversation::Latest),
+            "--resume" | "-r" | "--session-id" => {
+                let v = inline.or_else(|| it.next_if(|n| !n.starts_with('-')).cloned());
+                if !matches!(picked, Some(Conversation::Latest)) {
+                    picked = Some(v.map_or(Conversation::Latest, Conversation::Id));
+                }
+            }
+            _ => rest.push(a.clone()),
+        }
+    }
+    (rest, picked)
+}
+
+fn new_session_id() -> String {
+    let mut b: [u8; 16] = rand::random();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
 /// What `now` allows that `before` didn't.
@@ -906,6 +949,9 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             allowed_domains(&hosted, &grants).join(", ")
         );
     }
+    if hosted.is_empty() && !grants.hosts.is_empty() {
+        eprintln!("  allowed       reach {} (pazz allow ls)", grants.hosts.join(", "));
+    }
     if grants.tls_compat {
         eprintln!("  allowed       weaker network isolation, so Go programs such as gh can verify TLS (pazz allow ls)");
     }
@@ -930,6 +976,27 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
 
     let mut grants = grants;
     let mut args = args.to_vec();
+    // `--continue` would pick the folder's latest conversation, which may be another session's:
+    // a resume returns to this one by its id
+    let (rest, id) = conversation(&args);
+    let id = match id {
+        Some(Conversation::Id(id)) => Some(id),
+        Some(Conversation::Latest) => None,
+        None if kind == Kind::Claude => {
+            let id = new_session_id();
+            args.splice(0..0, ["--session-id".to_string(), id.clone()]);
+            Some(id)
+        }
+        None => None,
+    };
+    let resume = |rest: &[String]| -> Vec<String> {
+        let mut a = rest.to_vec();
+        match &id {
+            Some(id) => a.extend(["--resume".into(), id.clone()]),
+            None => a.push("--continue".into()),
+        }
+        a
+    };
     let code = loop {
         let status = command(&grants, &args)?.spawn().and_then(|mut ch| {
             // the agent handles Ctrl-C itself; this process only has to outlive it and clean up
@@ -950,14 +1017,15 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         if what.is_empty() {
             break code;
         }
+        args = resume(&rest);
         if !resume_with(&what) {
-            eprintln!("[pazz] grants changed; `pazz claude -- --continue` resumes this conversation with them");
+            eprintln!(
+                "[pazz] grants changed; `pazz claude -- {}` resumes this conversation with them",
+                args[rest.len()..].join(" ")
+            );
             break code;
         }
         grants = now;
-        if !args.iter().any(|a| a == "--continue" || a == "-c") {
-            args.push("--continue".into());
-        }
     };
     drop(session);
     std::process::exit(code)

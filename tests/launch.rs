@@ -73,6 +73,12 @@ exit 7"#,
         args.starts_with("--settings\n") && args.ends_with("-p\nhello\n"),
         "{args}"
     );
+    // the agent gets pazz's instructions whatever the project's CLAUDE.md says
+    assert!(
+        args.contains("--append-system-prompt\n## Secrets (pazz)")
+            && args.contains("host api.github.com` and `tls-compat`"),
+        "{args}"
+    );
     let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
     let sb = &s["sandbox"];
     assert_eq!(sb["enabled"], true);
@@ -872,6 +878,10 @@ fn codex_gets_the_prompt_guard_and_refuses_bypassing_hook_trust() {
         "{args}"
     );
     assert!(!args.contains("bypass-hook-trust"));
+    assert!(
+        args.contains("developer_instructions=\"## Secrets (pazz)\\n\\nSecrets"),
+        "{args}"
+    );
 }
 
 #[test]
@@ -1282,7 +1292,7 @@ fn exiting_after_a_grant_offers_to_resume_the_conversation_with_it() {
     let (bin, out) = fake(
         &e,
         "claude",
-        r#"echo "run $*" >> $OUT/runs
+        r#"echo run >> $OUT/runs
 cp "$2" $OUT/settings.json
 [ -f $OUT/asked ] || { touch $OUT/asked; pazz request-access tls-compat; }
 exit 0"#,
@@ -1321,8 +1331,9 @@ exit 0"#,
     assert!(shown.contains("Resume the conversation with them?"), "{shown}");
     let runs = read(out.join("runs"));
     assert_eq!(runs.lines().count(), 2, "{runs}");
-    assert!(!runs.lines().next().unwrap().contains("--continue"), "{runs}");
-    assert!(runs.lines().nth(1).unwrap().ends_with("--model x --continue"), "{runs}");
+    // the second start keeps the person's own arguments and resumes the conversation
+    let args = read(out.join("args"));
+    assert!(args.ends_with("--model\nx\n--continue\n"), "{args}");
     // the second start's sandbox has the grant
     let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
     assert_eq!(s["sandbox"]["enableWeakerNetworkIsolation"], true);

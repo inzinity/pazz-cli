@@ -83,7 +83,8 @@ pub enum Cmd {
     },
     /// From a sandboxed session: ask the person to allow something the sandbox blocks; they answer in a dialog
     RequestAccess {
-        /// What to allow, all in one dialog: `host NAME` (repeatable) and/or `tls-compat`
+        /// What to allow, all in one dialog: `host NAME` (repeatable) and/or `tls-compat`; `gh` needs
+        /// `host api.github.com tls-compat`
         #[arg(required = true, num_args = 1..)]
         grants: Vec<String>,
         /// What it is for; shown in the dialog

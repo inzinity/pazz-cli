@@ -494,7 +494,10 @@ fn hook_command() -> String {
 }
 
 fn toml_str(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+    )
 }
 
 /// Once any secret is host-tagged, Claude Code's proxy lets the agent reach only these domains.
@@ -618,6 +621,7 @@ fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str
         "permissions.pazz.network.enabled=true".to_string(),
         format!("shell_environment_policy.set={{{}}}", set.join(", ")),
         "shell_environment_policy.ignore_default_excludes=false".to_string(),
+        format!("developer_instructions={}", toml_str(guard::AGENT_DOC)),
         format!(
             "hooks.PreToolUse=[{{matcher=\"*\", hooks=[{{type=\"command\", command={}}}]}}]",
             toml_str(&hook_command())
@@ -814,6 +818,8 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
                 )?;
                 let mut c = Command::new("claude");
                 c.arg("--settings").arg(&settings);
+                // the instructions come with the session, not from the project's CLAUDE.md
+                c.arg("--append-system-prompt").arg(guard::AGENT_DOC);
                 c.env("PAZZ_BROKER", &sock);
                 if let Some(e) = &env {
                     c.env("PAZZ_ENV", e);

@@ -306,7 +306,7 @@ Both keep stored values out of the chat: `pazz run` masks output, and `pazz show
 
 | | **Plain** (`claude`, `codex`) | **Sandboxed** (`pazz claude`, `pazz codex`) |
 |---|---|---|
-| **Setup** | `pazz unlock`, and `pazz agent-docs --write` once per project | Nothing: pazz starts the agent and unlocks for the session only |
+| **Setup** | `pazz unlock`, and `pazz agent-docs --write` once per project | Nothing: pazz starts the agent with its instructions and unlocks for the session only |
 | **Values in the chat** | Never shown: reveal gate, masking, tool-call hook | Never shown, same checks |
 | **Accidents and prompt injection** | Stopped by the hook, scope confinement and masking | Same, plus the OS refuses what the agent isn't meant to do |
 | **An agent set on evading** | Not stopped: it runs as you, and the unlocked vault is within reach | The vault, key and other projects are out of reach |

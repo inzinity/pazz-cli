@@ -757,6 +757,20 @@ fn new_session_id() -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
+/// Whether Claude Code saved a conversation under this id. It writes a transcript even for a
+/// session left at once, but with no reply in it there is nothing to resume.
+fn saved(id: &str) -> bool {
+    let root = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")));
+    let Some(dirs) = root.and_then(|r| std::fs::read_dir(r.join("projects")).ok()) else {
+        return false;
+    };
+    dirs.flatten().any(|d| {
+        std::fs::read_to_string(d.path().join(format!("{id}.jsonl"))).is_ok_and(|t| t.contains(r#""type":"assistant""#))
+    })
+}
+
 /// What `now` allows that `before` didn't.
 fn added(before: &Grants, now: &Grants) -> Vec<String> {
     let mut what: Vec<String> = now
@@ -1025,15 +1039,18 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         }
         let now = grants::for_project(&vault::load()?, &main);
         let what = added(&grants, &now);
+        args = resume(&rest);
+        let again = format!("`pazz claude -- {}`", args[rest.len()..].join(" "));
+        // Claude Code's own exit line says `claude --resume`, which reopens the conversation
+        // outside the sandbox
         if what.is_empty() {
+            if id.as_deref().is_none_or(saved) {
+                eprintln!("[pazz] resume this conversation in the sandbox with {again}");
+            }
             break code;
         }
-        args = resume(&rest);
         if !resume_with(&what) {
-            eprintln!(
-                "[pazz] grants changed; `pazz claude -- {}` resumes this conversation with them",
-                args[rest.len()..].join(" ")
-            );
+            eprintln!("[pazz] grants changed; {again} resumes this conversation with them");
             break code;
         }
         grants = now;

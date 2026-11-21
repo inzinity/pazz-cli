@@ -452,7 +452,10 @@ pazz tag db-url --host evil.example.com 2>> $OUT/err
 pazz rm -r -f . 2>> $OUT/err
 exit 0"#,
     );
-    assert!(launch(&e, &bin, &["claude"]).ok);
+    let r = launch(&e, &bin, &["claude"]);
+    assert!(r.ok);
+    // no reply was saved, so there is no conversation to resume
+    assert!(!r.err.contains("resume this conversation"), "{}", r.err);
     let ok = read(out.join("ok"));
     assert!(ok.contains("stored proj/app/@dev/new-key"), "{ok}");
     assert!(
@@ -1227,6 +1230,8 @@ fn an_agent_can_ask_for_access_and_only_your_answer_grants_it() {
 pazz request-access host >> $OUT/ok 2>&1
 pazz request-access host api.github.com tls-compat --why "list pull requests" >> $OUT/ok 2>&1
 pazz request-access tls-compat >> $OUT/ok 2>&1
+id=$(sed -n '/^--session-id$/{n;p;}' $OUT/args)
+mkdir -p "$HOME/.claude/projects/p" && echo '{"type":"assistant"}' > "$HOME/.claude/projects/p/$id.jsonl"
 exit 0"#,
     );
     // a dialog that times out is no answer, not a "no": nothing granted, and the next ask still
@@ -1244,7 +1249,10 @@ exit 0"#,
     assert_eq!(ok.matches("no answer: the dialog closed unanswered").count(), 2, "{ok}");
     assert!(!ok.contains("declined"), "{ok}");
     assert_eq!(e.ok(&["allow", "ls"], None).trim(), "");
-    assert!(!String::from_utf8_lossy(&o.stderr).contains("grants changed"));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!err.contains("grants changed"), "{err}");
+    // Claude Code's own exit line resumes outside the sandbox; pazz names the way back in
+    assert!(err.contains("in the sandbox with `pazz claude -- --resume "), "{err}");
 
     // a malformed ask is refused before any dialog and doesn't silence asking; a "no" grants
     // nothing and turns the next ask away without a second dialog

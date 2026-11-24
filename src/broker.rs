@@ -1028,6 +1028,16 @@ fn ask(who: &str, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> 
     Ok(l.trim().eq_ignore_ascii_case("y"))
 }
 
+/// EPERM, not ENOENT or ECONNREFUSED: the broker is there and the caller's sandbox refuses the socket.
+/// Linux only: macOS's sandbox also answers EPERM, but it honours the per-socket allowance.
+fn connect_hint(e: &std::io::Error) -> &'static str {
+    if cfg!(target_os = "linux") && e.raw_os_error() == Some(libc::EPERM) {
+        " (the sandbox refuses unix sockets; Claude Code's Linux sandbox ignores per-socket allowances, see docs/sandboxed-agents.md#limitations)"
+    } else {
+        ""
+    }
+}
+
 pub(crate) fn call(sock: &Path, req: &Req) -> Result<Resp> {
     Ok(call_open(sock, req)?.0)
 }
@@ -1035,8 +1045,10 @@ pub(crate) fn call(sock: &Path, req: &Req) -> Result<Resp> {
 /// A request whose connection stays open: the broker revokes the placeholders it answered with
 /// when this end closes.
 fn call_open(sock: &Path, req: &Req) -> Result<(Resp, UnixStream)> {
-    let mut s =
-        UnixStream::connect(sock).with_context(|| format!("cannot reach the pazz broker at {}", sock.display()))?;
+    let mut s = UnixStream::connect(sock).map_err(|e| {
+        let hint = connect_hint(&e);
+        anyhow::Error::new(e).context(format!("cannot reach the pazz broker at {}{hint}", sock.display()))
+    })?;
     let mut line = Zeroizing::new(serde_json::to_string(req)?);
     line.push('\n');
     // a broker that refuses us answers with the reason and closes without reading the request,
@@ -1120,4 +1132,21 @@ pub fn client(sock: &Path, mut req: Req) -> Result<()> {
         println!("{}", guard::clean(&n));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::connect_hint;
+
+    #[test]
+    fn only_a_refused_socket_gets_the_sandbox_hint() {
+        let eperm = std::io::Error::from_raw_os_error(libc::EPERM);
+        assert_eq!(
+            connect_hint(&eperm).contains("sandbox refuses unix sockets"),
+            cfg!(target_os = "linux")
+        );
+        for e in [libc::ENOENT, libc::ECONNREFUSED] {
+            assert_eq!(connect_hint(&std::io::Error::from_raw_os_error(e)), "");
+        }
+    }
 }

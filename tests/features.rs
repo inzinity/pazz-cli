@@ -233,8 +233,14 @@ fn the_prompt_guard_stops_pasted_credentials_but_not_ordinary_text() {
 #[test]
 fn doctor_reports_problems_and_plaintext_env_files() {
     let e = Env::ready();
+    // under WSL, PATH holds Windows agent shims (/mnt/c/...), which doctor rightly fails
+    let path = std::env::join_paths(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap()).filter(|p| !p.starts_with("/mnt")),
+    )
+    .unwrap();
+    let path = path.to_str().unwrap();
     fs::write(e.dir("proj/app/.env"), "A=b\n").unwrap();
-    let r = app(&e, &["doctor"], None, &[]);
+    let r = app(&e, &["doctor"], None, &[("PATH", path)]);
     assert!(r.ok, "{}{}", r.out, r.err);
     assert!(
         r.out.contains("scope proj/app") && r.out.contains("pazz import .env"),
@@ -249,7 +255,7 @@ fn doctor_reports_problems_and_plaintext_env_files() {
         text + "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq\n",
     )
     .unwrap();
-    let r = app(&e, &["doctor"], None, &[]);
+    let r = app(&e, &["doctor"], None, &[("PATH", path)]);
     assert!(!r.ok && r.out.contains("pazz trust"), "{}", r.out);
 }
 

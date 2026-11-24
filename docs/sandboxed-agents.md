@@ -125,7 +125,7 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.allowUnsandboxedCommands` | `false`: no escape hatch |
 | `sandbox.filesystem.denyRead` | every vault's store, the pazz config directory, the unlock socket directory |
 | `sandbox.filesystem.denyWrite` | the broker socket directory, so no session can replace another's socket |
-| `sandbox.network.allowUnixSockets` | the session's broker socket |
+| `sandbox.network.allowUnixSockets` | the session's broker socket (macOS only: Claude Code's Linux sandbox ignores it, see [Limitations](#limitations)) |
 | `sandbox.network.allowMachLookup` | always `com.apple.FSEvents` (macOS): the file-event service. Without it `fs.watch` fails with a misleading `EMFILE` and a dev server such as Vite crashes on start |
 | `sandbox.network.allowLocalBinding` | always on: a dev server (`vite dev`, `bun dev`) can listen on a local port, and so can the port `pazz run` serves for a database placeholder. Other hosts stay blocked when any secret is tagged |
 | `sandbox.credentials.envVars` | one `mask` entry per host-tagged secret, with its hosts as `injectHosts` |
@@ -352,6 +352,8 @@ Re-run it after upgrading either agent. Sandbox settings are vendor configuratio
 
 ## Limitations
 
+- **Claude Code's Linux sandbox blocks the broker socket, so `pazz run` can't reach it there.** Claude Code's sandbox blocks creating any unix socket on Linux and WSL2 and ignores `allowUnixSockets` (its sandbox-runtime says "seccomp can't filter by path"); only `allowAllUnixSockets` lifts the block, and pazz refuses to start with that set. Checked on Ubuntu 26.04 under WSL2 with Claude Code 2.1.331: a sandboxed `socat` fails with `socket(1, 1, 0): Operation not permitted` whether or not the socket is allowed, or its directory denied. `pazz claude` prints a note on Linux, and a blocked connection says why. Codex's sandbox grants the socket differently ([Codex](#codex)) and was not checked there.
+- **Under WSL2, run the Linux build of the agent.** WSL finds Windows programs on `PATH` as `/mnt/c/...`. They run on the Windows host outside any Linux sandbox, so `pazz claude` and `pazz codex` refuse them, and `pazz doctor` fails them. Install the agent inside WSL2 and put it first on `PATH`. Keep the project in the WSL filesystem, not under `/mnt/c`.
 - **On Ubuntu 24.04 and later, Codex's sandbox needs unprivileged user namespaces,** which AppArmor blocks by default (`sysctl kernel.apparmor_restrict_unprivileged_userns`); see Codex's own documentation.
 - **Codex needs networking on in its sandbox to reach the broker socket.** As of Codex 0.159, a sandboxed command can connect to a unix socket only when the permission profile enables networking, and that opens the network too. Restrict it with Codex's own `features.network_proxy` domain rules if you need to. The unlock socket stays closed either way, because the unlock agent refuses sandboxed callers.
 - **Claude Code's masking needs version 2.1.224 or newer with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks.

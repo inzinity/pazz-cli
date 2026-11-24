@@ -396,6 +396,22 @@ fn check_project_code(project: &Path, home: &Path) -> Result<()> {
     Ok(())
 }
 
+/// WSL finds Windows programs on PATH as `/mnt/<drive>/...`. They run on the Windows host, outside
+/// any Linux sandbox, and cannot read Linux paths.
+pub(crate) fn windows_program(cmd: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let found = std::env::split_paths(&path)
+        .map(|d| d.join(cmd))
+        .find(|c| c.is_file())?;
+    is_windows_drive_path(&found).then_some(found)
+}
+
+fn is_windows_drive_path(p: &Path) -> bool {
+    p.to_str().and_then(|s| s.strip_prefix("/mnt/")).is_some_and(|r| {
+        r.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && r.as_bytes().get(1) == Some(&b'/')
+    })
+}
+
 pub(crate) fn claude_version_ok() -> Result<bool> {
     let out = Command::new("claude")
         .arg("--version")
@@ -801,6 +817,18 @@ fn resume_with(what: &[String]) -> bool {
 pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm: bool, args: &[String]) -> Result<()> {
     guard::require_human(kind.name())?;
     check_args(kind, args)?;
+    if let Some(p) = windows_program(kind.name()) {
+        bail!(
+            "{} is the Windows program {}, which no Linux sandbox can contain; install the Linux build inside WSL2 and put it first on PATH",
+            kind.name(),
+            p.display()
+        );
+    }
+    if kind == Kind::Claude && cfg!(target_os = "linux") {
+        eprintln!(
+            "[pazz] note: Claude Code's Linux sandbox blocks unix sockets and ignores per-socket allowances, so `pazz run` in this session may not reach the broker (docs/sandboxed-agents.md#limitations)"
+        );
+    }
     let project = std::env::current_dir()?.canonicalize()?;
     let scope = project_scope(&project)?;
     let private = private_paths()?;
@@ -1057,4 +1085,21 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     };
     drop(session);
     std::process::exit(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_wsl_drive_mount_counts_as_a_windows_program() {
+        assert!(is_windows_drive_path(Path::new(
+            "/mnt/c/Users/me/AppData/Roaming/npm/claude"
+        )));
+        assert!(is_windows_drive_path(Path::new("/mnt/D/tools/codex")));
+        assert!(!is_windows_drive_path(Path::new("/home/me/.local/bin/claude")));
+        assert!(!is_windows_drive_path(Path::new("/mnt/data/bin/claude")));
+        assert!(!is_windows_drive_path(Path::new("/mnt/c")));
+        assert!(!is_windows_drive_path(Path::new("/usr/mnt/c/claude")));
+    }
 }

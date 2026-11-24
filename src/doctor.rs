@@ -143,6 +143,15 @@ pub fn doctor() -> Result<()> {
     }
 
     println!("agents");
+    #[cfg(unix)]
+    for cmd in ["claude", "codex"] {
+        if let Some(p) = crate::launch::windows_program(cmd) {
+            r.fail(&format!(
+                "{cmd} is the Windows program {}: no Linux sandbox can contain it; install the Linux build inside WSL2",
+                p.display()
+            ));
+        }
+    }
     match version("claude") {
         Some(ver) => {
             #[cfg(unix)]

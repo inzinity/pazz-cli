@@ -207,6 +207,9 @@ pub fn lock() -> Result<()> {
 
 pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
     use age::secrecy::ExposeSecret;
+    // the agent's own stderr is discarded, so an unsafe directory must be reported from here
+    #[cfg(unix)]
+    secure_dirs(true)?;
     if is_unlocked() {
         lock().ok();
         // the old agent removes its socket on exit; wait so it can't delete the new one

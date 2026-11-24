@@ -120,6 +120,24 @@ fn agent_session_cannot_feed_the_passphrase_through_stdin() {
     assert_eq!(e.ok(&["status"], None).trim(), "locked");
 }
 
+#[test]
+fn unlock_names_an_unsafe_agent_directory_instead_of_failing_to_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
+    e.init();
+    let rt = e.dir("open-rt");
+    fs::create_dir_all(&rt).unwrap();
+    fs::set_permissions(&rt, fs::Permissions::from_mode(0o777)).unwrap();
+    let r = pz(
+        &e,
+        &["unlock"],
+        Some(&format!("{PASS}\n")),
+        &[("XDG_RUNTIME_DIR", rt.to_str().unwrap())],
+    );
+    assert!(!r.ok);
+    assert!(r.err.contains("refusing agent directory"), "{}", r.err);
+}
+
 // ---- masking
 
 fn run_echo(e: &Env, expr: &str) -> Out {

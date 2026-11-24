@@ -84,6 +84,18 @@ impl Env {
         }
         // nor the developer's own pazz and git settings (git's could sign or hook the test commits)
         c.env("GIT_CONFIG_NOSYSTEM", "1");
+        // MUST start without a controlling terminal: pazz prompts on /dev/tty, so a test run from a
+        // terminal would otherwise wait for typed input instead of seeing "no terminal"
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            unsafe {
+                c.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+        }
         for k in [
             "PAZZ_BROKER",
             "PAZZ_ENV",

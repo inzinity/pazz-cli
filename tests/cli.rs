@@ -604,6 +604,46 @@ fn second_machine_clones_store_and_reads_same_secrets() {
 }
 
 #[test]
+fn clone_keeps_signed_files_byte_exact_when_git_converts_line_endings() {
+    let a = Env::ready();
+    a.ok(&["insert", "/shared/db"], Some("crlf-value"));
+    let bare = tempfile::tempdir().unwrap();
+    Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(bare.path())
+        .output()
+        .unwrap();
+    a.ok(&["git", "remote", "add", "origin", bare.path().to_str().unwrap()], None);
+    a.ok(&["git", "push", "-q", "-u", "origin", "main"], None);
+
+    let b = Env::new();
+    // both ways git converts: core.autocrlf, and a `text` attribute from the user's own attributes
+    fs::write(b.home.join(".gitattributes-global"), "* text eol=crlf\n").unwrap();
+    fs::write(
+        b.home.join(".gitconfig"),
+        format!(
+            "[core]\n\tautocrlf = true\n\tattributesFile = {}\n",
+            b.home.join(".gitattributes-global").display()
+        ),
+    )
+    .unwrap();
+    b.ok(&["init", "--remote", bare.path().to_str().unwrap()], None);
+    b.ok(&["unlock", "--ttl", "5m"], Some(&format!("{PASS}\n")));
+    assert_eq!(b.ok(&["show", "/shared/db"], None), "crlf-value");
+    // and later pulls stay exact too
+    a.ok(&["insert", "/shared/later"], Some("after-clone"));
+    a.ok(&["git", "push", "-q"], None);
+    b.ok(&["sync"], None);
+    assert_eq!(b.ok(&["show", "/shared/later"], None), "after-clone");
+    for f in [".pazz-manifest", ".pazz-signers", ".age-recipients"] {
+        assert!(
+            !fs::read(b.store().join(f)).unwrap().contains(&b'\r'),
+            "{f} was converted to CRLF"
+        );
+    }
+}
+
+#[test]
 fn clone_with_wrong_passphrase_cannot_decrypt() {
     let a = Env::ready();
     a.ok(&["insert", "/s"], Some("v"));

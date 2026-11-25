@@ -230,8 +230,9 @@ pub fn init(
     guard::require_human("init")?;
     let dir = store::store_dir();
     if let Some(url) = remote {
+        // checked out only once git is told not to convert line endings (see keep_bytes_exact)
         let ok = Command::new("git")
-            .args(["clone", "--"])
+            .args(["clone", "--no-checkout", "--"])
             .arg(&url)
             .arg(&dir)
             .status()?
@@ -241,6 +242,10 @@ pub fn init(
         }
         // anything that fails from here leaves nothing behind, so the clone can simply be retried
         let set_up = || -> Result<()> {
+            store::keep_bytes_exact()?;
+            if !store::git(&["reset", "-q", "--hard"])? {
+                bail!("the remote has no vault to check out");
+            }
             // whoever can push to the remote could add their own signer before this machine ever saw
             // the vault; the fingerprint from a machine you trust settles who is meant to be there
             let found = store::fingerprint();

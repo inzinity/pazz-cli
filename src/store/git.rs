@@ -23,9 +23,30 @@ pub fn git_setup() -> Result<()> {
                 .args(["config", k, v])
                 .status()
         };
+        keep_bytes_exact()?;
         set("merge.pazz-manifest.name", "pazz manifest (rebuilt by pazz sync)")?;
         ensure_git_identity();
         set("merge.pazz-manifest.driver", "true")?;
+    }
+    Ok(())
+}
+
+/// Git must hand the vault's files over byte for byte: the manifest signature and the trust pin cover
+/// exact bytes. Line-end conversion comes from `core.autocrlf` (the Windows default) or a `text`
+/// attribute in the user's own attributes files; `* -text` in the repo's info/attributes overrides
+/// every attributes file, isn't committed, and so leaves the trust pin alone.
+pub fn keep_bytes_exact() -> Result<()> {
+    let info = store_dir().join(".git").join("info");
+    fs::create_dir_all(&info)?;
+    write_private(&info.join("attributes"), b"* -text\n")?;
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(store_dir())
+        .args(["config", "core.autocrlf", "false"])
+        .status()?
+        .success();
+    if !ok {
+        bail!("could not configure the vault's git repository");
     }
     Ok(())
 }

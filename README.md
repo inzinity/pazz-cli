@@ -127,6 +127,8 @@ Guides: [sandboxed agents](docs/sandboxed-agents.md), [backend vaults](docs/back
 
 ## Install
 
+Check [what works on your platform](docs/compatibility.md) first: macOS, Linux, WSL2 and native Windows differ, most of all for sandboxed agents.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/inzinity/pazz-cli/main/scripts/install.sh | sh   # macOS, Linux, WSL2
 brew install inzinity/tap/pazz                                                                # Homebrew

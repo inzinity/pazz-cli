@@ -46,7 +46,7 @@ No release yet. What exists now:
 
 ### Vaults in another store
 - `pazz vault add NAME --backend vault|HELPER`: a vault whose values live in HashiCorp Vault or OpenBao (built-in KV v2 client) or any store reached by a helper speaking pazz's JSON protocol (`docs/backends.md`, reference helper in `contrib/backends`). Scopes, environments, protected environments, the sandbox and broker, placeholders and approvals work unchanged; the store owns values, versions, access and audit.
-- Backend helper for [Himitsu](https://github.com/sirsjg/himitsu) (`contrib/backends/pazz-backend-himitsu`): pazz scopes map to Himitsu projects, `@env` levels to its environments, tags to the secret's notes; checked by `scripts/e2e-himitsu.sh` against a stand-in for its API.
+- Backend helper for [Himitsu](https://github.com/sirsjg/himitsu) (`contrib/backends/pazz-backend-himitsu`): pazz scopes map to Himitsu projects, `@env` levels to its environments, tags to the secret's notes; checked by `scripts/e2e-himitsu.sh` against a stand-in for its API and run against a real Himitsu server; it waits out Himitsu's per-key rate limit rather than failing.
 
 ### Containers and deployments
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.

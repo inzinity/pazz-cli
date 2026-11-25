@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -82,18 +83,25 @@ class Himitsu:
         self.envs = {}
         self.secrets = {}
 
-    def call(self, method, path, body=None, headers=None):
+    def call(self, method, path, body=None, headers=None, retry=True):
         req = urllib.request.Request(
             self.cfg["url"] + "/api/v1" + path,
             method=method,
             data=None if body is None else json.dumps(body).encode(),
-            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
-                     "Accept": "application/json", **(headers or {})},
+            # a JSON content type with no body is an error to Himitsu (500 on DELETE)
+            headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json",
+                     **({} if body is None else {"Content-Type": "application/json"}), **(headers or {})},
         )
         try:
             with OPENER.open(req, timeout=30) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
+            # Himitsu limits each API key (120 requests a minute by default): wait out the window once,
+            # well inside the 120 s pazz gives a helper
+            wait = e.headers.get("Retry-After", "")
+            if e.code == 429 and retry and wait.isdigit() and int(wait) <= 60:
+                time.sleep(int(wait))
+                return self.call(method, path, body, headers, retry=False)
             try:
                 err = json.load(e).get("error", {})
             except ValueError:

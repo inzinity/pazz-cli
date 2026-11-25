@@ -34,6 +34,10 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n)) if n else {}
 
+    def empty_json(self):
+        # Fastify refuses a JSON content type with no body; Himitsu answers 500
+        return "json" in (self.headers.get("Content-Type") or "") and not int(self.headers.get("Content-Length") or 0)
+
     def page(self, items, q):
         lim, off = int(q.get("limit", ["50"])[0]), int(q.get("offset", ["0"])[0])
         lim = min(lim, 100)
@@ -76,6 +80,8 @@ class H(BaseHTTPRequestHandler):
             if s is None:
                 return self.err(404, "NOT_FOUND")
             if method == "DELETE":
+                if self.empty_json():
+                    return self.err(500, "INTERNAL_ERROR")
                 del SECRETS[m[1]]
                 return self.send(200, {"data": self.meta(s)})
             b = self.body()

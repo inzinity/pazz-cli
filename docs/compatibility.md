@@ -17,7 +17,7 @@ Built with the MSVC toolchain and run against a throwaway vault, not part of the
 
 - Checked by hand: `init`, `doctor`, `insert`, `show`, `run` with masked output, `scan`, `git` commands, `sync` (reported success; the push to the remote was not read back), `lock`, `unlock`.
 - Not available: `claude`, `codex`, `broker`, containers and `deploy`; these modules are unix-only.
-- Known gaps: `pazz ls` tree characters show as garbage in the console codepage; the vault's unix permission checks have no Windows equivalent.
+- Known gaps: the vault's unix permission checks have no Windows equivalent. `pazz ls` writes UTF-8 tree characters; how they look in a native Windows console window has not been checked.
 
 ## Keeping this current
 

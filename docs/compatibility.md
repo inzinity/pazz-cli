@@ -1,0 +1,26 @@
+# Compatibility
+
+What works where, and when it was last checked. A pull request that changes behaviour on a platform updates the row and the date in the same change.
+
+Key: **yes** verified by the check named in the cell. **partly** works with the limits stated. **no** does not work, or is refused. **unchecked** nobody has run it.
+
+| Platform | Vault, git sync, `pazz run`, `pazz scan` | `pazz claude` (Claude Code) | `pazz codex` (Codex) | Last checked |
+|---|---|---|---|---|
+| **macOS** | yes: CI test job; local suite | yes: end-to-end run, Claude Code 2.1.325 | yes: end-to-end run, Codex 0.159.1 | CI 2026-11-25; agents 2026-11-15 |
+| **Linux** (Ubuntu) | yes: CI test job | partly: Claude Code's sandbox blocks the broker socket, so `pazz run` can't reach secrets ([limitation](sandboxed-agents.md#limitations)) | unchecked | CI 2026-11-25 |
+| **Windows 11 + WSL2** (Ubuntu 26.04) | yes: full local suite passes | partly: same Linux limit; the Windows `claude` shim is refused by design | unchecked; the Windows `codex` shim is refused | 2026-11-24, Claude Code 2.1.331 |
+| **Windows 11, native** | partly: see below | no: Claude Code runs unsandboxed on native Windows, so there is nothing to enforce | no: same | build in CI 2026-11-25; commands by hand 2026-11-25 |
+
+## Native Windows detail
+
+Built with the MSVC toolchain and run against a throwaway vault, not part of the automated tests (CI only builds on Windows).
+
+- Checked by hand: `init`, `doctor`, `insert`, `show`, `run` with masked output, `scan`, `git` commands, `sync` (reported success; the push to the remote was not read back), `lock`, `unlock`.
+- Not available: `claude`, `codex`, `broker`, containers and `deploy`; these modules are unix-only.
+- Known gaps: `pazz ls` tree characters show as garbage in the console codepage; the vault's unix permission checks have no Windows equivalent.
+
+## Keeping this current
+
+- A change that affects one platform edits its row, names the check that supports the cell, and sets the date.
+- A cell with no check behind it says **unchecked**, not **yes**.
+- Re-check the agent columns after upgrading Claude Code or Codex (`scripts/e2e-agents.sh`); sandbox behaviour changes between releases.

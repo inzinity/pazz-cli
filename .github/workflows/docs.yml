@@ -1,0 +1,39 @@
+name: docs
+# A change to src/ must come with a docs change, or a line in the pull request description that
+# says why none is needed. Reads the changed-file list from the API; it never checks out or runs
+# the pull request's code.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  docs-updated:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require docs with code changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename')
+          if ! grep -q '^src/' <<<"$files"; then
+            echo "no change under src/: nothing to check"
+            exit 0
+          fi
+          if grep -Eq '^(docs/|README\.md$|SECURITY\.md$)' <<<"$files"; then
+            echo "src/ changed together with the docs"
+            exit 0
+          fi
+          if grep -Eiq '^[[:space:]]*no doc change:[[:space:]]*[^[:space:]]' <<<"$BODY"; then
+            echo "description says why no doc change is needed"
+            exit 0
+          fi
+          echo "::error::src/ changed but no docs did (docs/, README.md or SECURITY.md)."
+          echo "Update the docs this change affects, and docs/compatibility.md if platform behaviour changed."
+          echo "If none are needed, add a line to the pull request description: 'No doc change: <reason>'."
+          exit 1

@@ -241,6 +241,7 @@ pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+        not_inheritable_std_handles();
     }
     let mut child = cmd.spawn()?;
     // identity goes over stdin so it never appears in argv or env
@@ -256,6 +257,26 @@ pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
     Err(anyhow!("agent failed to start"))
+}
+
+/// MUST run before spawning the agent: Windows hands a child every inheritable handle of its
+/// parent whatever stdio it is given, so an agent that kept the caller's redirected stdout would
+/// hold a pipe or file open for as long as it lives and hang whatever waits for that to close.
+#[cfg(windows)]
+fn not_inheritable_std_handles() {
+    use std::os::windows::io::AsRawHandle;
+    unsafe extern "system" {
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    let handles = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    for h in handles {
+        unsafe { SetHandleInformation(h.cast(), HANDLE_FLAG_INHERIT, 0) };
+    }
 }
 
 #[cfg(unix)]

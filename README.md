@@ -110,6 +110,8 @@ The established tools are audited and have teams behind them; some are in previe
 | **A team on Vault, OpenBao or its own server** | `pazz vault add --backend` | pazz fronts the store for agents; values, access control and audit stay in the store |
 | **Many agents** | one session or token each | Each limited to its own project or folder, and revocable on its own |
 
+What works on which platform, and when it was last checked: [docs/compatibility.md](docs/compatibility.md).
+
 Guides: [sandboxed agents](docs/sandboxed-agents.md), [backend vaults](docs/backends.md), [dev containers](docs/dev-containers.md), [deployed agents and CI](docs/deployed-agents.md), [separate OS user](docs/agent-isolation.md).
 
 ## Who it's for
@@ -120,7 +122,7 @@ Guides: [sandboxed agents](docs/sandboxed-agents.md), [backend vaults](docs/back
 | Deployed agents, CI, cloud dev environments | yes | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. |
 | Small teams sharing a vault | yes | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
 | Teams on an enterprise secrets store | partly | pazz can front the store for agents: HashiCorp Vault and OpenBao built in, others through a helper. SSO, central policy, audit and offboarding remain the store's. pazz itself has no independent audit yet. |
-| Native Windows (outside WSL2) | no | Builds, but isn't tested or reviewed. |
+| Native Windows (outside WSL2) | partly | The vault, git sync, `run` and `scan` work; no sandboxed agents. See [compatibility](docs/compatibility.md). |
 | Browser logins, autofill, phones | no | Use a full password manager; pazz is for developer and agent secrets. |
 
 ## Install

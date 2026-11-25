@@ -1,0 +1,22 @@
+# pazz holds credentials, so its supply chain is part of its attack surface: keep dependencies
+# current. Minor and patch updates come grouped to keep the noise down; majors arrive one per pull
+# request so each gets read. CI (scripts/ci.sh, cargo deny) runs on them like any other change.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  # actions are pinned by commit; this moves the pins and their version comments together
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

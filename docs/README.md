@@ -27,6 +27,7 @@ Start with the [README](../README.md). It covers installing pazz, the quick star
 |---|---|
 | [SECURITY.md](../SECURITY.md) | Threat model, controls, known limitations, and how to report a vulnerability. |
 | [Audit package](AUDIT.md) | Material for an external security review: formats and questions. |
+| [Security reviews](security-reviews.md) | The maintainer's own review rounds and what they fixed (not an audit). |
 
 ## The project
 

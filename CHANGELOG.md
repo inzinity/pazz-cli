@@ -57,4 +57,5 @@ No release yet. What exists now:
 - Local CI (`scripts/ci.sh`, `.githooks/pre-push`); GitHub CI on approved pull requests adds the Windows build.
 - End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`, `e2e-backend.sh`, `e2e-himitsu.sh`, `e2e-postgres.sh`. Last verified against Claude Code 2.1.325, Codex 0.159.1 and nono 0.82.
 - Release workflow: per-job permissions, pinned actions, tags only from `main`, tests and `cargo deny` before building; rulesets for `main` and `v*` tags (`.github/rulesets`).
+- Dependabot keeps crates and pinned actions current (grouped minor and patch updates, majors one at a time). SECURITY.md says what to include in a report, what is in and out of scope, and what each trust boundary leaves open; [docs/security-reviews.md](docs/security-reviews.md) records the maintainer's own review rounds. Code of Conduct (Contributor Covenant 2.1).
 - Licensed under MIT OR Apache-2.0.

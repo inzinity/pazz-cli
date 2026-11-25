@@ -7,7 +7,33 @@ pazz is a local-first password manager whose aim is to let AI coding agents *use
 
 ## Reporting
 
-Please report vulnerabilities privately to the maintainer through a GitHub security advisory on this repository, not in a public issue.
+Please report vulnerabilities privately through [GitHub's private vulnerability reporting](https://github.com/inzinity/pazz-cli/security/advisories/new) on this repository, never in a public issue. Never include real secrets.
+
+Please include:
+
+- what the issue is and which part of pazz it affects (command, module, platform);
+- the steps or proof of concept to reproduce it;
+- the version or commit, the OS, and the agent and its version (Claude Code, Codex, nono) if one is involved;
+- the impact you have established, especially anything in the list below.
+
+**In scope**, roughly in order of priority:
+
+- a secret value, the age identity or the passphrase reaching anyone the [trust boundaries](#trust-boundaries) say it shouldn't: an agent in a sandboxed session, another OS user, a cloned project, the git remote, logs, transcripts, error messages;
+- an agent in a sandboxed session reaching another scope, a protected environment, the vault, key or config, or a placeholder's real value, or widening its own sandbox without your answer in a dialog;
+- a cloned or untrusted project choosing a vault, scope or environment, or steering where a command sends its credentials;
+- a git remote injecting, altering, rolling back or deleting entries, readers or signers without detection on a machine that has synced;
+- a deployment token or sidecar reaching beyond its one folder, or working after `pazz deploy rm`;
+- anything in [Known limitations](#known-limitations) that turns out to be wider than it says.
+
+**Out of scope:**
+
+- malware or an unsandboxed agent running as your own user while a vault is unlocked ([trust boundaries](#trust-boundaries) rate this "none" and "weak" on purpose);
+- bugs in Claude Code's, Codex's or nono's own sandbox, unless pazz configures it wrongly: report those to their vendors;
+- a backend store, or whoever can write to it, changing values (it is trusted by design);
+- Windows, which builds but is unsupported for security purposes;
+- scanner output without a demonstrated path to one of the in-scope outcomes.
+
+**Supported versions:** pazz is pre-1.0. Fixes land on `main` and in the next release; there are no long-term branches.
 
 The maintainer aims to acknowledge reports within 7 days and to publish a fix and advisory within 90 days, sooner when a fix is ready. These are goals, not promises. Reporters are credited in the advisory unless they ask not to be.
 
@@ -21,16 +47,16 @@ The maintainer aims to acknowledge reports within 7 days and to publish a fix an
 
 ## Trust boundaries
 
-| Boundary | Strength |
-|---|---|
-| **Another OS user** on the machine | **Strong.** <ul><li>Agent sockets are 0600 in a 0700 directory, and both sides verify ownership and mode.</li><li>The broker authenticates peers by the uid the kernel reports.</li><li>Every pazz directory (store, config, per-vault state) is kept 0700, so files git checks out as 0644 stay unreadable to other users.</li></ul> |
-| **The git remote** (GitHub, or anyone with push access) | **Strong** for confidentiality, integrity, deletion and rollback of states this machine has synced. **No protection** for availability. A fresh clone trusts what it receives (trust on first use). |
-| **A cloned or untrusted project directory** | **Strong.** Nothing inside a project can select a vault or a scope. Bindings and scope aliases live only in your config. |
-| **A coding agent in a sandboxed session** (`pazz claude`, `pazz codex`, or another sandbox reaching `pazz broker`) | **As strong as the agent's sandbox, except for the scopes you allow.** Commands get those scopes' values; host-tagged API keys only as placeholders. The vault, key, config and other scopes stay out of reach. See [docs/sandboxed-agents.md](docs/sandboxed-agents.md). |
-| **A coding agent running as a separate OS user through `pazz broker`** | **Strong for everything except the scopes you allow.** It can obtain the values of those scopes, because its code uses them. It cannot obtain anything else. See [docs/agent-isolation.md](docs/agent-isolation.md). |
-| **A coding agent running as your own OS user** | **Weak, by design.** Without a sandboxed session, layered guards stop only accidents and prompt-injected commands. An agent that deliberately evades them can read any secret in an unlocked vault, for example by talking to the agent socket directly. |
-| **Malware running as your OS user** | **None** while a vault is unlocked. |
-| **A backend store and whoever can write to it** | **Trusted** for values and their integrity; pazz's manifest checks don't apply. |
+| Boundary | Strength | What remains |
+|---|---|---|
+| **Another OS user** on the machine | **Strong.** <ul><li>Agent sockets are 0600 in a 0700 directory, and both sides verify ownership and mode.</li><li>The broker authenticates peers by the uid the kernel reports.</li><li>Every pazz directory (store, config, per-vault state) is kept 0700, so files git checks out as 0644 stay unreadable to other users.</li></ul> | Root, and anyone who can act as your user. |
+| **The git remote** (GitHub, or anyone with push access) | **Strong** for confidentiality, integrity, deletion and rollback of states this machine has synced. **No protection** for availability. A fresh clone trusts what it receives (trust on first use). | A first clone without `--fingerprint`; a machine offline during an attack has no earlier state to compare with; names, structure and commit times are visible. |
+| **A cloned or untrusted project directory** | **Strong.** Nothing inside a project can select a vault or a scope. Bindings and scope aliases live only in your config. | Its `pazz.toml` settings reach a direct `pazz run` once you accept the content shown; its `.claude` settings reach `pazz claude` once you confirm them. |
+| **A coding agent in a sandboxed session** (`pazz claude`, `pazz codex`, or another sandbox reaching `pazz broker`) | **As strong as the agent's sandbox, except for the scopes you allow.** Commands get those scopes' values; host-tagged API keys only as placeholders. The vault, key, config and other scopes stay out of reach. See [docs/sandboxed-agents.md](docs/sandboxed-agents.md). | Bugs in the agent's sandbox; values of the allowed scopes (its commands use them); data sent to granted hosts, and around the allowlist with `tls-compat` or `local-ports`; masking that misses a transformed value. |
+| **A coding agent running as a separate OS user through `pazz broker`** | **Strong for everything except the scopes you allow.** It can obtain the values of those scopes, because its code uses them. It cannot obtain anything else. See [docs/agent-isolation.md](docs/agent-isolation.md). | Values of the allowed scopes; anything the other account can reach on its own. |
+| **A coding agent running as your own OS user** | **Weak, by design.** Without a sandboxed session, layered guards stop only accidents and prompt-injected commands. An agent that deliberately evades them can read any secret in an unlocked vault, for example by talking to the agent socket directly. | Everything in an unlocked vault. Use a sandboxed session. |
+| **Malware running as your OS user** | **None** while a vault is unlocked. | Everything; while locked, the passphrase as you type it. |
+| **A backend store and whoever can write to it** | **Trusted** for values and their integrity; pazz's manifest checks don't apply. | Whoever can write to the store can change values, and the hosts a tagged key is sent to. |
 
 ## Controls
 
@@ -215,4 +241,4 @@ What the manifest guarantees:
 - **Deployments can be rolled back, within limits, by whoever pushes to the vault repo.** A deployment keeps no state between runs. Its token records the vault's version when it was made, so a checkout older than that is refused, but any signed state since then is accepted, including one from before a later rotation. Restrict push access, or pin the checkout to a commit.
 - **Token expiry is enforced by pazz, not by cryptography.** A token stops working in `pazz deploy` after its date (90 days by default), but its key still decrypts the folder with the plain `age` tool. Revoking means `pazz deploy rm`, which re-encrypts.
 - **AI-assisted development.** pazz was designed and written with substantial help from AI coding agents, directed and checked by a human. This is one more reason for the independent audit that [docs/AUDIT.md](docs/AUDIT.md) prepares.
-- **No independent third-party audit has been performed.**
+- **No independent third-party audit has been performed.** The maintainer's own review rounds, and what they fixed, are in [docs/security-reviews.md](docs/security-reviews.md).

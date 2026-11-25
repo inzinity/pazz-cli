@@ -46,6 +46,7 @@ No release yet. What exists now:
 
 ### Vaults in another store
 - `pazz vault add NAME --backend vault|HELPER`: a vault whose values live in HashiCorp Vault or OpenBao (built-in KV v2 client) or any store reached by a helper speaking pazz's JSON protocol (`docs/backends.md`, reference helper in `contrib/backends`). Scopes, environments, protected environments, the sandbox and broker, placeholders and approvals work unchanged; the store owns values, versions, access and audit.
+- Backend helper for [Himitsu](https://github.com/sirsjg/himitsu) (`contrib/backends/pazz-backend-himitsu`): pazz scopes map to Himitsu projects, `@env` levels to its environments, tags to the secret's notes; checked by `scripts/e2e-himitsu.sh` against a stand-in for its API.
 
 ### Containers and deployments
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.
@@ -54,6 +55,6 @@ No release yet. What exists now:
 ### Project
 - Releases: GitHub pre-releases (macOS and static Linux binaries with build-provenance attestations) and a Homebrew tap.
 - Local CI (`scripts/ci.sh`, `.githooks/pre-push`); GitHub CI on approved pull requests adds the Windows build.
-- End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`, `e2e-backend.sh`, `e2e-postgres.sh`. Last verified against Claude Code 2.1.325, Codex 0.159.1 and nono 0.82.
+- End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`, `e2e-backend.sh`, `e2e-himitsu.sh`, `e2e-postgres.sh`. Last verified against Claude Code 2.1.325, Codex 0.159.1 and nono 0.82.
 - Release workflow: per-job permissions, pinned actions, tags only from `main`, tests and `cargo deny` before building; rulesets for `main` and `v*` tags (`.github/rulesets`).
 - Licensed under MIT OR Apache-2.0.

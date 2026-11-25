@@ -4,7 +4,7 @@ Material for an external security review. [architecture.md](architecture.md) giv
 
 ## Scope
 
-In scope: everything under `src/`, the reference helper in `contrib/backends/`, the on-disk and on-wire formats below, the CLI's behaviour as a security boundary, and the claims in `README.md`, `SECURITY.md` and `docs/` (especially `sandboxed-agents.md`, `backends.md`, `dev-containers.md`, `deployed-agents.md` and `agent-isolation.md`).
+In scope: everything under `src/`, the helpers in `contrib/backends/`, the on-disk and on-wire formats below, the CLI's behaviour as a security boundary, and the claims in `README.md`, `SECURITY.md` and `docs/` (especially `sandboxed-agents.md`, `backends.md`, `dev-containers.md`, `deployed-agents.md` and `agent-isolation.md`).
 
 Out of scope: the `age`, `ed25519-dalek`, `sha2`, `interprocess`, `rustls` and `webpki-roots` crates themselves (but not how pazz uses them), Windows (not supported for security purposes), and the user's git host.
 
@@ -20,6 +20,7 @@ scripts/e2e-container.sh     # a real dev container
 scripts/e2e-deploy.sh        # a real deployment sidecar and agent
 scripts/e2e-sync.sh          # several machines: fingerprint trust, sync summary, autosync
 scripts/e2e-backend.sh       # a vault in a real OpenBao dev server, with placeholders
+scripts/e2e-himitsu.sh       # the Himitsu helper against a stand-in for its API
 ```
 
 Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and broker.

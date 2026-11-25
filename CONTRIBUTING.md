@@ -45,6 +45,7 @@ scripts/e2e-container.sh    # a real dev container (podman or docker)
 scripts/e2e-deploy.sh       # a real sidecar + agent pair, and the Kubernetes pod (podman kube play)
 scripts/e2e-sync.sh         # several machines: fingerprints, sync summary, autosync with the real scheduler
 scripts/e2e-backend.sh      # a vault in a real OpenBao dev server (brew install openbao), with placeholders
+scripts/e2e-himitsu.sh      # the Himitsu helper against a stand-in for its API
 scripts/e2e-postgres.sh     # database placeholders against a real Postgres (podman), and the HTTPS proxy
 ```
 

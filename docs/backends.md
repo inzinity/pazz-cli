@@ -26,6 +26,18 @@ The token comes from `VAULT_TOKEN` (or `BAO_TOKEN`), or `~/.vault-token`, exactl
 
 A secret `acme/api/db-url` lives at `secret/pazz/acme/api/db-url` with its value in the field `value`; its production value at `secret/pazz/acme/api/@prod/db-url`. Keywords, description, hosts and expiry are kept as the secret's `custom_metadata` (`pazz_keywords`, `pazz_hosts`, …), next to any custom metadata other tools keep there. Values written with `vault kv put` show up in pazz like any other; one written with a single other field (`password=…`) reads too. A soft-deleted secret, or one with several fields and no `value`, is skipped with a warning. Point `addr` at the active node: a redirect from a standby is an error, not a silent no-op.
 
+**[Himitsu](https://github.com/sirsjg/himitsu)**, a self-hosted secrets server, through the helper in [`contrib/backends/pazz-backend-himitsu`](../contrib/backends/pazz-backend-himitsu) (Python 3, standard library only):
+
+```sh
+export HIMITSU_TOKEN=himi_…                       # a Himitsu API key scoped to the project
+pazz vault add team --backend /path/to/pazz-backend-himitsu \
+  --backend-arg url=https://himitsu.example.com \
+  --backend-arg map=acme/api=PROJECT_UUID         # a pazz scope → a Himitsu project (repeatable)
+pazz bind team ~/Clients/acme/api
+```
+
+`acme/api/DATABASE_URL` is the key `DATABASE_URL` in the project's `development` environment (`base=SLUG` picks another), and `acme/api/@production/DATABASE_URL` the one in `production`, which pazz keeps from agents by default and Himitsu protects too. Keywords, description, hosts and expiry are one `pazz-meta:` line in the secret's notes, below any notes people wrote; whoever can edit notes in Himitsu can change where a host-tagged key is sent. Use `UPPER_SNAKE_CASE` names: others are stored, but Himitsu's drift check flags them. `write=false` with a read-only key makes the vault read-only in pazz; `token-file=PATH` reads the key from a file instead. `scripts/e2e-himitsu.sh` runs pazz through the helper against a stand-in for Himitsu's API.
+
 **Any other store**, through a helper program:
 
 ```sh

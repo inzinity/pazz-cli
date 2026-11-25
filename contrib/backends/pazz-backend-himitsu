@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""pazz backend helper for a Himitsu server (REST API v1).
+
+    pazz vault add team --backend /path/to/pazz-backend-himitsu \
+        --backend-arg url=https://himitsu.example.com \
+        --backend-arg map=acme/api=PROJECT_UUID \
+        --backend-arg base=development
+
+Mapping:
+  - `map=SCOPE=PROJECT_UUID` (repeatable): pazz names under SCOPE live in that Himitsu project.
+  - pazz `SCOPE/KEY` is KEY in the `base` environment (default `development`);
+    `SCOPE/@ENV/KEY` is KEY in the environment whose slug is ENV (`@production`, `@staging`, ...).
+  - Keywords, description, hosts and expiry are kept on one `pazz-meta:` line in the secret's notes,
+    below any notes people wrote.
+
+Sign-in: a Himitsu API key in HIMITSU_TOKEN (or `token-file=PATH`). Scope it to the project, and
+make it read-only when values are managed in Himitsu (`write=false`).
+"""
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CONVENTIONAL = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$")
+MARK = "pazz-meta: "
+
+
+def die(msg):
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def parse_args(argv):
+    cfg = {"maps": [], "base": "development", "write": True, "token_file": None, "url": None}
+    for a in argv:
+        k, _, v = a.partition("=")
+        if k == "url":
+            cfg["url"] = v.rstrip("/")
+        elif k == "map":
+            scope, _, project = v.rpartition("=")
+            if not scope or not project:
+                die(f"map needs SCOPE=PROJECT_UUID, got {v!r}")
+            cfg["maps"].append((scope.strip("/"), project))
+        elif k == "base":
+            cfg["base"] = v
+        elif k == "write":
+            cfg["write"] = v not in ("false", "0", "no")
+        elif k == "token-file":
+            cfg["token_file"] = os.path.expanduser(v)
+        else:
+            die(f"unknown argument {a!r}")
+    if not cfg["url"] or not cfg["maps"]:
+        die("needs url=… and at least one map=SCOPE=PROJECT_UUID")
+    host = urllib.parse.urlsplit(cfg["url"])
+    if host.scheme != "https" and host.hostname not in ("127.0.0.1", "localhost", "::1"):
+        die("url must be https:// (plain http only for this machine)")
+    return cfg
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # a redirect would carry the API key to wherever it points, plain http included
+    def redirect_request(self, *args):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+class Himitsu:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        token = os.environ.get("HIMITSU_TOKEN")
+        if not token and cfg["token_file"]:
+            with open(cfg["token_file"], encoding="utf-8") as f:
+                token = f.read().strip()
+        if not token:
+            die("no Himitsu API key: set HIMITSU_TOKEN or token-file=")
+        self.token = token
+        self.envs = {}
+        self.secrets = {}
+
+    def call(self, method, path, body=None, headers=None):
+        req = urllib.request.Request(
+            self.cfg["url"] + "/api/v1" + path,
+            method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
+                     "Accept": "application/json", **(headers or {})},
+        )
+        try:
+            with OPENER.open(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            try:
+                err = json.load(e).get("error", {})
+            except ValueError:
+                err = {}
+            die(f"himitsu {method} {path.split('?')[0]}: {e.code} {err.get('code', '')} {err.get('message', '')}".strip())
+        except urllib.error.URLError as e:
+            die(f"himitsu unreachable: {e.reason}")
+
+    def pages(self, path):
+        out, offset = [], 0
+        sep = "&" if "?" in path else "?"
+        while True:
+            r = self.call("GET", f"{path}{sep}limit=100&offset={offset}")
+            out += r["data"]
+            offset += len(r["data"])
+            if not r["data"] or offset >= r.get("meta", {}).get("total", offset):
+                return out
+
+    def env_id(self, project, slug):
+        if project not in self.envs:
+            self.envs[project] = {e["slug"]: e["id"] for e in self.pages(f"/projects/{project}/environments")
+                                  if e.get("deletedAt") is None}
+        return self.envs[project].get(slug)
+
+    def list_secrets(self, project, env):
+        if (project, env) not in self.secrets:
+            self.secrets[(project, env)] = {
+                s["key"]: s for s in self.pages(f"/projects/{project}/environments/{env}/secrets")}
+        return self.secrets[(project, env)]
+
+
+def split(cfg, path):
+    """pazz name -> (project, env slug, key), or None when no map covers it."""
+    for scope, project in sorted(cfg["maps"], key=lambda m: -len(m[0])):
+        if scope and not path.startswith(scope + "/"):
+            continue
+        rest = path[len(scope) + 1:] if scope else path
+        env = cfg["base"]
+        first, _, tail = rest.partition("/")
+        if first.startswith("@") and tail:
+            env, rest = first[1:], tail
+        return project, env, rest
+    return None
+
+
+def join(scope, env, base, key):
+    parts = [scope] if scope else []
+    if env != base:
+        parts.append("@" + env)
+    return "/".join(parts + [key])
+
+
+def target(h, path, must_exist=True):
+    s = split(h.cfg, path)
+    if s is None:
+        die(f"{path} is outside every map= scope")
+    project, slug, key = s
+    env = h.env_id(project, slug)
+    if env is None:
+        die(f"no environment {slug!r} in project {project}")
+    secret = h.list_secrets(project, env).get(key)
+    if must_exist and secret is None:
+        die(f"{path} not found")
+    return project, env, key, secret
+
+
+def notes_split(notes):
+    lines = (notes or "").split("\n")
+    human = [l for l in lines if not l.startswith(MARK)]
+    meta = next((l[len(MARK):] for l in lines if l.startswith(MARK)), None)
+    return "\n".join(human).rstrip("\n"), meta
+
+
+def main():
+    cfg = parse_args(sys.argv[1:])
+    req = json.load(sys.stdin)
+    op = req.get("op")
+    if op == "hello":
+        private = [os.path.expanduser(os.environ.get("HIMITSU_CONFIG_HOME", "~/.config/himitsu"))]
+        if cfg["token_file"]:
+            private.append(cfg["token_file"])
+        json.dump({"version": 1, "write": cfg["write"], "meta": True,
+                   "private_paths": private, "private_env": ["HIMITSU_TOKEN"]}, sys.stdout)
+        return
+    h = Himitsu(cfg)
+    if op == "list":
+        paths = []
+        for scope, project in cfg["maps"]:
+            h.env_id(project, cfg["base"])
+            for slug, env in h.envs[project].items():
+                for key in h.list_secrets(project, env):
+                    paths.append(join(scope, slug, cfg["base"], key))
+        out = {"paths": sorted(paths)}
+    elif op == "get":
+        groups = {}
+        for p in req["paths"]:
+            s = split(cfg, p)
+            env = s and h.env_id(s[0], s[1])
+            if env:
+                groups.setdefault((s[0], env), {})[s[2]] = p
+        values = {}
+        for (project, env), keys in groups.items():
+            names = list(keys)
+            for i in range(0, len(names), 100):
+                r = h.call("POST", f"/projects/{project}/environments/{env}/secrets/bulk-get",
+                           {"keys": names[i:i + 100]})
+                values.update({keys[k]: v for k, v in r["data"].items() if k in keys})
+        out = {"values": values}
+    elif op == "put":
+        project, env, key, secret = target(h, req["path"], must_exist=False)
+        if secret is None:
+            body = {"key": key, "value": req["value"]}
+            if not CONVENTIONAL.match(key):
+                body["allowNonConformingKey"] = True
+            h.call("POST", f"/projects/{project}/environments/{env}/secrets", body)
+        else:
+            h.call("PATCH", f"/secrets/{secret['id']}", {"value": req["value"]},
+                   {"If-Match": str(secret["currentVersion"])})
+        out = {}
+    elif op == "delete":
+        _, _, _, secret = target(h, req["path"])
+        h.call("DELETE", f"/secrets/{secret['id']}")
+        out = {}
+    elif op == "meta-get":
+        meta = {}
+        for p in req["paths"]:
+            s = split(cfg, p)
+            env = s and h.env_id(s[0], s[1])
+            secret = env and h.list_secrets(s[0], env).get(s[2])
+            if secret:
+                m = notes_split(secret.get("notes"))[1]
+                if m:
+                    meta[p] = json.loads(m)
+        out = {"meta": meta}
+    elif op == "meta-put":
+        _, _, _, secret = target(h, req["path"])
+        human, _ = notes_split(secret.get("notes"))
+        line = MARK + json.dumps(req["meta"], separators=(",", ":"))
+        h.call("PATCH", f"/secrets/{secret['id']}", {"notes": f"{human}\n{line}" if human else line},
+               {"If-Match": str(secret["currentVersion"])})
+        out = {}
+    else:
+        die(f"unknown request {op!r}")
+    json.dump(out, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()

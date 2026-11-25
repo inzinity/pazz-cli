@@ -188,9 +188,11 @@ pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Tagged API keys for Claude Code's proxy.
-fn hosted_secrets(scope: &str) -> Result<Vec<Hosted>> {
+/// Tagged API keys for Claude Code's proxy, and whether any tagged database URL will need a local
+/// port inside the sandbox for its placeholder.
+fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
     let mut out = Vec::new();
+    let mut db = false;
     let entries = runner::scope_entries(scope, scope)?;
     store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     for (var, path) in entries {
@@ -201,7 +203,9 @@ fn hosted_secrets(scope: &str) -> Result<Vec<Hosted>> {
         }
         let value = runner::value(&path)?;
         // Claude Code's proxy speaks HTTP; a database goes through pazz's broker instead
-        if !crate::pg::is_url(&value) {
+        if crate::pg::is_url(&value) {
+            db = true;
+        } else {
             out.push(Hosted {
                 var,
                 path,
@@ -211,7 +215,7 @@ fn hosted_secrets(scope: &str) -> Result<Vec<Hosted>> {
             });
         }
     }
-    Ok(out)
+    Ok((out, db))
 }
 
 /// Flags that would switch off or replace the sandbox pazz sets up.
@@ -528,7 +532,7 @@ fn allowed_domains<'a>(hosted: &'a [Hosted], grants: &'a Grants) -> Vec<&'a str>
     domains
 }
 
-fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], grants: &Grants) -> Value {
+fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], local_db: bool, grants: &Grants) -> Value {
     let deny_read: Vec<String> = private.iter().map(|p| p.display().to_string()).collect();
     // Read/Edit/Grep run outside the sandbox, so they need permission rules as well (`//` = absolute).
     // /proc would show Claude Code's own environment, which holds the masked values.
@@ -541,11 +545,14 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], grants: 
     let socket_dir = sock.parent().map(|d| d.display().to_string()).unwrap_or_default();
     let mut deny_write = deny_read.clone();
     deny_write.push(socket_dir);
-    // local ports: a dev server, and the one `pazz run` serves a database placeholder on
+    // Local binding is more than listening: Claude Code's macOS profile then also lets commands connect
+    // to any port on this machine (a proxy there reaches any host) and accept connections from the
+    // network. So only for a tagged database, whose placeholder `pazz run` serves on a local port, or
+    // a `local-ports` grant (a dev server).
     // FSEvents: without it fs.watch fails with a misleading EMFILE, which kills Vite and other dev servers
     let mut network = json!({
         "allowUnixSockets": [sock.display().to_string()],
-        "allowLocalBinding": true,
+        "allowLocalBinding": local_db || grants.local_ports,
         "allowMachLookup": ["com.apple.FSEvents"],
     });
     let mut credentials = Vec::new();
@@ -798,6 +805,9 @@ fn added(before: &Grants, now: &Grants) -> Vec<String> {
     if now.tls_compat && !before.tls_compat {
         what.push("weaker network isolation".into());
     }
+    if now.local_ports && !before.local_ports {
+        what.push("local ports".into());
+    }
     what
 }
 
@@ -853,10 +863,10 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     // host-tagged tokens follow the same rules as the broker: this environment only if allowed,
     // this project's scope only; a protected one's would reach Claude Code without an approval
     envs::set(env.clone().filter(|e| !envs::is_protected(e)));
-    let hosted = if kind == Kind::Claude {
+    let (hosted, local_db) = if kind == Kind::Claude {
         hosted_secrets(&scope)?
     } else {
-        Vec::new()
+        (Vec::new(), false)
     };
     let grants = if kind == Kind::Claude {
         grants::for_project(&vault::load()?, &vault::project_of(&project))
@@ -903,7 +913,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             Kind::Claude => {
                 store::write_private(
                     &settings,
-                    &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted, grants))?,
+                    &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted, local_db, grants))?,
                 )?;
                 let mut c = Command::new("claude");
                 c.arg("--settings").arg(&settings);
@@ -999,7 +1009,14 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         eprintln!("  allowed       reach {} (pazz allow ls)", grants.hosts.join(", "));
     }
     if grants.tls_compat {
-        eprintln!("  allowed       weaker network isolation, so Go programs such as gh can verify TLS (pazz allow ls)");
+        eprintln!(
+            "  allowed       weaker network isolation: Go programs such as gh can verify TLS, and commands can reach hosts the allowlist blocks (pazz allow ls)"
+        );
+    }
+    if grants.local_ports {
+        eprintln!(
+            "  allowed       local ports: servers can listen, also to the network, and commands can connect to any port on this machine (pazz allow ls)"
+        );
     }
     let files = crate::settings::dotenv_files(&main);
     if !files.is_empty() {
@@ -1081,6 +1098,8 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             eprintln!("[pazz] grants changed; {again} resumes this conversation with them");
             break code;
         }
+        // the project's Claude settings may have changed during the session; a resume is a new start
+        check_claude_settings(&project, &private)?;
         grants = now;
     };
     drop(session);

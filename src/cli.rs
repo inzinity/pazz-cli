@@ -97,7 +97,8 @@ pub enum Cmd {
     },
     /// From a sandboxed session: ask the person to allow something the sandbox blocks; they answer in a dialog
     RequestAccess {
-        /// What to allow, all in one dialog: `host NAME` (repeatable) and/or `tls-compat`; `gh` needs
+        /// What to allow, all in one dialog: `host NAME` (repeatable), `tls-compat` and/or `local-ports`
+        /// (a dev server); `gh` needs
         /// `host api.github.com tls-compat`
         #[arg(required = true, num_args = 1..)]
         grants: Vec<String>,
@@ -477,7 +478,13 @@ pub enum AllowCmd {
         #[arg(long)]
         path: Option<std::path::PathBuf>,
     },
-    /// Remove a grant: `rm host NAME` or `rm tls-compat`
+    /// Let servers listen on local ports (a dev server). Commands can then also connect to any port on
+    /// this machine, and other machines on the network to those servers
+    LocalPorts {
+        #[arg(long)]
+        path: Option<std::path::PathBuf>,
+    },
+    /// Remove a grant: `rm host NAME`, `rm tls-compat` or `rm local-ports`
     Rm {
         kind: String,
         value: Option<String>,

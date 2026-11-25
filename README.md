@@ -359,7 +359,7 @@ APP_URL = "https://example.com"
 stripe-key = "payments, test mode"
 ```
 
-`pazz.toml` is safe to commit because pazz keeps secrets out of it: `pazz set` refuses a value that looks like one (a known key format, a private key, a URL with a password, a long random token), `pazz run` refuses to load such a value, or one equal to a secret, or a name that is both, and `pazz scan --staged` finds stored values in it like anywhere else. A value that only looks like a secret takes `pazz set --force`, which agents can't use. `pazz status` and `pazz claude` warn about `.env` files left in a project.
+`pazz.toml` is safe to commit because pazz keeps secrets out of it: `pazz set` refuses a value that looks like one (a known key format, a private key, a URL with a password, a long random token), `pazz run` refuses to load such a value, or one equal to a secret, or a name that is both, and `pazz scan --staged` finds stored values in it like anywhere else. A value that only looks like a secret takes `pazz set --force`, which agents can't use. Because a cloned repo or an agent can also write the file, and a setting such as `PGHOST` or `OPENAI_BASE_URL` could send a command's credentials elsewhere, a `pazz run` outside a sandboxed session shows a `pazz.toml` it hasn't seen in this form and asks before using it; what you change with `pazz set` and `unset` stays accepted. `pazz status` and `pazz claude` warn about `.env` files left in a project.
 
 `pazz scan` looks for your actual values and their common encodings, prints names and places only, and only you can run it. A project can list the secrets it needs under `[needs]` in `pazz.toml` (names only); `pazz needs` and `pazz run` say what's missing. `pazz doctor` lists anything exposed, expired or expiring.
 
@@ -390,8 +390,8 @@ rm key.txt
 | `insert NAME [-m] [-e] [-f] [-k KW] [-d DESC]` | add a secret from a hidden prompt or stdin |
 | `import [FILE…] [-f] [--dry-run]` | move `.env` files into the vault (`.env.<env>` to that environment) |
 | `request NAME [-f] [-k] [-d]` | ask the person at this machine for a value in a dialog; for agents |
-| `allow host NAME…`, `allow tls-compat`, `allow rm KIND [VALUE]`, `allow ls` | what this project's `pazz claude` sessions may do beyond the defaults: reach a host, or use Claude Code's weaker network isolation so `gh` can verify TLS. Yours to set; an agent can't |
-| `request-access [host NAME]… [tls-compat] [-w WHY]` | from a sandboxed session: ask you to allow those in one dialog; when you exit, `pazz claude` offers to resume the conversation with them |
+| `allow host NAME…`, `allow tls-compat`, `allow local-ports`, `allow rm KIND [VALUE]`, `allow ls` | what this project's `pazz claude` sessions may do beyond the defaults: reach a host, use Claude Code's weaker network isolation so `gh` can verify TLS, or listen on local ports for a dev server. Yours to set; an agent can't |
+| `request-access [host NAME]… [tls-compat] [local-ports] [-w WHY]` | from a sandboxed session: ask you to allow those in one dialog; when you exit, `pazz claude` offers to resume the conversation with them |
 | `generate NAME [LEN] [-n] [-i] [-f] [-q] [-k] [-d]` | random secret (25 characters by default; `-n` no symbols, `-i` replace the first line only) |
 | `edit NAME` | `$EDITOR` on a private temp file |
 | `find`, `info`, `tag [-r] [--host H] [--expires D] [--exposed W]` | discovery and metadata; `--host` makes the secret a placeholder for agents, usable only with that host |

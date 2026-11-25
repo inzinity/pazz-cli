@@ -199,6 +199,66 @@ pub fn current(env: Option<&str>) -> Result<Vec<(String, String)>> {
     }
 }
 
+/// A direct run hands commands real values, and pazz.toml is a file a cloned repo or an agent can
+/// write: a setting such as `PGHOST` or `OPENAI_BASE_URL` could send them elsewhere, and no list of
+/// names can catch every one. So a direct run uses a pazz.toml only once you have seen this exact
+/// content; a sandboxed run doesn't need that, as its command gets placeholders for tagged keys.
+pub fn reviewed(settings: &[(String, String)]) -> Result<()> {
+    let Some(f) = find() else { return Ok(()) };
+    if settings.is_empty() || is_pinned(&f)? {
+        return Ok(());
+    }
+    eprintln!(
+        "[pazz] {} is new or has changed since you last ran with it here:",
+        f.display()
+    );
+    for (k, v) in settings {
+        eprintln!("  {k}={}", guard::clean(v));
+    }
+    if !crate::ops::confirm("Give these settings to the command?")? {
+        bail!(
+            "{} not reviewed: run once in a terminal to accept it, or remove what you don't want",
+            f.display()
+        );
+    }
+    pin(&f)
+}
+
+fn pins() -> PathBuf {
+    crate::vault::config_root().join("settings.reviewed")
+}
+
+fn digest(f: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(f.as_os_str().as_encoded_bytes());
+    h.update([0]);
+    h.update(std::fs::read(f)?);
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn is_pinned(f: &Path) -> Result<bool> {
+    let d = digest(f)?;
+    Ok(std::fs::read_to_string(pins()).is_ok_and(|t| t.lines().any(|l| l == d)))
+}
+
+fn pin(f: &Path) -> Result<()> {
+    use std::io::Write;
+    let p = pins();
+    std::fs::create_dir_all(p.parent().context("no config dir")?)?;
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    writeln!(o.open(p)?, "{}", digest(f)?)?;
+    Ok(())
+}
+
+/// After you change pazz.toml with `pazz set` or `unset`, the file stays reviewed if it was before.
+fn keep_reviewed(f: &Path, was: bool) -> Result<()> {
+    if was && !guard::agent_session() { pin(f) } else { Ok(()) }
+}
+
 /// Settings and secrets go to the same environment: a name in both, or a setting whose value is one
 /// of the secrets, means something is in the wrong place.
 pub fn check_against<'a>(
@@ -244,6 +304,7 @@ pub fn set(name: &str, v: &str, env: Option<&str>, force: bool) -> Result<()> {
         guard::require_human("set --force")?;
     }
     let f = target()?;
+    let was = !f.exists() || is_pinned(&f)?;
     let mut doc = if f.exists() { load(&f)? } else { DocumentMut::new() };
     let settings = doc.entry("settings").or_insert(Item::Table(Table::new()));
     let table = match env {
@@ -261,6 +322,7 @@ pub fn set(name: &str, v: &str, env: Option<&str>, force: bool) -> Result<()> {
     .context("pazz.toml: that settings table is not a table")?;
     table[&name] = value(v);
     std::fs::write(&f, doc.to_string())?;
+    keep_reviewed(&f, was)?;
     eprintln!(
         "{name} set{} in {} (commit it with your code)",
         env.map(|e| format!(" for {e}")).unwrap_or_default(),
@@ -274,6 +336,7 @@ pub fn unset(name: &str, env: Option<&str>) -> Result<()> {
     let Some(f) = find() else {
         bail!("no {FILE} here or above");
     };
+    let was = is_pinned(&f)?;
     let mut doc = load(&f)?;
     let gone = doc
         .get_mut("settings")
@@ -291,7 +354,7 @@ pub fn unset(name: &str, env: Option<&str>) -> Result<()> {
         );
     }
     std::fs::write(&f, doc.to_string())?;
-    Ok(())
+    keep_reviewed(&f, was)
 }
 
 /// `pazz settings`: what a run here gets, and from where.

@@ -178,6 +178,7 @@ pub fn run_with_secrets(cmd: &[String], mask: bool, only: &[String]) -> Result<(
         .collect::<Result<_>>()?;
     let settings = crate::settings::current(crate::envs::current().as_deref())?;
     crate::settings::check_against(&settings, secrets.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
+    crate::settings::reviewed(&settings)?;
     let plain: Vec<(String, Zeroizing<String>)> = settings.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect();
     if vault::is_multi() {
         eprintln!("[pazz] vault: {}", vault::current().name);

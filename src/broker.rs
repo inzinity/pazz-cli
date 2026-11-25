@@ -673,6 +673,11 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             })
         }
         "access" => {
+            // grants widen your own `pazz claude` sessions: a container, another account's agent or a
+            // Codex session must not ask for them in that session's name
+            if policy.held.is_none() || policy.session.is_none() || !policy.map.is_empty() {
+                bail!("`request-access` works only inside `pazz claude`");
+            }
             // a malformed ask is the agent's mistake, not the user's "no": it doesn't silence asking
             crate::grants::parse_all(&req.argv)?;
             check_quiet(policy)?;

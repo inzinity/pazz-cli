@@ -87,7 +87,8 @@ exit 7"#,
     assert!(deny.contains(&e.store().display().to_string()), "{deny}");
     let sock = read(out.join("sock")).trim().to_string();
     assert_eq!(sb["network"]["allowUnixSockets"][0], sock.as_str());
-    assert_eq!(sb["network"]["allowLocalBinding"], true);
+    // listening also opens every local port and inbound connections: only when granted
+    assert_eq!(sb["network"]["allowLocalBinding"], false);
     assert_eq!(sb["network"]["allowMachLookup"][0], "com.apple.FSEvents");
     assert_eq!(sb["credentials"]["envVars"][0]["name"], "API_TOKEN");
     assert_eq!(sb["credentials"]["envVars"][0]["mode"], "mask");
@@ -216,6 +217,47 @@ fn a_linked_worktree_uses_its_projects_vault_and_scope() {
     assert!(sees_db(&e, &sub), "so should a folder inside it");
     let doc = e.run(&wt, &["doctor"], None);
     assert!(doc.out.contains("a git worktree of ~/proj/app"), "{}", doc.out);
+}
+
+#[test]
+fn a_look_alike_of_a_relative_worktree_does_not_get_its_projects_secrets() {
+    let (e, app, _) = with_worktree();
+    let feat = e.dir("proj/feat");
+    git_in(
+        &e,
+        &app,
+        &["worktree", "add", "-q", feat.to_str().unwrap(), "-b", "feat"],
+    );
+    // what `git worktree add --relative-paths` (git 2.48+) writes, whatever git this runs with
+    fs::write(app.join(".git/worktrees/feat/gitdir"), "../../../../feat/.git\n").unwrap();
+    assert!(
+        sees_db(&e, &feat),
+        "a worktree with relative paths is the project's too"
+    );
+    // an unpacked archive whose `.git` file names that worktree's record, run from a depth at
+    // which the record's relative back-pointer lands on the archive's own `.git`
+    let fake = e.dir("elsewhere/x/feat");
+    fs::create_dir_all(&fake).unwrap();
+    let gitfile = fs::read_to_string(feat.join(".git")).unwrap();
+    let record = feat
+        .join(gitfile.trim().strip_prefix("gitdir: ").unwrap())
+        .canonicalize()
+        .unwrap();
+    fs::write(fake.join(".git"), format!("gitdir: {}\n", record.display())).unwrap();
+    let back = fs::read_to_string(record.join("gitdir")).unwrap();
+    let depth = Path::new(back.trim())
+        .components()
+        .filter(|c| c.as_os_str() == "..")
+        .count();
+    let mut deep = fake.clone();
+    for i in 0..depth.saturating_sub(1) {
+        deep = deep.join(format!("d{i}"));
+    }
+    fs::create_dir_all(&deep).unwrap();
+    assert!(
+        !sees_db(&e, &deep),
+        "the look-alike must not borrow the project's scope"
+    );
 }
 
 #[test]
@@ -1157,10 +1199,12 @@ fn grants_widen_the_sandbox_for_the_project_and_only_when_you_set_them() {
     let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
     let (s, _) = settings_of(&e, &bin, &out);
     assert_eq!(s["sandbox"]["enableWeakerNetworkIsolation"], false);
+    assert_eq!(s["sandbox"]["network"]["allowLocalBinding"], false);
     assert!(!s["sandbox"]["network"]["allowedDomains"].to_string().contains("github"));
 
     e.ok(&["allow", "host", "API.GitHub.com", "uploads.github.com"], None);
     e.ok(&["allow", "tls-compat"], None);
+    e.ok(&["allow", "local-ports"], None);
     let list = e.ok(&["allow", "ls"], None);
     assert!(
         list.contains("reach api.github.com") && list.contains("weaker network isolation"),
@@ -1168,6 +1212,11 @@ fn grants_widen_the_sandbox_for_the_project_and_only_when_you_set_them() {
     );
     let (s, err) = settings_of(&e, &bin, &out);
     assert_eq!(s["sandbox"]["enableWeakerNetworkIsolation"], true);
+    assert_eq!(s["sandbox"]["network"]["allowLocalBinding"], true);
+    assert!(
+        err.contains("local ports: servers can listen, also to the network"),
+        "{err}"
+    );
     let domains = s["sandbox"]["network"]["allowedDomains"].to_string();
     assert!(
         domains.contains("api.github.com")
@@ -1208,6 +1257,13 @@ fn grants_refuse_hosts_too_wide_to_mean_anything_and_agents_cannot_set_them() {
         "api..github.com",
         "-x.com",
         "",
+        "localhost",
+        "127.0.0.1",
+        "169.254.169.254",
+        "*.co.uk",
+        "*.com.au",
+        "*.vercel.app",
+        "db.internal",
     ] {
         e.fail(&["allow", "host", bad], None);
     }
@@ -1215,6 +1271,7 @@ fn grants_refuse_hosts_too_wide_to_mean_anything_and_agents_cannot_set_them() {
     for args in [
         &["allow", "host", "evil.example.com"][..],
         &["allow", "tls-compat"],
+        &["allow", "local-ports"],
         &["allow", "rm", "tls-compat"],
     ] {
         let o = e.raw_env(&e.dir("proj/app"), args, None, &[("CLAUDECODE", "1")]);
@@ -1269,7 +1326,7 @@ exit 0"#,
     );
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let ok = read(out.join("ok"));
-    assert!(ok.contains("is not a host name") && ok.contains("which host?"), "{ok}");
+    assert!(ok.contains("can't be granted") && ok.contains("which host?"), "{ok}");
     assert!(ok.contains("the user declined"), "{ok}");
     assert!(ok.contains("wait a minute"), "{ok}");
     assert_eq!(e.ok(&["allow", "ls"], None).trim(), "");

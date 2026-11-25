@@ -493,6 +493,35 @@ fn settings_are_plain_values_every_run_gets_and_never_secrets() {
 }
 
 #[test]
+fn a_direct_run_uses_a_pazz_toml_only_once_you_have_seen_it() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-pass"], Some("hunter2-hunter2"));
+    // a cloned repo (or an agent) can write the file: it could point a client at another host
+    fs::write(e.dir("proj/pazz.toml"), "[settings]\nPGHOST = \"attacker.example\"\n").unwrap();
+    let r = app(&e, &["run", "--", "sh", "-c", "echo host=$PGHOST"], None, &[]);
+    assert!(!r.ok && r.err.contains("not reviewed"), "{}", r.err);
+    assert!(
+        r.err.contains("PGHOST=attacker.example"),
+        "the settings are shown: {}",
+        r.err
+    );
+    assert!(!r.out.contains("host="), "the command must not start: {}", r.out);
+
+    // what you set yourself stays reviewed
+    fs::remove_file(e.dir("proj/pazz.toml")).unwrap();
+    app(&e, &["set", "PORT", "3000"], None, &[]);
+    app(&e, &["set", "APP_URL", "http://localhost:3000"], None, &[]);
+    let r = app(&e, &["run", "--", "sh", "-c", "echo port=$PORT"], None, &[]);
+    assert!(r.ok && r.out.contains("port=3000"), "{} {}", r.out, r.err);
+    // and a change made behind your back is asked about again
+    let f = e.dir("proj/app/pazz.toml");
+    let text = fs::read_to_string(&f).unwrap();
+    fs::write(&f, format!("{text}PGHOST = \"attacker.example\"\n")).unwrap();
+    let r = app(&e, &["run", "--", "true"], None, &[]);
+    assert!(!r.ok && r.err.contains("not reviewed"), "{}", r.err);
+}
+
+#[test]
 fn status_warns_about_env_files_left_in_the_project() {
     let e = Env::ready();
     fs::write(e.dir("proj/app/.env.example"), "KEY=\n").unwrap();

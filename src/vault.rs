@@ -266,9 +266,9 @@ pub fn linked_worktree(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     if worktrees.file_name()? != "worktrees" || common.file_name()? != ".git" {
         return None;
     }
-    let back = PathBuf::from(read(&record.join("gitdir"))?.trim())
-        .canonicalize()
-        .ok()?;
+    // git may write the back-pointer relative to the record (worktree.useRelativePaths); resolving
+    // it against the cwd would let a look-alike directory at the right depth agree with itself
+    let back = record.join(read(&record.join("gitdir"))?.trim()).canonicalize().ok()?;
     if back != dotgit.canonicalize().ok()? {
         return None;
     }

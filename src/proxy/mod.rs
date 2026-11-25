@@ -176,7 +176,7 @@ pub fn command_env(ph: &[Placeholder], local: &Local) -> Vec<(String, Zeroizing<
         }
     }
     if let Some(dir) = &local.bundle {
-        let proxy = format!("http://127.0.0.1:{port}");
+        let proxy = format!("http://pazz:{}@127.0.0.1:{port}", local.secret.as_str());
         for v in ["HTTPS_PROXY", "https_proxy"] {
             out.push((v.into(), Zeroizing::new(proxy.clone())));
         }
@@ -434,6 +434,7 @@ mod tests {
             &Local {
                 port: 4000,
                 bundle: None,
+                secret: Zeroizing::new("s".into()),
             },
         );
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str().to_string());

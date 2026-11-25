@@ -444,7 +444,11 @@ curl -s -H 'Authorization: Bearer pazz_not-issued' "$API_KEY_BASE_URL/v1/x""#;
         ],
     );
     let lines: Vec<&str> = r2.out.lines().collect();
-    assert!(lines[0].starts_with("http://127.0.0.1:"), "{}", r2.out);
+    assert!(
+        lines[0].starts_with("http://pazz:") && lines[0].contains("@127.0.0.1:"),
+        "the proxy carries this run's password: {}",
+        r2.out
+    );
     assert!(lines[1].parse::<u32>().unwrap() >= 1, "{}", r2.out);
     assert!(lines[2].contains("127.0.0.1"), "{}", r2.out);
     let parts: Vec<&str> = first.split('|').collect();
@@ -618,12 +622,15 @@ fn through_the_proxy_a_value_goes_only_to_its_own_host_and_other_hosts_pass_unto
         buf
     });
     let script = format!(
-        r#"curl -s -m 5 --cacert "$SSL_CERT_FILE" --noproxy '' -x "$HTTPS_PROXY" -H "Authorization: Bearer $A_KEY" https://127.0.0.1:{port}/ ; echo
+        r#"curl -s -m 5 -o /dev/null -w 'without=%{{http_connect}}' --noproxy '' -x "http://${{HTTPS_PROXY#*@}}" https://127.0.0.1:{port}/ ; echo
+curl -s -m 5 --cacert "$SSL_CERT_FILE" --noproxy '' -x "$HTTPS_PROXY" -H "Authorization: Bearer $A_KEY" https://127.0.0.1:{port}/ ; echo
 curl -s -m 5 --cacert "$SSL_CERT_FILE" -H "Authorization: Bearer pazz_not-issued" https://a.invalid/x ; echo
 curl -s -m 10 --cacert "$SSL_CERT_FILE" -H "Authorization: Bearer $B_KEY" https://a.invalid/x ; echo"#
     );
     let r = agent(&e, &b, &app, &["run", "--", "sh", "-c", &script]);
     let raw = seen.join().unwrap();
+    // the proxy is this run's alone: without its password, nothing is passed through
+    assert!(r.out.contains("without=407"), "{} {}", r.out, r.err);
     assert_eq!(
         raw.first(),
         Some(&0x16),

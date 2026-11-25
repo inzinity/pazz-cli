@@ -266,7 +266,7 @@ A secret tagged with `pazz tag NAME --host HOST` never enters the sandbox. The c
 **API keys.**
 - **Claude Code** does it in its own sandbox proxy, which terminates TLS. Requests go to the API's normal address. A tagged AWS key pair (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optionally `AWS_SESSION_TOKEN`) is re-signed by that proxy too.
 - **Codex, `pazz broker` for another account, and deployment sidecars** use pazz's proxy. `pazz run` gets a random token (`pazz_…`) and serves a local port, outside of which the token is worthless:
-  - Programs that honour `HTTPS_PROXY` (curl, git, Python, Go, most SDKs; Node with `NODE_USE_ENV_PROXY`, which pazz sets) reach the API at its normal address. `pazz run` points them at its port and has them trust a certificate authority made for this run alone; requests to tagged hosts go to the broker, everything else passes straight through.
+  - Programs that honour `HTTPS_PROXY` (curl, git, Python, Go, most SDKs; Node with `NODE_USE_ENV_PROXY`, which pazz sets) reach the API at its normal address. `pazz run` points them at its port and has them trust a certificate authority made for this run alone; requests to tagged hosts go to the broker, everything else passes straight through. The proxy address carries a password made for the run, so only its command can use it.
   - Anything else uses `NAME_BASE_URL=http://127.0.0.1:<port>/NAME`; `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set for those SDKs.
   - Either way the broker, outside the sandbox, checks the token, puts the value in its place, and sends the request over TLS to the tagged host only. AWS keys need Claude Code's re-signing and are refused here.
 

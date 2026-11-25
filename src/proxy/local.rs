@@ -5,10 +5,12 @@ use super::http::tcp_connect;
 use super::*;
 
 /// What `pazz run` serves its command for placeholders: the base-URL port, which is also an
-/// HTTPS proxy, and the CA bundle that makes the command trust this run's own CA for tagged hosts.
+/// HTTPS proxy, the CA bundle that makes the command trust this run's own CA for tagged hosts, and
+/// the proxy's password, which only this run's command gets.
 pub struct Local {
     pub port: u16,
     pub bundle: Option<tempfile::TempDir>,
+    pub secret: Zeroizing<String>,
 }
 
 /// Client side (`pazz run` with `PAZZ_BROKER`): a local port whose connections are tunnelled to
@@ -20,10 +22,17 @@ pub fn listen(sock: &Path, ph: &[Placeholder]) -> Result<Local> {
     let own_proxy = ["HTTPS_PROXY", "https_proxy"]
         .iter()
         .any(|v| std::env::var_os(v).is_some());
+    // without it the proxy would pass anyone's connections to untagged hosts through: a sandbox
+    // that may reach local ports could use it to get around its host allowlist
+    let secret = Zeroizing::new(
+        (0..32)
+            .map(|_| format!("{:02x}", rand::random::<u8>()))
+            .collect::<String>(),
+    );
     let (mitm, bundle) = if own_proxy {
         (None, None)
     } else {
-        let (m, dir) = Mitm::new(ph)?;
+        let (m, dir) = Mitm::new(ph, &secret)?;
         (Some(Arc::new(m)), Some(dir))
     };
     let sock = sock.to_path_buf();
@@ -50,7 +59,7 @@ pub fn listen(sock: &Path, ph: &[Placeholder]) -> Result<Local> {
             });
         }
     });
-    Ok(Local { port, bundle })
+    Ok(Local { port, bundle, secret })
 }
 
 /// This run's own CA, for the tagged hosts only: the command's HTTPS to them is opened here, inside
@@ -60,10 +69,12 @@ pub fn listen(sock: &Path, ph: &[Placeholder]) -> Result<Local> {
 pub(super) struct Mitm {
     issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
     hosts: HashMap<String, String>,
+    /// `Proxy-Authorization` every CONNECT must carry
+    auth: Zeroizing<String>,
 }
 
 impl Mitm {
-    fn new(ph: &[Placeholder]) -> Result<(Mitm, tempfile::TempDir)> {
+    fn new(ph: &[Placeholder], secret: &str) -> Result<(Mitm, tempfile::TempDir)> {
         let key = rcgen::KeyPair::generate()?;
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new())?;
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
@@ -94,6 +105,7 @@ impl Mitm {
             Mitm {
                 issuer: rcgen::Issuer::new(params, key),
                 hosts,
+                auth: Zeroizing::new(format!("Basic {}", STANDARD.encode(format!("pazz:{secret}")))),
             },
             dir,
         ))
@@ -213,6 +225,12 @@ pub(super) fn tunnel(mut tcp: TcpStream, sock: &Path, mitm: Option<&Mitm>) -> Re
         let Some(m) = mitm else {
             bail!("this run is not a proxy");
         };
+        if proxy_auth(&raw) != Some(m.auth.as_bytes()) {
+            let _ = tcp.write_all(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"pazz\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            bail!("a connection without this run's proxy password was refused");
+        }
         tcp.set_read_timeout(None)?;
         if let (Some(var), 443) = (m.hosts.get(host), port) {
             tcp.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
@@ -283,6 +301,17 @@ pub(super) fn intercept(tcp: TcpStream, early: Vec<u8>, sock: &Path, m: &Mitm, h
 }
 
 /// A request head from the command, read whole (the socket's timeout bounds a slow one).
+/// The `Proxy-Authorization` value of a request head.
+fn proxy_auth(raw: &[u8]) -> Option<&[u8]> {
+    raw.split(|c| *c == b'\n').skip(1).find_map(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let i = line.iter().position(|c| *c == b':')?;
+        line[..i]
+            .eq_ignore_ascii_case(b"proxy-authorization")
+            .then(|| line[i + 1..].trim_ascii())
+    })
+}
+
 pub(super) fn read_head_from(r: &mut impl Read) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];

@@ -21,7 +21,7 @@ Scope: changes since the last round (#41–#62): `pazz allow` and `request-acces
 
 Checked without findings: dialog text injection, config writes from the sandbox, project and directory spoofing for grants, reaching the broker or unlock socket through local ports, file events for denied paths, `tag --reach`, the injected agent instructions, absolute-path worktrees, `pazz push github`.
 
-Open: `pazz run`'s proxy port passes connections to untagged hosts through without a token; with local ports now opt-in, a sandbox reaches it only with `local-ports` or a tagged database.
+Fixed afterwards: `pazz run`'s proxy port passed connections to untagged hosts through without a token, so anything that could reach the port (a sandbox with `local-ports` or a tagged database) could use it to get around its host allowlist. The proxy now requires a password made for each run, which the command gets in `HTTPS_PROXY`; checked with curl, Python, Node and Go ([#73](https://github.com/inzinity/pazz-cli/pull/73)).
 
 ## 2026-11-15: sessions, placeholders, hook ([#34](https://github.com/inzinity/pazz-cli/pull/34))
 

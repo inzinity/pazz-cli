@@ -1238,8 +1238,8 @@ fn the_broker_opens_a_protected_environment_only_with_approval() {
 #[test]
 fn a_tagged_aws_key_pair_is_masked_and_re_signed_in_claude_sessions() {
     let e = seeded();
-    e.ok(&["insert", "aws-access-key-id"], Some("AKIAEXAMPLE"));
-    e.ok(&["insert", "aws-secret-access-key"], Some("secret"));
+    e.ok(&["--env", "none", "insert", "aws-access-key-id"], Some("AKIAEXAMPLE"));
+    e.ok(&["--env", "none", "insert", "aws-secret-access-key"], Some("secret"));
     for k in ["aws-access-key-id", "aws-secret-access-key"] {
         e.ok(&["tag", k, "--host", "s3.amazonaws.com"], None);
     }

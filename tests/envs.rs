@@ -60,7 +60,11 @@ fn run_overlays_the_selected_environment_on_shared_values() {
 #[test]
 fn deeper_scope_beats_environment_of_a_parent() {
     let e = seeded();
-    e.run(&e.dir("proj/app/api"), &["insert", "db-url"], Some("api-db"));
+    e.run(
+        &e.dir("proj/app/api"),
+        &["--env", "none", "insert", "db-url"],
+        Some("api-db"),
+    );
     let r = e.run(
         &e.dir("proj/app/api"),
         &["--env", "dev", "run", "--no-mask", "--", "sh", "-c", "echo $DB_URL"],
@@ -182,10 +186,23 @@ fn agents_cannot_move_protected_entries_with_their_directory() {
 #[test]
 fn folder_commands_mean_the_folder_whatever_the_default_environment() {
     let e = seeded();
-    e.ok(&["insert", "sub/a"], Some("1"));
+    e.ok(&["--env", "none", "insert", "sub/a"], Some("1"));
     let app = e.dir("proj/app");
     e.ok(&["env", "set", "dev", app.to_str().unwrap()], None);
     assert!(e.ok(&["ls", "sub"], None).contains('a'));
     e.ok(&["rm", "-r", "-f", "sub"], None);
     assert!(!e.store().join("proj/app/sub/a.age").exists());
+}
+
+#[test]
+fn a_shared_value_beside_a_protected_environment_is_stored_only_on_purpose() {
+    let e = seeded();
+    // seeded has @prod values: a new shared one would reach agents and prod alike
+    let r = e.raw(&e.dir("proj/app"), &["insert", "azure-sp"], Some("sp-secret"));
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(!r.status.success() && err.contains("--env none"), "{err}");
+    assert!(!e.store().join("proj/app/azure-sp.age").exists());
+    e.ok(&["--env", "prod", "insert", "azure-sp"], Some("sp-secret"));
+    e.ok(&["--env", "none", "insert", "shared-flag"], Some("x"));
+    assert!(e.store().join("proj/app/shared-flag.age").is_file());
 }

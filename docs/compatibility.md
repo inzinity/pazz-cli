@@ -8,7 +8,7 @@ Key: **yes** verified by the check named in the cell. **partly** works with the 
 |---|---|---|---|---|
 | **macOS** | yes: CI test job; local suite | yes: end-to-end run, Claude Code 2.1.325 | yes: end-to-end run, Codex 0.159.1 | CI 2026-11-25; agents 2026-11-15 |
 | **Linux** (Ubuntu) | yes: CI test job | partly: Claude Code's sandbox blocks the broker socket, so `pazz run` can't reach secrets ([limitation](sandboxed-agents.md#limitations)) | unchecked | CI 2026-11-25 |
-| **Windows 11 + WSL2** (Ubuntu 26.04) | yes: full local suite passes | partly: same Linux limit; the Windows `claude` shim is refused by design | unchecked; the Windows `codex` shim is refused | 2026-11-24, Claude Code 2.1.331 |
+| **Windows 11 + WSL2** (Ubuntu 26.04) | yes: full local suite passes (`cargo test --features fast-kdf`, 14 targets) | partly: same Linux limit; the Windows `claude` shim is refused by design | unchecked; the Windows `codex` shim is refused | suite 2026-11-26; Claude Code 2.1.331 2026-11-24 |
 | **Windows 11, native** | partly: see below | no: Claude Code runs unsandboxed on native Windows, so there is nothing to enforce | no: same | build in CI 2026-11-25; commands by hand 2026-11-26 |
 
 ## Native Windows detail

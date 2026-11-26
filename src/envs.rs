@@ -9,6 +9,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 static CURRENT: Mutex<Option<String>> = Mutex::new(None);
+// `--env none` given on purpose: a shared write is what the person asked for
+static SHARED_CHOSEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const DEFAULT_PROTECTED: &[&str] = &["prod", "production", "live"];
 
@@ -53,6 +55,7 @@ pub fn default_for(cfg: &vault::Config, dir: &Path) -> Option<String> {
 
 /// `explicit`: from `--env`/`PAZZ_ENV`; `none` means the shared values only.
 pub fn select(explicit: Option<&str>, dir: &Path) -> Result<Option<String>> {
+    SHARED_CHOSEN.store(explicit == Some("none"), std::sync::atomic::Ordering::Relaxed);
     let e = match explicit {
         Some("none") | Some("") => None,
         Some(x) => Some(x.to_string()),
@@ -76,8 +79,39 @@ pub fn of_path(path: &str) -> Option<&str> {
 /// agent can't create, change or remove a shared entry that a protected environment would inherit:
 /// it could otherwise switch off TLS checks or redirect an API for prod runs.
 pub fn check_shared_write(path: &str) -> Result<()> {
-    if of_path(path).is_some() {
+    if let Some(e) = protected_heir(path)? {
+        bail!(
+            "{} is shared, so protected environment {e:?} would use it too; agents change only environment values here (e.g. --env dev), or ask the user",
+            guard::clean(path)
+        );
+    }
+    Ok(())
+}
+
+/// A person storing a shared value where protected environments exist: agents and every
+/// environment will use it, so a credential that can reach production belongs in that
+/// environment (`--env prod`). Asked, unless `--env none` said shared on purpose.
+pub fn confirm_shared_write(path: &str) -> Result<()> {
+    if SHARED_CHOSEN.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(());
+    }
+    let Some(e) = protected_heir(path)? else { return Ok(()) };
+    if !crate::ops::confirm(&format!(
+        "{} is shared: agents and every environment, {e} included, will use it. A credential that can reach {e} belongs in @{e} (--env {e}). Store it shared?",
+        guard::clean(path)
+    ))? {
+        bail!(
+            "not stored: {} would be shared with agents and every environment; use --env <env> for one environment, or --env none to store it shared",
+            guard::clean(path)
+        );
+    }
+    Ok(())
+}
+
+/// A protected environment that would inherit the shared entry `path`, if any.
+fn protected_heir(path: &str) -> Result<Option<String>> {
+    if of_path(path).is_some() {
+        return Ok(None);
     }
     let dir = path.rsplit_once('/').map_or("", |x| x.0);
     let protected = protected(&vault::load()?);
@@ -89,13 +123,10 @@ pub fn check_shared_write(path: &str) -> Result<()> {
         };
         let e = rest.split('/').next().unwrap_or_default();
         if protected.iter().any(|x| x == e) && (covers(base, dir) || covers(dir, base)) {
-            bail!(
-                "{} is shared, so protected environment {e:?} would use it too; agents change only environment values here (e.g. --env dev), or ask the user",
-                guard::clean(path)
-            );
+            return Ok(Some(e.to_string()));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Agents may not touch entries of protected environments, by any path.

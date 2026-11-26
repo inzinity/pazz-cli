@@ -159,6 +159,9 @@ pub fn import(files: &[std::path::PathBuf], force: bool, dry: bool) -> Result<()
             })?;
             if guard::agent_session() {
                 envs::check_shared_write(&t)?;
+            } else if done.is_empty() && skipped.is_empty() && !dry {
+                // one question per file: its values all go to the same level
+                envs::confirm_shared_write(&t)?;
             }
             if store::exists(&t) && !force {
                 skipped.push(t);

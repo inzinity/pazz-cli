@@ -86,6 +86,9 @@ pub enum Cmd {
         scope: bool,
     },
     /// Environments: per-directory defaults and which ones agents may never use
+    #[command(
+        after_help = "Layout: shared values (no @env) reach every environment and agents, so keep them dev-grade.\nA credential goes in the most sensitive environment it can reach: one that can touch prod\ngoes in @prod (`pazz --env prod insert NAME`), even if dev uses it too. Protected by default:\nprod, production, live; protect any other with real data or systems (`pazz env protect uat`).\nSee docs/environments.md."
+    )]
     Env {
         #[command(subcommand)]
         cmd: EnvCmd,

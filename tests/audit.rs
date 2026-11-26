@@ -562,7 +562,7 @@ fn protected_environments_cannot_be_allowed_to_agents() {
 fn agents_cannot_change_shared_values_that_a_protected_environment_inherits() {
     let e = Env::ready();
     e.ok(&["--env", "prod", "insert", "api-key"], Some("prod-key"));
-    e.ok(&["insert", "db-url"], Some("shared"));
+    e.ok(&["--env", "none", "insert", "db-url"], Some("shared"));
     for args in [
         &["insert", "node-extra-setting"][..],
         &["insert", "-f", "db-url"],

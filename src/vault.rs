@@ -27,7 +27,7 @@ pub struct Config {
     pub scope: Vec<ScopeAlias>,
     #[serde(default)]
     pub envdefault: Vec<EnvDefault>,
-    /// Environments agents may never use; `None` means the defaults (prod, production, live).
+    /// Environments agents may never use; `None` means the defaults (prod, production, live). One list for every vault.
     #[serde(default)]
     pub protected_envs: Option<Vec<String>>,
     /// What a project's sandboxed sessions may do beyond the defaults (`pazz allow`).

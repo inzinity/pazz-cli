@@ -251,6 +251,8 @@ pub fn insert(
     let t = scoped(store::target(name)?)?;
     if guard::agent_session() {
         crate::envs::check_shared_write(&t)?;
+    } else {
+        crate::envs::confirm_shared_write(&t)?;
     }
     if store::exists(&t) && !force && !confirm(&format!("{t} exists, overwrite?"))? {
         bail!("not overwritten (use -f)");
@@ -544,6 +546,8 @@ pub fn request(name: &str, force: bool, keywords: &[String], description: Option
     let t = scoped(store::target(name)?)?;
     if guard::agent_session() {
         crate::envs::check_shared_write(&t)?;
+    } else {
+        crate::envs::confirm_shared_write(&t)?;
     }
     if store::exists(&t) && !force {
         bail!("{t} exists (use -f to ask for a new value)");
@@ -580,6 +584,8 @@ pub fn generate(
     let t = scoped(store::target(name)?)?;
     if guard::agent_session() {
         crate::envs::check_shared_write(&t)?;
+    } else {
+        crate::envs::confirm_shared_write(&t)?;
     }
     let exists = store::exists(&t);
     if exists && !force && !in_place && !confirm(&format!("{t} exists, overwrite?"))? {

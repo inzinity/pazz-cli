@@ -212,17 +212,18 @@ Goals, diagrams and trust boundaries: [docs/architecture.md](docs/architecture.m
 
 ```
 Projects/myapp/
-├── db-url                 shared default, or the dev value
-├── stripe-key
+├── db-url                 shared: every environment and agents use it, so dev-grade only
+├── stripe-key             (a test-mode key)
 ├── @test/db-url           overrides db-url when --env test
-├── @prod/db-url           overrides db-url when --env prod (readable only by the keys you choose)
+├── @prod/db-url           overrides db-url when --env prod (protected; readable only by the keys you choose)
+├── @prod/stripe-key       a credential lives in the most sensitive environment it can reach
 └── api/
     └── jwt-secret         only for ~/Projects/myapp/api and below
 ```
 
 - **Scopes.** A secret's scope is the directory it was created in, relative to `$HOME`. `pazz run` exports the secrets of the current scope and every parent; the nearest wins. `pazz scope set myapp` pins a tree to a stable name, so the same project at another path sees the same secrets. Scope names and vault bindings live in your config, never in project files, so a cloned repo can't choose them.
 - **Git worktrees.** A linked worktree (`git worktree add ../myapp-fix`) uses its main project's vault, scope and default environment, so parallel sessions need no setup. pazz trusts the link only when git's own two-way record agrees (the worktree names the project, and the project's `.git` names the worktree back), so a cloned repo can't point at yours. A binding or scope name you set on the worktree itself wins. `pazz claude` fixes the project when the session starts, so the agent rewriting its `.git` file changes nothing.
-- **Environments.** `pazz --env prod insert db-url` writes `myapp/@prod/db-url`; `pazz run --env prod` uses it in place of `myapp/db-url`, and falls back to shared values otherwise. `--env none` forces shared values. Recipients can differ per environment (`pazz init -p @prod -r <ops-team-key>`). `prod`, `production` and `live` are **protected**: agents can't read, run with or modify them (`pazz env protect`/`unprotect` change the list).
+- **Environments.** `pazz --env prod insert db-url` writes `myapp/@prod/db-url`; `pazz run --env prod` uses it in place of `myapp/db-url`, and falls back to shared values otherwise. `--env none` forces shared values. Recipients can differ per environment (`pazz init -p @prod -r <ops-team-key>`). `prod`, `production` and `live` are **protected**: agents can't read, run with or modify them. Environment names are yours; protect any other that holds real data, such as `uat` (`pazz env protect`/`unprotect` change the list, which applies to every vault). Shared values reach agents and every environment, so keep them dev-grade: a credential that can reach production (an Azure service principal with rights on the prod subscription) goes in `@prod`, and pazz asks before storing a shared value beside a protected environment (`--env none` stores it shared on purpose). See [docs/environments.md](docs/environments.md).
 - **Keywords and descriptions** are signed but stored in plaintext, so pazz refuses anything that looks like a credential. `pazz find <word>` searches them without decrypting.
 - **Vaults.** Each has its own repo, key, passphrase and unlock timeout, or its own backend store. Once you have more than one, an unbound directory is an error, and without a terminal only the vault bound to the current directory is reachable.
 

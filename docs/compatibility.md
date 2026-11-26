@@ -15,11 +15,11 @@ Key: **yes** verified by the check named in the cell. **partly** works with the 
 
 Built with the MSVC toolchain and run against a throwaway vault and one real vault, not part of the automated tests (CI only builds on Windows).
 
-- Checked by hand: `init`, `doctor`, `insert`, `show`, `run` with masked output, `scan`, `git` commands, `sync` (reported success; the push to the remote was not read back), `lock`, `unlock`.
+- Checked by hand: `init`, `doctor`, `insert`, `show`, `run` with masked output, `scan`, `git` commands, `sync` (the commits from `insert` and `rm` on a real vault reached its GitHub remote, read back with `git ls-remote` on 2026-11-26), `lock`, `unlock`.
 - Cloning an existing vault (`pazz init --remote`) and syncing it work with `core.autocrlf` set to true, the Windows git default, or a `text` attribute in your own git attributes: pazz turns line-end conversion off in the vault repo (`core.autocrlf=false` and `* -text` in its `.git/info/attributes`) before checking anything out, because the manifest signature covers exact bytes. Checked on Linux with a test that sets both; checked by hand on Windows 2026-11-26 against a real vault cloned from GitHub with the fingerprint check, then `unlock`, `insert`, `run` (output masked as `***`) and `rm`.
 - Without isolation: `pazz show` refuses in an agent session and `pazz run` masks output, but both are best effort. An agent on native Windows runs as you, can read the vault's files (the identity stays wrapped by your passphrase), and could read an unlocked agent's memory or print a secret from a command it runs under `pazz run`. Use it for convenience, not as a boundary; the "agent never sees secrets" mode is checked on macOS only.
 - Not available: `claude`, `codex`, `broker`, containers and `deploy`; these modules are unix-only.
-- Known gaps: the vault's unix permission checks have no Windows equivalent. `pazz ls` writes UTF-8 tree characters; how they look in a native Windows console window has not been checked.
+- Known gaps: the vault's unix permission checks have no Windows equivalent. `pazz ls` writes UTF-8 tree characters, which drew correctly in Warp on 2026-11-26; a plain console window has not been checked.
 
 ## Keeping this current
 

@@ -429,7 +429,7 @@ Aliases: `list` (`ls`), `search` (`find`), `add` (`insert`), `remove`/`delete` (
 
 ### Environment variables
 
-- `PAZZ_DIR`: store location of the default vault (default `~/.pazz-store`). Other vaults live in `~/.pazz-stores/<name>`.
+- `PAZZ_DIR`: store location of the vault named `default`, which is the only vault until you register one (default `~/.pazz-store`). Once `pazz vault add` has registered vaults, the config file in your user config folder decides which one a command uses, and other vaults live in `~/.pazz-stores/<name>` (or the path given to `vault add`), so `PAZZ_DIR` no longer reaches them. To try pazz without touching a real vault, use a separate user account or machine.
 - `PAZZ_ENV`, `PAZZ_VAULT`: the environment and vault to use.
 - `PAZZ_PASSPHRASE_STDIN=1`: read the passphrase from stdin, for scripts.
 - `PAZZ_REVEAL=1`: allow printing values without a terminal.

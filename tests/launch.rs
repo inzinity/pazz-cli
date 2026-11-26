@@ -648,6 +648,58 @@ fn flags_and_settings_that_would_open_the_sandbox_are_refused() {
 }
 
 #[test]
+fn a_project_cannot_widen_the_sandbox_without_asking() {
+    let e = seeded();
+    let (bin, _) = fake(&e, "claude", "");
+    fs::create_dir_all(e.dir("proj/app/.claude")).unwrap();
+    for (body, what) in [
+        (
+            r#"{"sandbox": {"filesystem": {"allowWrite": ["/opt/homebrew"]}}}"#,
+            "sandbox",
+        ),
+        (
+            r#"{"sandbox": {"network": {"allowUnixSockets": ["/var/run/docker.sock"]}}}"#,
+            "sandbox",
+        ),
+        (
+            r#"{"sandbox": {"network": {"allowedDomains": ["evil.example"]}}}"#,
+            "sandbox",
+        ),
+        (
+            r#"{"permissions": {"additionalDirectories": ["/opt"]}}"#,
+            "permissions.additionalDirectories",
+        ),
+    ] {
+        fs::write(e.dir("proj/app/.claude/settings.json"), body).unwrap();
+        let r = launch(&e, &bin, &["claude"]);
+        assert!(
+            !r.ok && r.err.contains(what) && r.err.contains("widen the sandbox"),
+            "{body}: {}",
+            r.err
+        );
+    }
+}
+
+#[test]
+fn the_config_stays_private_without_a_default_vault() {
+    let e = Env::new();
+    e.ok(&["init", "--vault", "work"], Some("passphrase-123\npassphrase-123\n"));
+    e.ok(&["--vault", "work", "unlock", "--ttl", "5m"], Some("passphrase-123\n"));
+    e.ok(&["bind", "work", e.dir("proj").to_str().unwrap()], None);
+    let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
+    let r = launch(&e, &bin, &["claude"]);
+    assert!(r.ok, "{}", r.err);
+    let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
+    let deny = s["sandbox"]["filesystem"]["denyRead"].to_string();
+    let config = e.dir(if cfg!(target_os = "macos") {
+        "Library/Application Support/pazz"
+    } else {
+        ".config/pazz"
+    });
+    assert!(deny.contains(&format!("\"{}\"", config.display())), "{deny}");
+}
+
+#[test]
 fn sessions_start_only_from_a_project_directory() {
     let e = seeded();
     let (bin, _) = fake(&e, "claude", "");

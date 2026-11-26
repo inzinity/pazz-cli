@@ -192,6 +192,26 @@ pub fn secure_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The broker runs backend helpers and git outside the sandbox. A helper is named by absolute path,
+/// but its `#!/usr/bin/env python3` and the broker's `git` are looked up on PATH, and a PATH entry
+/// in a directory the agent works in (a project's `.venv/bin`, direnv's `bin`) would run its code as
+/// you. So the broker keeps only absolute PATH entries outside the directories it serves.
+pub fn trust_path_only(served: &[PathBuf]) {
+    let Some(path) = std::env::var_os("PATH") else { return };
+    if let Ok(p) = std::env::join_paths(trusted_path(&path, served)) {
+        // SAFETY: called before the broker starts any thread
+        unsafe { std::env::set_var("PATH", p) };
+    }
+}
+
+fn trusted_path(path: &std::ffi::OsStr, writable: &[PathBuf]) -> Vec<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .filter_map(|d| d.canonicalize().ok())
+        .filter(|d| !writable.iter().any(|w| d.starts_with(w)))
+        .collect()
+}
+
 pub fn serve(o: Options) -> Result<()> {
     let protected = crate::envs::protected(&vault::load()?);
     if !o.allow_protected.is_empty() && o.confirm == Confirm::Off {
@@ -215,6 +235,7 @@ pub fn serve(o: Options) -> Result<()> {
         .map(|d| d.canonicalize().with_context(|| format!("{}", d.display())))
         .collect::<Result<_>>()?;
     let homes = worktree_homes(&allow);
+    trust_path_only(&allow);
     let policy = Policy {
         uids: o.users.iter().map(|u| uid_of(u)).collect::<Result<_>>()?,
         allow,
@@ -708,7 +729,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 bail!("{} exists (use -f to overwrite)", guard::clean(&t));
             }
             // another store may keep no earlier version to go back to
-            if store::exists(&t) && vault::current().backend.is_some() {
+            if vault::current().backend.is_some() && crate::backend::taken(&t)? {
                 bail!(
                     "replacing a value in {}'s store is for the user, not an agent",
                     vault::current().name
@@ -824,7 +845,7 @@ fn release(entries: &[(String, String)], policy: &Policy, only: &[String]) -> Re
     let (mut env, mut issue, mut withheld) = (Vec::new(), Vec::new(), Vec::new());
     // every check first; tokens are issued only once nothing can fail
     for (k, p) in entries {
-        let hosts = store::read_meta(p).hosts;
+        let hosts = store::try_read_meta(p)?.hosts;
         // in a Claude session its own proxy holds tagged API keys; only databases come from here
         if (policy.no_hosted || policy.held.is_some()) && !hosts.is_empty() {
             match runner::value_if_readable(p)? {
@@ -1105,7 +1126,7 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
     } else {
         Some(crate::proxy::listen(sock, &r.placeholders)?)
     };
-    let settings = crate::settings::current(env.filter(|e| *e != "none"))?;
+    let settings = crate::settings::current(env.filter(|e| *e != "none"))?.vars;
     crate::settings::check_against(
         &settings,
         r.env
@@ -1153,5 +1174,22 @@ mod hint_tests {
         for e in [libc::ENOENT, libc::ECONNREFUSED] {
             assert_eq!(connect_hint(&std::io::Error::from_raw_os_error(e)), "");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helpers_never_run_from_a_path_the_agent_can_write() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let (proj, sys) = (root.join("proj"), root.join("sys"));
+        for d in [proj.join(".venv/bin"), sys.clone()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let path = std::env::join_paths([proj.join(".venv/bin"), PathBuf::from("rel"), sys.clone()]).unwrap();
+        assert_eq!(trusted_path(&path, &[proj]), vec![sys]);
     }
 }

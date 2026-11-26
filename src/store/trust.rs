@@ -1,7 +1,12 @@
 //! Who can read and sign a git vault: recipients, signers, the trust pin and the fingerprint.
 use super::*;
 
-/// Files that decide who can read and sign the vault, and how git merges it.
+const TRUST_NAMES: [&str; 4] = [RECIPIENTS, SIGNERS, ".gitattributes", STORE_PUBKEY];
+
+/// Files that decide who can read and sign the vault, and how git merges it. Names are compared as a
+/// case-insensitive, Unicode-folding filesystem (macOS, Windows) compares them: there a lookalike
+/// such as `.Age-Recipients` or `.age-recipient\u{17f}` is what opening `.age-recipients` reads, so
+/// it must change the pin too.
 pub(super) fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
     let root = store_dir();
     walkdir::WalkDir::new(&root)
@@ -9,11 +14,12 @@ pub(super) fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
         .filter_entry(|e| e.file_name() != ".git")
         .flatten()
         .filter(|e| {
-            e.file_name() == RECIPIENTS
-                || e.file_name() == SIGNERS
+            let n = e.file_name().to_string_lossy().to_uppercase().to_lowercase();
+            n == RECIPIENTS
+                || n == SIGNERS
                 // the vault's own public key: `init -p` keeps it as a reader, so swapping it
                 // would add a reader
-                || (e.depth() == 1 && (e.file_name() == ".gitattributes" || e.file_name() == STORE_PUBKEY))
+                || (e.depth() == 1 && (n == ".gitattributes" || n == STORE_PUBKEY))
         })
         .map(|e| {
             let size = e.metadata().map(|m| m.len()).unwrap_or(0);
@@ -85,6 +91,18 @@ pub(super) fn read_pin() -> Option<Pin> {
 
 pub fn set_pin() -> Result<()> {
     let files = trust_files();
+    // never pinned, so every pin check keeps refusing while one exists
+    let lookalikes: Vec<_> = files
+        .keys()
+        .filter(|k| !TRUST_NAMES.contains(&k.rsplit('/').next().unwrap_or(k)))
+        .map(|k| crate::guard::clean(k))
+        .collect();
+    if !lookalikes.is_empty() {
+        bail!(
+            "{}: named like a file that decides who can read or sign the vault, but not exactly; this filesystem may read it as that file. Remove or rename it",
+            lookalikes.join(", ")
+        );
+    }
     let pin = Pin {
         digest: digest(&files),
         files: files

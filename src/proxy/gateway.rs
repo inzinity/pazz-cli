@@ -165,9 +165,20 @@ pub(super) fn respond(tls: &mut impl Read, conn: &mut UnixStream, value: &str) -
         .map(|l| (l.split(':').next().unwrap_or("").trim().to_ascii_lowercase(), l))
         .collect();
     let value_of = |l: &str| l.split_once(':').map_or("", |x| x.1.trim()).to_ascii_lowercase();
-    let chunked = headers
+    let te: Vec<String> = headers
         .iter()
-        .any(|(n, l)| n == "transfer-encoding" && value_of(l).contains("chunked"));
+        .filter(|(n, _)| n == "transfer-encoding")
+        .map(|(_, l)| value_of(l))
+        .collect();
+    if te.len() > 1 || te.first().is_some_and(|v| v != "chunked") {
+        reply(
+            conn,
+            "502 Bad Gateway",
+            "pazz: the host sent a Transfer-Encoding other than chunked, which could hide the value",
+        );
+        bail!("Transfer-Encoding other than chunked refused");
+    }
+    let chunked = !te.is_empty();
     let mut out = format!("{status}\r\n");
     for (name, l) in &headers {
         if name == "content-encoding" && value_of(l) != "identity" {
@@ -324,25 +335,27 @@ pub(super) fn rewrite(head: &Head, token: &str, value: &str, host: &str) -> Resu
     Ok(out.into_bytes())
 }
 
-/// Sends exactly the request body: by Content-Length, or chunk by chunk to the last one.
+/// Sends exactly the request body: by Content-Length, or chunk by chunk to the last one. Chunk
+/// extensions and trailers are dropped, so no byte of framing reaches the host as the client sent it.
 pub(super) fn copy_body(head: &Head, from: &mut impl Read, to: &mut impl Write) -> Result<()> {
     if !head.get("transfer-encoding").is_empty() {
         let mut total = 0u64;
         loop {
-            let line = read_line(from)?;
-            to.write_all(line.as_bytes())?;
-            let size = chunk_size(&line)?;
+            let size = chunk_size(&read_line(from)?)?;
             total = total
                 .checked_add(size)
                 .filter(|t| *t <= MAX_BODY)
                 .context("request body too large")?;
+            to.write_all(format!("{size:x}\r\n").as_bytes())?;
             if size == 0 {
-                // trailers, then the empty line
                 loop {
                     let l = read_line(from)?;
-                    to.write_all(l.as_bytes())?;
                     if l == "\r\n" {
+                        to.write_all(b"\r\n")?;
                         return Ok(());
+                    }
+                    if l[..l.len() - 2].contains(['\r', '\n']) {
+                        bail!("bad chunked body");
                     }
                 }
             }

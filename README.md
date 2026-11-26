@@ -130,7 +130,7 @@ Guides: [sandboxed agents](docs/sandboxed-agents.md), [backend vaults](docs/back
 Check [what works on your platform](docs/compatibility.md) first: macOS, Linux, WSL2 and native Windows differ, most of all for sandboxed agents.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/inzinity/pazz-cli/main/scripts/install.sh | sh   # macOS, Linux, WSL2
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/inzinity/pazz-cli/main/scripts/install.sh | sh   # macOS, Linux, WSL2
 brew install inzinity/tap/pazz                                                                # Homebrew
 cargo install --git https://github.com/inzinity/pazz-cli                                      # from source (Rust 1.88+)
 ```

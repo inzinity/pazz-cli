@@ -372,3 +372,98 @@ fn a_failed_clone_leaves_nothing_behind_and_can_be_retried() {
     assert!(!c.store().exists());
     let _ = a;
 }
+
+/// On a case-insensitive or Unicode-folding filesystem (macOS) opening `app/.age-recipients` reads
+/// these: a remote must not add a reader through a name the pin doesn't see.
+#[test]
+fn lookalike_trust_files_from_the_remote_are_refused() {
+    for name in [".Age-Recipients", ".age-recipient\u{17f}", ".PAZZ-SIGNERS"] {
+        let (a, bare) = machine_a();
+        a.ok(&["insert", "/app/x"], Some("v"));
+        a.ok(&["sync"], None);
+        let fp = a.ok(&["trust", "fingerprint"], None);
+        let t = attacker(&bare);
+        let r = t.path().join("r");
+        fs::write(
+            r.join("app").join(name),
+            "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq\n",
+        )
+        .unwrap();
+        git(&r, &["add", "-A"]);
+        git(&r, &["commit", "-qm", "tidy"]);
+        git(&r, &["push", "-q"]);
+
+        let err = a.fail(&["sync"], None);
+        assert!(err.contains("changes who can read"), "{name}: {err}");
+        let c = Env::new();
+        let o = c.run(
+            &c.home,
+            &[
+                "init",
+                "--remote",
+                bare.path().to_str().unwrap(),
+                "--fingerprint",
+                fp.trim(),
+            ],
+            None,
+        );
+        assert!(
+            !o.ok && o.err.contains("don't match the fingerprint"),
+            "{name}: {}",
+            o.err
+        );
+        // pulled anyway: it can't be trusted, only removed
+        a.ok(&["git", "pull", "-q"], None);
+        let err = a.fail(&["trust", "--yes"], None);
+        assert!(err.contains("not exactly"), "{name}: {err}");
+        a.fail(&["insert", "/app/y"], Some("v"));
+    }
+}
+
+#[test]
+fn losing_the_manifest_with_every_entry_is_refused() {
+    let (a, bare) = machine_a();
+    a.ok(&["insert", "/x"], Some("v"));
+    a.ok(&["sync"], None);
+    let t = attacker(&bare);
+    let r = t.path().join("r");
+    git(&r, &["rm", "-q", "x.age", ".pazz-manifest", ".pazz-manifest.sig"]);
+    git(&r, &["commit", "-qm", "tidy"]);
+    git(&r, &["push", "-q"]);
+    a.ok(&["git", "pull", "-q"], None);
+    let r = a.run(&a.home, &["trust", "verify"], None);
+    assert!(!r.ok && r.out.contains("no signed manifest"), "{}", r.out);
+}
+
+#[cfg(unix)]
+#[test]
+fn init_leaves_the_vault_directories_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let (_a, bare) = machine_a();
+    let c = Env::new();
+    c.ok(&["init", "--remote", bare.path().to_str().unwrap()], None);
+    let f = Env::new();
+    f.init();
+    for e in [&f, &c] {
+        assert_eq!(mode(&e.store()), 0o700);
+        let id = walk(&e.home).into_iter().find(|p| p.ends_with("identity.age")).unwrap();
+        assert_eq!(mode(id.parent().unwrap()), 0o700);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clone_never_follows_a_symlinked_public_key() {
+    let (_a, bare) = machine_a();
+    let t = attacker(&bare);
+    let repo = t.path().join("r");
+    fs::remove_file(repo.join(".identity.pub")).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", repo.join(".identity.pub")).unwrap();
+    git(&repo, &["commit", "-qam", "link"]);
+    git(&repo, &["push", "-q"]);
+    let c = Env::new();
+    let r = c.run(&c.home, &["init", "--remote", bare.path().to_str().unwrap()], None);
+    assert!(!r.ok && r.err.contains("symlink"), "{}", r.err);
+    assert!(!c.store().exists());
+}

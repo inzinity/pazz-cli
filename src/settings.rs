@@ -47,11 +47,19 @@ fn target() -> Result<PathBuf> {
 }
 
 fn load(f: &Path) -> Result<DocumentMut> {
+    parse(f, &read_bytes(f)?)
+}
+
+fn read_bytes(f: &Path) -> Result<Vec<u8>> {
     let text = std::fs::read(f)?;
     if text.len() > 64 << 10 {
         bail!("{} is too large", f.display());
     }
-    String::from_utf8_lossy(&text)
+    Ok(text)
+}
+
+fn parse(f: &Path, text: &[u8]) -> Result<DocumentMut> {
+    String::from_utf8_lossy(text)
         .parse()
         .with_context(|| format!("{} is not valid TOML", f.display()))
 }
@@ -191,21 +199,39 @@ fn for_env(doc: &DocumentMut, env: Option<&str>) -> Result<Vec<(String, String)>
     Ok(out)
 }
 
-/// The settings a run gets in `env` (none: the shared ones only).
-pub fn current(env: Option<&str>) -> Result<Vec<(String, String)>> {
-    match read()? {
-        Some(doc) => for_env(&doc, env),
-        None => Ok(Vec::new()),
-    }
+/// The settings a run gets in `env` (none: the shared ones only), with the file they came from.
+pub struct Current {
+    pub vars: Vec<(String, String)>,
+    // the digest of the very bytes `vars` were parsed from, so a file swapped after reading can't
+    // pass the review in their place
+    src: Option<(PathBuf, String)>,
+}
+
+pub fn current(env: Option<&str>) -> Result<Current> {
+    let Some(f) = find() else {
+        return Ok(Current {
+            vars: Vec::new(),
+            src: None,
+        });
+    };
+    let bytes = read_bytes(&f)?;
+    let vars = for_env(&parse(&f, &bytes)?, env)?;
+    let d = digest(&f, &bytes);
+    Ok(Current {
+        vars,
+        src: Some((f, d)),
+    })
 }
 
 /// A direct run hands commands real values, and pazz.toml is a file a cloned repo or an agent can
 /// write: a setting such as `PGHOST` or `OPENAI_BASE_URL` could send them elsewhere, and no list of
 /// names can catch every one. So a direct run uses a pazz.toml only once you have seen this exact
 /// content; a sandboxed run doesn't need that, as its command gets placeholders for tagged keys.
-pub fn reviewed(settings: &[(String, String)]) -> Result<()> {
-    let Some(f) = find() else { return Ok(()) };
-    if settings.is_empty() || is_pinned(&f)? {
+pub fn reviewed(cur: &Current) -> Result<()> {
+    let (Some((f, d)), settings) = (&cur.src, &cur.vars) else {
+        return Ok(());
+    };
+    if settings.is_empty() || is_pinned(d) {
         return Ok(());
     }
     eprintln!(
@@ -221,28 +247,27 @@ pub fn reviewed(settings: &[(String, String)]) -> Result<()> {
             f.display()
         );
     }
-    pin(&f)
+    pin(d)
 }
 
 fn pins() -> PathBuf {
     crate::vault::config_root().join("settings.reviewed")
 }
 
-fn digest(f: &Path) -> Result<String> {
+fn digest(f: &Path, bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(f.as_os_str().as_encoded_bytes());
     h.update([0]);
-    h.update(std::fs::read(f)?);
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn is_pinned(f: &Path) -> Result<bool> {
-    let d = digest(f)?;
-    Ok(std::fs::read_to_string(pins()).is_ok_and(|t| t.lines().any(|l| l == d)))
+fn is_pinned(d: &str) -> bool {
+    std::fs::read_to_string(pins()).is_ok_and(|t| t.lines().any(|l| l == d))
 }
 
-fn pin(f: &Path) -> Result<()> {
+fn pin(d: &str) -> Result<()> {
     use std::io::Write;
     let p = pins();
     std::fs::create_dir_all(p.parent().context("no config dir")?)?;
@@ -250,13 +275,19 @@ fn pin(f: &Path) -> Result<()> {
     o.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    writeln!(o.open(p)?, "{}", digest(f)?)?;
+    writeln!(o.open(p)?, "{d}")?;
     Ok(())
 }
 
-/// After you change pazz.toml with `pazz set` or `unset`, the file stays reviewed if it was before.
-fn keep_reviewed(f: &Path, was: bool) -> Result<()> {
-    if was && !guard::agent_session() { pin(f) } else { Ok(()) }
+/// After you change pazz.toml with `pazz set` or `unset`, the file stays reviewed if it was before:
+/// the content pazz wrote is pinned, not whatever is in the file by then.
+fn write_keeping_review(f: &Path, doc: &DocumentMut, was: bool) -> Result<()> {
+    let text = doc.to_string();
+    std::fs::write(f, &text)?;
+    if was && !guard::agent_session() {
+        pin(&digest(f, text.as_bytes()))?;
+    }
+    Ok(())
 }
 
 /// Settings and secrets go to the same environment: a name in both, or a setting whose value is one
@@ -304,8 +335,12 @@ pub fn set(name: &str, v: &str, env: Option<&str>, force: bool) -> Result<()> {
         guard::require_human("set --force")?;
     }
     let f = target()?;
-    let was = !f.exists() || is_pinned(&f)?;
-    let mut doc = if f.exists() { load(&f)? } else { DocumentMut::new() };
+    let (was, mut doc) = if f.exists() {
+        let bytes = read_bytes(&f)?;
+        (is_pinned(&digest(&f, &bytes)), parse(&f, &bytes)?)
+    } else {
+        (true, DocumentMut::new())
+    };
     let settings = doc.entry("settings").or_insert(Item::Table(Table::new()));
     let table = match env {
         Some(e) => {
@@ -321,8 +356,7 @@ pub fn set(name: &str, v: &str, env: Option<&str>, force: bool) -> Result<()> {
     .as_table_mut()
     .context("pazz.toml: that settings table is not a table")?;
     table[&name] = value(v);
-    std::fs::write(&f, doc.to_string())?;
-    keep_reviewed(&f, was)?;
+    write_keeping_review(&f, &doc, was)?;
     eprintln!(
         "{name} set{} in {} (commit it with your code)",
         env.map(|e| format!(" for {e}")).unwrap_or_default(),
@@ -336,8 +370,9 @@ pub fn unset(name: &str, env: Option<&str>) -> Result<()> {
     let Some(f) = find() else {
         bail!("no {FILE} here or above");
     };
-    let was = is_pinned(&f)?;
-    let mut doc = load(&f)?;
+    let bytes = read_bytes(&f)?;
+    let was = is_pinned(&digest(&f, &bytes));
+    let mut doc = parse(&f, &bytes)?;
     let gone = doc
         .get_mut("settings")
         .and_then(|s| match env {
@@ -353,8 +388,7 @@ pub fn unset(name: &str, env: Option<&str>) -> Result<()> {
             env.map(|e| format!(" for {e}")).unwrap_or_default()
         );
     }
-    std::fs::write(&f, doc.to_string())?;
-    keep_reviewed(&f, was)
+    write_keeping_review(&f, &doc, was)
 }
 
 /// `pazz settings`: what a run here gets, and from where.

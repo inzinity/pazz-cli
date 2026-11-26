@@ -52,6 +52,8 @@ check "run gets the development value" \
 check "run --env production gets the production value" \
   '"$PAZZ" --env production run -- sh -c "[ \"\$DATABASE_URL\" = postgres://prod ] && echo yes" 2>/dev/null | grep -q yes'
 check "info shows the tagged host" '"$PAZZ" info stripe-key 2>&1 | grep -q api.stripe.com'
+check "the base environment has only one name" \
+  '! printf x | "$PAZZ" --env development insert DATABASE_URL >/dev/null 2>&1 && dump | grep -q postgres://dev2'
 "$PAZZ" rm -f stripe-key 2>/dev/null
 check "rm deletes it in the store" '! dump | grep -q stripe-key'
 check "a wrong token is an error, not an empty vault" \

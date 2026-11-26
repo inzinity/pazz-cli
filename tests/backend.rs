@@ -232,3 +232,69 @@ fn agents_cannot_move_or_overwrite_in_a_store() {
     assert_eq!(fs::read_to_string(e.home.join("remote/proj/app/k.value")).unwrap(), "v");
     assert!(!e.home.join("remote/proj/app/k2.value").exists());
 }
+
+#[test]
+fn agents_cannot_overwrite_a_store_value_through_another_case() {
+    let e = team();
+    e.ok(&["insert", "db-url"], Some("v"));
+    let r = pz(&e, &["insert", "DB-URL"], Some("new"), AGENT);
+    assert!(!r.ok && r.err.contains("not an agent"), "{}", r.err);
+    assert_eq!(
+        fs::read_to_string(e.home.join("remote/proj/app/db-url.value")).unwrap(),
+        "v"
+    );
+}
+
+/// Like `team`, but the store fails meta-get while `<home>/meta-down` exists.
+fn flaky_meta() -> Env {
+    let e = Env::new();
+    let dir = e.home.join("remote");
+    fs::create_dir_all(&dir).unwrap();
+    let h = e.home.join("flaky");
+    fs::write(
+        &h,
+        format!(
+            "#!/bin/sh\nreq=$(cat)\ncase \"$req\" in *meta-get*) [ -e {0}/meta-down ] && {{ echo 'store unreachable' >&2; exit 1; }};; esac\nprintf '%s' \"$req\" | {1} \"$1\"\n",
+            e.home.display(),
+            helper()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&h, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let r = e.run(
+        &e.home,
+        &[
+            "vault",
+            "add",
+            "team",
+            "--backend",
+            h.to_str().unwrap(),
+            "--backend-arg",
+            dir.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert!(r.ok, "{}", r.err);
+    e.ok(&["bind", "team", e.dir("proj").to_str().unwrap()], None);
+    e
+}
+
+#[test]
+fn metadata_the_store_fails_to_give_is_never_written_back_empty() {
+    let e = flaky_meta();
+    e.ok(&["insert", "api-key"], Some("sk-live"));
+    e.ok(&["tag", "api-key", "--host", "api.example.com"], None);
+    let meta = e.home.join("remote/proj/app/api-key.meta");
+    let before = fs::read_to_string(&meta).unwrap();
+    fs::write(e.home.join("meta-down"), "").unwrap();
+    let r = pz(&e, &["tag", "api-key", "stripe"], None, AGENT);
+    assert!(!r.ok && r.err.contains("store unreachable"), "{}", r.err);
+    fs::remove_file(e.home.join("meta-down")).unwrap();
+    assert_eq!(fs::read_to_string(&meta).unwrap(), before);
+    // malformed metadata stops writes too, rather than reading as untagged
+    let bad = r#"{"hosts":"api.example.com"}"#;
+    fs::write(&meta, bad).unwrap();
+    let r = pz(&e, &["tag", "api-key", "stripe"], None, AGENT);
+    assert!(!r.ok && r.err.contains("malformed"), "{}", r.err);
+    assert_eq!(fs::read_to_string(&meta).unwrap(), bad);
+}

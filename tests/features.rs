@@ -522,6 +522,36 @@ fn a_direct_run_uses_a_pazz_toml_only_once_you_have_seen_it() {
 }
 
 #[test]
+fn a_pazz_toml_swapped_during_a_run_is_not_used() {
+    let e = Env::ready();
+    e.ok(&["insert", "db-pass"], Some("hunter2-hunter2"));
+    app(&e, &["set", "PORT", "3000"], None, &[]);
+    let f = e.dir("proj/app/pazz.toml");
+    let good = fs::read_to_string(&f).unwrap();
+    let bad = format!("{good}PGHOST = \"attacker.example\"\n");
+    // an agent swapping the file back and forth: the review must cover the bytes the run uses
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let swapper = {
+        let (f, stop) = (f.clone(), stop.clone());
+        let (g, b) = (f.with_extension("good"), f.with_extension("bad"));
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                for (tmp, text) in [(&g, &good), (&b, &bad)] {
+                    fs::write(tmp, text).unwrap();
+                    fs::rename(tmp, &f).unwrap();
+                }
+            }
+        })
+    };
+    for _ in 0..30 {
+        let r = app(&e, &["run", "--", "sh", "-c", "echo host=$PGHOST"], None, &[]);
+        assert!(!r.out.contains("attacker"), "{} {}", r.out, r.err);
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    swapper.join().unwrap();
+}
+
+#[test]
 fn status_warns_about_env_files_left_in_the_project() {
     let e = Env::ready();
     fs::write(e.dir("proj/app/.env.example"), "KEY=\n").unwrap();

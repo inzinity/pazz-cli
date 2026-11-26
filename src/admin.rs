@@ -230,6 +230,8 @@ pub fn init(
     guard::require_human("init")?;
     let dir = store::store_dir();
     if let Some(url) = remote {
+        // git would create it 0755, and the wrapped key in it 0644
+        vault::create_private_dir(&dir)?;
         // checked out only once git is told not to convert line endings (see keep_bytes_exact)
         let ok = Command::new("git")
             .args(["clone", "--no-checkout", "--"])
@@ -238,6 +240,7 @@ pub fn init(
             .status()?
             .success();
         if !ok {
+            let _ = std::fs::remove_dir(&dir);
             bail!("clone failed");
         }
         // anything that fails from here leaves nothing behind, so the clone can simply be retried
@@ -260,12 +263,14 @@ pub fn init(
                     "fingerprint {found}: compare it with `pazz trust fingerprint` on a machine you trust (or clone with --fingerprint)"
                 ),
             }
-            let wrapped = std::fs::read(dir.join(store::STORE_IDENTITY)).context("remote store has no identity")?;
+            let wrapped = store::read_capped(&dir.join(store::STORE_IDENTITY), store::TRUST_CAP)
+                .context("remote store has no identity")?;
             let idp = store::identity_path();
-            std::fs::create_dir_all(idp.parent().unwrap())?;
+            vault::create_private_dir(idp.parent().unwrap())?;
             store::write_private(&idp, &wrapped)?;
-            std::fs::copy(dir.join(store::STORE_PUBKEY), store::pubkey_path())
+            let public = store::read_capped(&dir.join(store::STORE_PUBKEY), store::TRUST_CAP)
                 .context("remote store has no public key")?;
+            store::write_private(&store::pubkey_path(), &public)?;
             // trust on first use: whoever is in the cloned signer/recipient lists now, and the manifest they signed
             store::set_pin()?;
             store::git_setup()?;
@@ -329,9 +334,9 @@ pub fn init(
         bail!("passphrases differ");
     }
     let wrapped = crypto::wrap_identity(&id, pass)?;
-    std::fs::create_dir_all(idp.parent().unwrap())?;
+    vault::create_private_dir(idp.parent().unwrap())?;
     store::write_private(&idp, &wrapped)?;
-    std::fs::create_dir_all(&dir)?;
+    vault::create_private_dir(&dir)?;
     store::write_private(&dir.join(store::STORE_IDENTITY), &wrapped)?;
     let public = id.to_public().to_string();
     store::write_private(&dir.join(store::STORE_PUBKEY), public.as_bytes())?;

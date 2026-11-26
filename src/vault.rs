@@ -82,12 +82,22 @@ pub fn use_vault(v: Vault) {
         && let Some(d) = v.identity.parent()
         && !d.exists()
     {
-        use std::os::unix::fs::DirBuilderExt;
-        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d);
+        let _ = create_private_dir(d);
     }
     #[cfg(unix)]
     private_dirs(&v);
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+}
+
+/// `create_dir_all`, with every directory it creates 0700 from the start.
+pub(crate) fn create_private_dir(d: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(d)
 }
 
 /// git checks files out 0644; keep every pazz directory 0700 so other users (including a separate agent

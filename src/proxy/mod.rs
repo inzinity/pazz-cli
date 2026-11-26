@@ -413,6 +413,30 @@ mod tests {
     }
 
     #[test]
+    fn chunk_extensions_and_trailers_never_reach_the_host() {
+        let h = head("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let mut out = Vec::new();
+        let body = b"03;x=\nGET /a HTTP/1.1\r\nabc\r\n0;y\r\nX-T: 1\r\n\r\n";
+        copy_body(&h, &mut &body[..], &mut out).unwrap();
+        assert_eq!(out, b"3\r\nabc\r\n0\r\n\r\n");
+        let bare_lf = b"3\r\nabc\r\n0\r\nX-T: 1\nGET /a HTTP/1.1\r\n\r\n";
+        assert!(copy_body(&h, &mut &bare_lf[..], &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn responses_in_any_transfer_coding_but_chunked_are_refused() {
+        for te in ["gzip, chunked", "gzip", "chunked\r\nTransfer-Encoding: chunked"] {
+            let resp = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: {te}\r\n\r\nxx");
+            let (mut a, mut b) = UnixStream::pair().unwrap();
+            assert!(respond(&mut resp.as_bytes(), &mut a, "value").is_err(), "{te}");
+            drop(a);
+            let mut out = String::new();
+            b.read_to_string(&mut out).unwrap();
+            assert!(out.starts_with("HTTP/1.1 502"), "{te}: {out}");
+        }
+    }
+
+    #[test]
     fn a_slot_is_given_back_however_the_request_ends() {
         static POOL: Pool = Pool::new(3);
         let slots: Vec<Slot> = std::iter::from_fn(|| Slot::take(&POOL)).take(10).collect();

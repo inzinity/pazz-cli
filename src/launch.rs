@@ -102,8 +102,13 @@ fn private_paths() -> Result<Vec<PathBuf>> {
             }
         }
     }
-    let s = agent::sock_dir();
-    v.push(s.canonicalize().unwrap_or(s));
+    // also covers the config when no vault is named `default` (its identity lives elsewhere)
+    for p in [vault::config_root(), agent::sock_dir()] {
+        let p = p.canonicalize().unwrap_or(p);
+        if !v.contains(&p) {
+            v.push(p);
+        }
+    }
     Ok(v)
 }
 
@@ -350,8 +355,8 @@ fn check_claude_settings(project: &Path, private: &[PathBuf]) -> Result<()> {
 }
 
 /// A project's own Claude Code settings can run code outside the sandbox, as you, while the vault
-/// is unlocked: hooks, a status line, credential helpers, MCP servers. A cloned repository can
-/// ship them, so ask before starting.
+/// is unlocked: hooks, a status line, credential helpers, MCP servers; or widen the sandbox itself.
+/// A cloned repository can ship them, so ask before starting.
 fn check_project_code(project: &Path, home: &Path) -> Result<()> {
     const RUNS: &[&str] = &[
         "hooks",
@@ -372,16 +377,13 @@ fn check_project_code(project: &Path, home: &Path) -> Result<()> {
                 continue;
             };
             let v: Value = serde_json::from_str(&text).with_context(|| format!("{} is not valid JSON", f.display()))?;
-            let found: Vec<&str> = RUNS
-                .iter()
-                .copied()
-                .filter(|k| match &v[*k] {
-                    Value::Null | Value::Bool(false) => false,
-                    Value::Object(o) => !o.is_empty(),
-                    Value::Array(a) => !a.is_empty(),
-                    _ => true,
-                })
-                .collect();
+            let set = |x: &Value| match x {
+                Value::Null | Value::Bool(false) => false,
+                Value::Object(o) => !o.is_empty(),
+                Value::Array(a) => !a.is_empty(),
+                _ => true,
+            };
+            let found: Vec<&str> = RUNS.iter().copied().filter(|k| set(&v[*k])).collect();
             if !found.is_empty()
                 && !ops::confirm(&format!(
                     "{} sets {}, which Claude Code runs outside the sandbox, with your vault unlocked. Start anyway?",
@@ -393,6 +395,32 @@ fn check_project_code(project: &Path, home: &Path) -> Result<()> {
                     "{}: {} would run outside the sandbox; review it, or start Claude Code without pazz",
                     f.display(),
                     found.join(", ")
+                );
+            }
+            // Claude Code adds a project's sandbox paths, sockets and hosts to pazz's: writes to where
+            // pazz is installed, the Docker socket or another host would get past what pazz closes
+            let widens: Vec<&str> = [
+                ("sandbox", &v["sandbox"]),
+                (
+                    "permissions.additionalDirectories",
+                    &v["permissions"]["additionalDirectories"],
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, x)| set(x))
+            .map(|(k, _)| k)
+            .collect();
+            if !widens.is_empty()
+                && !ops::confirm(&format!(
+                    "{} sets {}, which can widen the sandbox beyond what pazz allows (paths, sockets, hosts). Start anyway?",
+                    f.display(),
+                    widens.join(", ")
+                ))?
+            {
+                bail!(
+                    "{}: {} would widen the sandbox; review it, or start Claude Code without pazz",
+                    f.display(),
+                    widens.join(", ")
                 );
             }
         }

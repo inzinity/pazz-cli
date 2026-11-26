@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const SSL_REQUEST: u32 = 80877103;
@@ -149,13 +149,14 @@ fn cstrings(b: &[u8]) -> Vec<String> {
 }
 
 /// The client's startup parameters, after declining TLS (the link to `pazz run` is local).
-fn client_startup(c: &mut UnixStream) -> Result<Vec<(String, String)>> {
+fn client_startup(mut c: &UnixStream, deadline: Instant) -> Result<Vec<(String, String)>> {
+    let mut r = Deadline(c, deadline);
     loop {
-        let len = read_u32(c)? as usize;
+        let len = read_u32(&mut r)? as usize;
         if !(8..=10_000).contains(&len) {
             bail!("bad startup message");
         }
-        let body = read_n(c, len - 4)?;
+        let body = read_n(&mut r, len - 4)?;
         let code = u32::from_be_bytes(body[..4].try_into().unwrap());
         match code {
             SSL_REQUEST | GSS_REQUEST => c.write_all(b"N")?,
@@ -169,6 +170,22 @@ fn client_startup(c: &mut UnixStream) -> Result<Vec<(String, String)>> {
             }
             _ => bail!("unsupported startup request (cancelling a query through pazz isn't supported)"),
         }
+    }
+}
+
+/// Reads within an overall deadline: the broker connection is open before any credential is
+/// checked, so a client dripping bytes could otherwise hold a slot for as long as it likes.
+struct Deadline<'a>(&'a UnixStream, Instant);
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        let mut s = self.0;
+        s.read(buf)
     }
 }
 
@@ -419,11 +436,11 @@ fn login(up: &mut dyn Stream, u: &Url, params: &[(String, String)]) -> Result<()
 
 /// Broker side: one Postgres connection from `pazz run`'s port.
 pub fn serve(mut c: UnixStream, reg: &Registry) -> Result<()> {
-    c.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let params = client_startup(&mut c)?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let params = client_startup(&c, deadline)?;
     // the placeholder is the client's password
     c.write_all(&auth(3, &[]))?;
-    let (t, b) = read_msg(&mut c)?;
+    let (t, b) = read_msg(&mut Deadline(&c, deadline))?;
     let token = cstrings(&b).into_iter().next().unwrap_or_default();
     let found = (t == b'p').then(|| reg.lookup(&token)).flatten();
     let Some((value, host)) = found else {
@@ -490,6 +507,22 @@ fn relay(mut c: UnixStream, up: &mut dyn Stream, live: impl Fn() -> bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dripped_startup_times_out_as_a_whole() {
+        let (mut c, s) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                if c.write_all(&[0]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let t = Instant::now();
+        let err = client_startup(&s, t + Duration::from_millis(300)).unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(1), "{err:#}");
+    }
 
     #[test]
     fn scram_matches_the_rfc_7677_example() {

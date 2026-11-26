@@ -266,11 +266,17 @@ pub fn prefetch_meta(paths: &[String]) -> Result<()> {
         return Ok(());
     }
     let v = call(json!({"op": "meta-get", "paths": missing}))?;
-    with_cache(|c| {
-        for p in missing {
-            c.meta.insert(p.clone(), v["meta"][p.as_str()].clone());
+    let mut got = Vec::new();
+    for p in missing {
+        let m = &v["meta"][p.as_str()];
+        // no entry means no metadata; anything else must parse, or a tagged secret reads as untagged
+        if !m.is_null() {
+            serde_json::from_value::<Meta>(m.clone())
+                .with_context(|| format!("the store's metadata for {} is malformed", crate::guard::clean(p)))?;
         }
-    });
+        got.push((p.clone(), m.clone()));
+    }
+    with_cache(|c| c.meta.extend(got));
     Ok(())
 }
 
@@ -313,7 +319,7 @@ fn writable() -> Result<()> {
 pub fn put(path: &str, value: &[u8]) -> Result<()> {
     writable()?;
     // the store may keep no earlier version to go back to
-    if crate::guard::agent_session() && paths()?.iter().any(|p| p == path) {
+    if crate::guard::agent_session() && taken(path)? {
         bail!(
             "replacing a value in {}'s store is for you, not an agent",
             crate::vault::current().name
@@ -353,13 +359,18 @@ pub fn delete(path: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn meta_get(path: &str) -> Meta {
-    if prefetch_meta(&[path.to_string()]).is_err() {
-        return Meta::default();
-    }
-    with_cache(|c| c.meta.get(path).cloned())
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
+/// Whether writing `path` could replace something already stored. Case-insensitive: a store (a
+/// directory on macOS, a server matching names loosely) may treat `DB-URL` and `db-url` as one.
+pub fn taken(path: &str) -> Result<bool> {
+    Ok(paths()?.iter().any(|p| p.eq_ignore_ascii_case(path)))
+}
+
+pub fn meta_get(path: &str) -> Result<Meta> {
+    prefetch_meta(&[path.to_string()])?;
+    Ok(match with_cache(|c| c.meta.get(path).cloned()) {
+        Some(v) if !v.is_null() => serde_json::from_value(v)?,
+        _ => Meta::default(),
+    })
 }
 
 pub fn meta_put(path: &str, meta: &Meta) -> Result<()> {

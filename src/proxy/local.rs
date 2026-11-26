@@ -209,6 +209,7 @@ impl TryCloneStream for TcpStream {
 }
 
 pub(super) fn tunnel(mut tcp: TcpStream, sock: &Path, mitm: Option<&Mitm>) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
     tcp.set_read_timeout(Some(Duration::from_secs(30)))?;
     // a Postgres client opens with a binary length, an HTTP one with a method name
     let mut first = [0u8; 1];
@@ -217,7 +218,7 @@ pub(super) fn tunnel(mut tcp: TcpStream, sock: &Path, mitm: Option<&Mitm>) -> Re
         tcp.set_read_timeout(None)?;
         return pipe(tcp, b);
     }
-    let (raw, rest) = read_head_from(&mut tcp)?;
+    let (raw, rest) = read_head_from(&mut &tcp, &tcp, deadline)?;
     if let Some(target) = raw.strip_prefix(b"CONNECT ") {
         let target = String::from_utf8_lossy(target.split(|c| *c == b' ').next().unwrap_or_default()).into_owned();
         let (host, port) = target.rsplit_once(':').context("bad CONNECT target")?;
@@ -272,9 +273,10 @@ pub(super) fn intercept(tcp: TcpStream, early: Vec<u8>, sock: &Path, m: &Mitm, h
         conn.read_tls(&mut early)?;
         conn.process_new_packets()?;
     }
+    let raw_tcp = tcp.try_clone()?;
     let mut tls = rustls::StreamOwned::new(conn, tcp);
-    tls.sock.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let (raw, rest) = read_head_from(&mut tls)?;
+    let (raw, rest) = read_head_from(&mut tls, &raw_tcp, Instant::now() + Duration::from_secs(30))?;
+    raw_tcp.set_read_timeout(Some(Duration::from_secs(30)))?;
     let head = parse_head(&raw)?;
     // the request line points at the base URL; Expect is answered here, before the body is read
     let text = String::from_utf8_lossy(&raw[..raw.len() - 2]).into_owned();
@@ -300,7 +302,6 @@ pub(super) fn intercept(tcp: TcpStream, early: Vec<u8>, sock: &Path, m: &Mitm, h
     Ok(())
 }
 
-/// A request head from the command, read whole (the socket's timeout bounds a slow one).
 /// The `Proxy-Authorization` value of a request head.
 fn proxy_auth(raw: &[u8]) -> Option<&[u8]> {
     raw.split(|c| *c == b'\n').skip(1).find_map(|line| {
@@ -312,7 +313,9 @@ fn proxy_auth(raw: &[u8]) -> Option<&[u8]> {
     })
 }
 
-pub(super) fn read_head_from(r: &mut impl Read) -> Result<(Vec<u8>, Vec<u8>)> {
+/// A request head from the command, read whole within an overall deadline: anyone who can reach
+/// the port could otherwise hold every slot by dripping bytes.
+pub(super) fn read_head_from(r: &mut impl Read, sock: &TcpStream, deadline: Instant) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -323,10 +326,38 @@ pub(super) fn read_head_from(r: &mut impl Read) -> Result<(Vec<u8>, Vec<u8>)> {
         if buf.len() > MAX_HEAD {
             bail!("request head too large");
         }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            bail!("request head timed out");
+        }
+        sock.set_read_timeout(Some(left))?;
         let n = r.read(&mut chunk)?;
         if n == 0 {
             bail!("connection closed before the request was complete");
         }
         buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dripped_request_head_times_out_as_a_whole() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (s, _) = l.accept().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                if c.write_all(b"G").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let t = Instant::now();
+        let err = read_head_from(&mut &s, &s, t + Duration::from_millis(300)).unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(1), "{err:#}");
     }
 }

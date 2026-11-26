@@ -35,7 +35,7 @@ Tests are built with `--features fast-kdf`: a cheap scrypt work factor, so the s
 
 Tests create their own HOME, sockets, git remotes and vaults, and never touch your real ones. If `codex` is installed, `tests/launch.rs` also runs the generated config through Codex's real sandbox.
 
-GitHub CI (`.github/workflows/ci.yml`) runs only when a pull request to `main` is approved, or when started by hand. It adds the Windows build. Contributions are checked there before they merge.
+GitHub CI (`.github/workflows/ci.yml`) runs only when a maintainer (owner, member or collaborator) approves a pull request to `main`, or when started by hand. It adds the Windows build. Contributions are checked there before they merge.
 
 Changes that touch agents, placeholders, containers, deployments, syncing or backends also need the matching end-to-end check. Each one creates a throwaway vault and refuses to run if you already have one. Run them from a normal terminal, not from inside an agent:
 

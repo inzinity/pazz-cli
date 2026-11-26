@@ -136,7 +136,9 @@ pub fn load() -> Result<Manifest> {
     }
     let json = match store::read_capped(&dir.join(FILE), 16 << 20) {
         Ok(j) => j,
-        Err(_) if store::disk_entries("").is_empty() => return Ok(Manifest::default()),
+        // a machine that has seen a signed manifest here must never accept losing it, even with
+        // every entry gone too
+        Err(_) if store::disk_entries("").is_empty() && acked().is_empty() => return Ok(Manifest::default()),
         Err(_) => bail!("this vault has no signed manifest; review it, then run `pazz trust resign`"),
     };
     let sig = store::read_capped(&dir.join(SIG), 1024).unwrap_or_default();

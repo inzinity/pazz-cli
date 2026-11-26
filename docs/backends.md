@@ -72,7 +72,8 @@ A helper is any executable. For each request pazz runs it with the configured ar
 | `{"op":"meta-get","paths":[…]}` | `{"meta":{"<path>":{"keywords":[],"description":"","hosts":[],"expires":"","exposed":""}}}` |
 | `{"op":"meta-put","path":"…","meta":{…}}` | `{}` |
 
-- **Paths** are pazz names: folders separated by `/`, an environment level as `@env`. Map them to whatever your store uses. pazz ignores any listed path that isn't a valid name.
+- **Paths** are pazz names: folders separated by `/`, an environment level as `@env`. Map them to whatever your store uses. pazz ignores any listed path that isn't a valid name. Each pazz name must map to exactly one stored item, and no other name may reach it: pazz decides from `list` whether an agent's write would replace a value. (pazz also treats names differing only in case as the same.)
+- **`meta-get` failing, or answering with something that isn't metadata,** stops whatever needed it: pazz never writes back or releases from metadata it couldn't read. Leave out paths that have no metadata.
 - **`write: false`** makes the vault read-only in pazz: values are managed in the store, and pazz only reads them.
 - **`meta: false`** means the store keeps no keywords, descriptions or hosts. `pazz tag` then fails, and placeholders (`--host`) aren't available for that vault.
 - **`private_paths` and `private_env`** name where the helper keeps the store's credentials or data (a token file, a local cache) and the environment variables that hold them. `pazz claude` and `pazz codex` deny those paths in the agent's sandbox and remove those variables from its environment. List everything an agent must not read; the reference helper lists its directory, the built-in client `~/.vault-token`, `VAULT_TOKEN` and `BAO_TOKEN`.

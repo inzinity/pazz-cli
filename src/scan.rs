@@ -165,7 +165,7 @@ pub fn scan(o: Opts) -> Result<()> {
     sent.sort();
     sent.dedup();
     for n in &sent {
-        let mut m = store::read_meta(n);
+        let mut m = store::try_read_meta(n)?;
         if m.exposed.is_empty() {
             m.exposed = format!("{}: found in an agent transcript", store::date_string(store::today()));
             store::write_meta(n, &m)?;

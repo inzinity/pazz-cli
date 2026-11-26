@@ -30,12 +30,12 @@ jobs:
       - run: cargo test --locked --features fast-kdf
       - uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
 
+  # no attestation permissions here: third-party build scripts and proc macros run in this job and
+  # could otherwise mint provenance for anything
   build:
     needs: check
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     strategy:
       matrix:
         include:
@@ -57,16 +57,28 @@ jobs:
           name=pazz-${{ matrix.target }}.tar.gz
           tar -czf "$name" -C target/${{ matrix.target }}/release pazz
           if command -v sha256sum >/dev/null; then sha256sum "$name" > "$name.sha256"; else shasum -a 256 "$name" > "$name.sha256"; fi
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: pazz-${{ matrix.target }}.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
           path: pazz-${{ matrix.target }}.tar.gz*
 
-  publish:
+  attest:
     needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
+  publish:
+    needs: attest
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -131,7 +131,7 @@ pub fn apply_meta(path: &str, keywords: &[String], description: Option<String>, 
         return Ok(());
     }
     check_meta(keywords, description.as_deref(), value)?;
-    let mut m = store::read_meta(path);
+    let mut m = store::try_read_meta(path)?;
     for k in store::split_keywords(keywords) {
         if !m.keywords.contains(&k) {
             m.keywords.push(k);
@@ -175,7 +175,7 @@ pub fn tag(
 ) -> Result<()> {
     let p = scoped(store::resolve_any(name)?)?;
     if expires.is_some() || exposed.is_some() {
-        let mut m = store::read_meta(&p);
+        let mut m = store::try_read_meta(&p)?;
         if let Some(d) = expires {
             if d != "none" && store::parse_date(&d).is_none() {
                 bail!("{} is not a date (YYYY-MM-DD)", guard::clean(&d));
@@ -205,12 +205,12 @@ pub fn tag(
             check_host(h)?;
         }
         // reach extends a host-tagged secret's network; on its own it would do nothing, silently
-        if !remove && hosts.is_empty() && store::read_meta(&p).hosts.is_empty() {
+        if !remove && hosts.is_empty() && store::try_read_meta(&p)?.hosts.is_empty() {
             bail!("--reach needs a host: tag {name} with --host first");
         }
     }
     if remove {
-        let mut m = store::read_meta(&p);
+        let mut m = store::try_read_meta(&p)?;
         let drop = store::split_keywords(keywords);
         m.keywords.retain(|k| !drop.contains(k));
         m.hosts.retain(|h| !hosts.contains(h));
@@ -222,7 +222,7 @@ pub fn tag(
     } else {
         apply_meta(&p, keywords, description, None)?;
         if !hosts.is_empty() || !reach.is_empty() {
-            let mut m = store::read_meta(&p);
+            let mut m = store::try_read_meta(&p)?;
             for h in hosts {
                 if !m.hosts.contains(h) {
                     m.hosts.push(h.clone());
@@ -705,10 +705,10 @@ pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
     };
     let mut items: Vec<(String, Zeroizing<Vec<u8>>, store::Meta)> = Vec::new();
     if store::exists(&src) {
-        items.push((String::new(), store::read(&src)?, store::read_meta(&src)));
+        items.push((String::new(), store::read(&src)?, store::try_read_meta(&src)?));
     } else if store::is_dir(&src) {
         for s in store::all_secrets(&src) {
-            items.push((rel(&s, &src).to_string(), store::read(&s)?, store::read_meta(&s)));
+            items.push((rel(&s, &src).to_string(), store::read(&s)?, store::try_read_meta(&s)?));
         }
     } else {
         bail!("{from_p} not found in vault {}", sv.name);
@@ -813,7 +813,7 @@ pub fn transfer_within(from: &str, to: &str, remove: bool, force: bool) -> Resul
     for (s, d) in &pairs {
         let pt = store::read(s)?;
         store::write(d, &pt)?;
-        let m = store::read_meta(s);
+        let m = store::try_read_meta(s)?;
         // a store without metadata has none to carry over, and would refuse the write
         if !m.is_empty() {
             store::write_meta(d, &m)?;

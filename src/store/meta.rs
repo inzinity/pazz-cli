@@ -99,7 +99,7 @@ pub fn warnings(path: &str, var: &str) -> Vec<String> {
 
 /// A new value was stored, so whatever exposure was recorded is over.
 pub fn rotated(path: &str) -> Result<()> {
-    let mut m = read_meta(path);
+    let mut m = try_read_meta(path)?;
     if !m.exposed.is_empty() {
         m.exposed.clear();
         write_meta(path, &m)?;
@@ -111,18 +111,25 @@ pub fn meta_file(path: &str) -> PathBuf {
     store_dir().join(format!("{path}.meta"))
 }
 
-/// Metadata only counts if the entry's signature covers it; tampered metadata reads as empty.
+/// For display: metadata a store failed to give reads as empty. Never write this back, or decide
+/// placeholder-vs-value with it unless the store's metadata was prefetched (which fails closed).
 pub fn read_meta(path: &str) -> Meta {
+    try_read_meta(path).unwrap_or_default()
+}
+
+/// Metadata only counts if the entry's signature covers it; tampered metadata reads as empty. A
+/// store that fails to answer is an error: an empty answer written back would strip its hosts.
+pub fn try_read_meta(path: &str) -> Result<Meta> {
     if on_backend() {
         return crate::backend::meta_get(path);
     }
     if verify_entry(path).is_err() {
-        return Meta::default();
+        return Ok(Meta::default());
     }
-    meta_bytes(path)
+    Ok(meta_bytes(path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 pub fn write_meta(path: &str, meta: &Meta) -> Result<()> {

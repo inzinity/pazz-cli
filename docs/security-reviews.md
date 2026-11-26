@@ -5,6 +5,29 @@
 
 Each round reviewed recent changes against [SECURITY.md](../SECURITY.md): a finding counts when it breaks a stated boundary or claim. Every fix in the rounds below came with a regression test. Pull requests on GitHub hold the details.
 
+## 2026-11-26: second pass over the whole repository
+
+Scope: everything on `main`, in four areas (placeholders and broker; sandboxed sessions and project input; vault, git remote and other users; backends and release). Findings were reproduced with the real binary in isolated homes, local bare remotes and a scripted backend helper.
+
+| Finding | Severity | Fix |
+|---|---|---|
+| A project's `.claude/settings.json` could widen Claude Code's sandbox (writable paths such as where pazz is installed, the Docker socket, extra hosts) without a prompt | high | asked at the terminal, like hooks |
+| On macOS a remote-pushed `.Age-Recipients` (or `.age-recipientſ`) was read as `.age-recipients` but unseen by the trust pin and fingerprint, so a remote could add a reader | high | lookalike names change the pin and are never trusted |
+| The broker ran a helper's `#!/usr/bin/env` interpreter and `git` from a `PATH` that could include a project's `.venv/bin`, which the agent can write | medium-high | the broker drops the directories it serves from its `PATH` |
+| A `pazz.toml` swapped between being read and being checked passed the review with the other content | medium | one read for both |
+| A backend store failing `meta-get` read as empty metadata, which an agent's `pazz tag` wrote back, stripping a secret's hosts so later runs released the value instead of a placeholder | medium | metadata reads that feed a write or release fail closed |
+| An agent could overwrite a backend value through a second name the store doesn't list (`@development/KEY` in Himitsu, another case on a case-insensitive store) | medium | helper refuses `@<base>`; agent writes compared without case |
+| The config directory was readable in the sandbox when no vault is named `default` | low-medium | always denied |
+| The broker forwarded request chunk extensions and trailers as sent, so a bare LF in them reached the host | low | chunk sizes rewritten, extensions and trailers dropped |
+| A response in `Transfer-Encoding: gzip` (or `gzip, chunked`) passed compressed and unmasked | low | refused |
+| `pazz run`'s port and the Postgres login timed out per read only, so a client sending a byte at a time could hold every slot before any credential was checked | low | 30 seconds in all |
+| `init` and `init --remote` left the store (and the cloned wrapped key) 0755/0644 until the next command | low | directories created 0700 |
+| A pull that removed the manifest and every entry passed `trust verify` | low | refused once this machine has seen a manifest |
+| Release workflow ran `cargo build` with attestation permissions; CI ran on anyone's approving review; `install.sh` allowed TLS downgrades and could run half-downloaded | low | separate attest job, reviews gated on association, `--proto '=https' --tlsv1.2` and a `main` wrapper |
+| `init --remote` followed a symlinked `.identity.age` or `.identity.pub` | nit | symlinks refused |
+
+Not changed, documented: the token is swapped in the path, query and headers, so an agent can have the API store the value and read it back from an untagged host.
+
 ## 2026-11-25: sandbox grants, project settings, worktrees ([#63](https://github.com/inzinity/pazz-cli/pull/63))
 
 Scope: changes since the last round (#41–#62): `pazz allow` and `request-access` grants, resuming with grants, local ports and file events in `pazz claude`, settings in `pazz.toml`, linked worktrees, `pazz push github`. Each finding was reproduced with the real binary in an isolated home, and the macOS sandbox rules under `sandbox-exec`.

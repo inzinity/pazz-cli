@@ -143,6 +143,10 @@ def split(cfg, path):
         first, _, tail = rest.partition("/")
         if first.startswith("@") and tail:
             env, rest = first[1:], tail
+            # SCOPE/KEY already names this item; a second name pazz never lists would let an
+            # agent overwrite a value it believes is new
+            if env == cfg["base"]:
+                die(f"{path}: the {env} environment is SCOPE/KEY, without @{env}")
         return project, env, rest
     return None
 

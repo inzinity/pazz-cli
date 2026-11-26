@@ -198,6 +198,7 @@ pub fn connect(o: Options) -> Result<()> {
     let id = find(&engine, &project, o.name.as_deref(), o.wait)?;
     let short: String = id.chars().take(12).collect();
     let map = project_mounts(&engine, &id, &project)?;
+    broker::trust_path_only(std::slice::from_ref(&project));
     let policy = broker::Policy {
         uids: Vec::new(),
         allow: vec![project.clone()],

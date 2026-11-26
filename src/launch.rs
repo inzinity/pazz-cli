@@ -175,7 +175,7 @@ pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
         for e in explicit {
             envs::validate(e)?;
             if protected.contains(e) {
-                bail!("{e} is a protected environment; agents never get it (`pazz env unprotect {e}` to change that)");
+                bail!("{e} is a protected environment; agents never get it (`pazz env ls` shows who protects it)");
             }
         }
         return Ok(explicit.to_vec());

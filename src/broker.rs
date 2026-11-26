@@ -213,6 +213,11 @@ fn trusted_path(path: &std::ffi::OsStr, writable: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 pub fn serve(o: Options) -> Result<()> {
+    // first: the watchdog below may lock the vault before any request has selected it, and the
+    // vault's own protected environments count from the start
+    if let Ok(v) = vault::resolve(o.vault.as_deref(), false) {
+        vault::use_vault(v);
+    }
     let protected = crate::envs::protected(&vault::load()?);
     if !o.allow_protected.is_empty() && o.confirm == Confirm::Off {
         bail!("--allow-protected needs --confirm: every release of a protected environment is approved");
@@ -255,10 +260,6 @@ pub fn serve(o: Options) -> Result<()> {
         // even a Claude session, whose own proxy injects tagged API keys: databases go through here
         placeholders: Some(Default::default()),
     };
-    // the watchdog below may lock the vault before any request has selected it
-    if let Ok(v) = vault::resolve(o.vault.as_deref(), false) {
-        vault::use_vault(v);
-    }
     // the broker must never block on a passphrase prompt: vaults it serves must already be unlocked
     store::forbid_prompts();
     let sock = o.socket.clone().unwrap_or_else(default_socket);

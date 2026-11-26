@@ -37,6 +37,8 @@ pub const RECIPIENTS: &str = ".age-recipients";
 /// Largest recipients or signers file read; they come from the remote, so they're bounded.
 pub const TRUST_CAP: u64 = 1 << 20;
 pub const SIGNERS: &str = ".pazz-signers";
+/// Environments protected from agents for everyone who uses the vault; a trust file like the signers.
+pub const PROTECTED: &str = ".pazz-protected";
 
 /// Secrets are small; refuse anything big a hostile remote might plant to exhaust memory.
 const MAX_SECRET_FILE: u64 = 1 << 20;

@@ -28,13 +28,49 @@ When you store a shared value in a project that has protected environments, pazz
 
 ## Protected environments
 
-Names are yours: `dev`, `sit`, `uat`, `staging`, `live`, whatever your team uses. Only `prod`, `production` and `live` are protected out of the box: agents can't select, read, run with or change them, by any path. pazz's opinion is to protect any other environment that holds real data or reaches real systems (`pazz env protect uat`), and to leave open the ones an agent should work in (`dev`, `test`, often `sit`). `pazz env unprotect` opens one again; `pazz env ls` shows the list, each directory's default, and the environments present. The list is yours and applies to every vault on this machine.
+Names are yours: `dev`, `sit`, `uat`, `staging`, `live`, whatever your team uses. Agents can't select, read, run with or change a protected environment, by any path. pazz's opinion is to protect any environment that holds real data or reaches real systems, and to leave open the ones an agent should work in (`dev`, `test`, often `sit`).
+
+Protection is decided in two places, and an environment is protected if either lists it:
+
+- **The vault, for everyone who uses it.** A git vault keeps its list in `.pazz-protected`, which every new vault starts with `prod`, `production` and `live`. Change it with `pazz env protect uat --team` or `pazz env unprotect uat --team`. It is a trust file like the signers: the change is signed into history, and every other machine stops at its next `pazz sync` until someone there reviews it with `pazz trust`. Until then the last list they trusted still applies, so whoever can push to the remote can't quietly open an environment. No one can unprotect on their own machine what the vault protects.
+- **Your machine,** for every vault you use: the defaults (`prod`, `production`, `live`) plus `pazz env protect E` without `--team`. A vault in another store (Vault, Himitsu) keeps no pazz policy, so only this list applies to it.
+
+`pazz env ls` shows both lists, each directory's default, and the environments present. A vault created before `.pazz-protected` existed has no list of its own until you run `pazz env protect prod --team`.
 
 For one session you can open a protected environment yourself: `pazz claude --allow-protected prod` (also `pazz codex`, `pazz container`, `pazz broker --confirm`). Every release is then approved in a dialog, and the session can run with it but never change it.
 
-## Who can read each environment
+## Protected is not the same as private
 
-Recipients can differ per environment, so a teammate who works on dev can't decrypt prod: `pazz init -p @prod -r <ops-key> -r <your-key>`. A deployment gets a key for one folder only: `pazz deploy add myapp-prod --path @prod`.
+"Protected" keeps **agents** out. It doesn't stop a **person** who can decrypt the vault: anyone whose key reads the vault reads `@prod` too, unless `@prod` has its own readers. To keep production from teammates, give it its own recipients:
+
+```
+pazz init -p @prod -r <ops-key> -r <your-key>    # re-encrypts @prod for these keys only
+```
+
+Readers are per folder, signed and pinned like the protected list, so an auditor can see who can read production from the vault itself. A deployment gets a key for one folder only: `pazz deploy add myapp-prod --path @prod`.
+
+## Production for agents, read-only
+
+An agent debugging production doesn't need production's power. Rather than opening `@prod` for a session, create a credential that can only look (a read-only database user, an Azure Reader role, a read-only API key) and keep it in an open environment of its own:
+
+```
+pazz --env prod-ro insert db-url        # a read-only database user
+pazz run --env prod-ro -- psql "$DB_URL"
+```
+
+`prod-ro` is open, so agents use it without a dialog; tag it with `--host` and the agent gets a placeholder, never the password. When something needs writing, `--allow-protected prod` is the deliberate step, with each use approved.
+
+## Dev never holds production data
+
+Everything in an open environment is assumed to reach agents, and through them anywhere the session's network allows. A dev database restored from a production dump, or a test tenant with real customer records, makes "dev" production. Mask or synthesise the data, or protect that environment.
+
+## Copies across environments
+
+Where one credential is kept in several environments, rotating it means updating each copy. `pazz info NAME` lists the environments a secret exists in; `--expires` on each copy (`pazz --env uat tag NAME --expires 2027-03-01`) makes `pazz doctor` warn before any lapses.
+
+## Audit trail
+
+A git vault records every change (who signed it, when) but not reads: values are decrypted on each person's machine, and `pazz log` covers only agents' requests on that machine. Where an auditor needs a record of every read of production, keep production in a store that logs reads, such as HashiCorp Vault or Himitsu (`pazz vault add --backend`, see [backends.md](backends.md)), and dev and test in the git vault. Agents work the same way with both.
 
 ## Example: Azure service principals
 

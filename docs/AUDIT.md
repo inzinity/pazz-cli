@@ -72,7 +72,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and brok
 
 **Local state** (the pazz config dir, `vaults/<name>/` within it for other vaults; never synced), all files 0600:
 - `identity.age`, the wrapped identity, and `identity.pub`;
-- `recipients.pin`, a SHA-256 over every recipients and signers file and the root `.gitattributes`;
+- `recipients.pin`, a SHA-256 over every recipients and signers file and the root `.gitattributes` and `.pazz-protected`;
 - `manifest.acked`, the highest clock this machine has confirmed on the remote;
 - `device.id`;
 - `settings.reviewed` (config dir only), one SHA-256 of `path ‖ 0 ‖ content` per `pazz.toml` a direct run may use.

@@ -1,7 +1,7 @@
 //! Who can read and sign a git vault: recipients, signers, the trust pin and the fingerprint.
 use super::*;
 
-const TRUST_NAMES: [&str; 4] = [RECIPIENTS, SIGNERS, ".gitattributes", STORE_PUBKEY];
+const TRUST_NAMES: [&str; 5] = [RECIPIENTS, SIGNERS, ".gitattributes", STORE_PUBKEY, PROTECTED];
 
 /// Files that decide who can read and sign the vault, and how git merges it. Names are compared as a
 /// case-insensitive, Unicode-folding filesystem (macOS, Windows) compares them: there a lookalike
@@ -19,7 +19,7 @@ pub(super) fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
                 || n == SIGNERS
                 // the vault's own public key: `init -p` keeps it as a reader, so swapping it
                 // would add a reader
-                || (e.depth() == 1 && (n == ".gitattributes" || n == STORE_PUBKEY))
+                || (e.depth() == 1 && (n == ".gitattributes" || n == STORE_PUBKEY || n == PROTECTED))
         })
         .map(|e| {
             let size = e.metadata().map(|m| m.len()).unwrap_or(0);
@@ -122,6 +122,40 @@ pub fn pin_matches() -> bool {
         Some(p) => p.digest == digest(&trust_files()),
         None => disk_entries("").is_empty(),
     }
+}
+
+/// The vault's protected environments: what was last trusted here and what is on disk now. A change
+/// from the remote that drops one counts only once someone has reviewed it with `pazz trust`.
+pub fn vault_protected() -> Vec<String> {
+    if on_backend() {
+        return Vec::new();
+    }
+    let disk = read_capped(&store_dir().join(PROTECTED), TRUST_CAP)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let pinned = read_pin()
+        .and_then(|p| p.files.get(PROTECTED).cloned())
+        .unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for l in disk.lines().chain(pinned.lines()).map(str::trim) {
+        if !l.is_empty() && !l.starts_with('#') && !out.iter().any(|o| o == l) {
+            out.push(l.to_string());
+        }
+    }
+    out
+}
+
+/// Writes the vault's protected list and trusts it: the change is yours, and teammates review it
+/// with `pazz trust` when it reaches them.
+pub fn set_vault_protected(list: &[String]) -> Result<()> {
+    check_pin()?;
+    let f = store_dir().join(PROTECTED);
+    if list.is_empty() {
+        let _ = fs::remove_file(&f);
+    } else {
+        write_private(&f, (list.join("\n") + "\n").as_bytes())?;
+    }
+    set_pin()
 }
 
 /// Line-level changes since the last trusted state, with control characters neutralised.

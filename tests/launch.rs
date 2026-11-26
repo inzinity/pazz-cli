@@ -736,6 +736,23 @@ fn a_project_codex_config_that_runs_or_widens_needs_asking() {
 }
 
 #[test]
+fn a_session_never_gets_an_environment_the_vault_protects() {
+    let e = seeded();
+    e.ok(&["--env", "uat", "insert", "db-url"], Some("uat-db"));
+    e.ok(&["env", "protect", "uat", "--team"], None);
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"pazz --env uat run --no-mask -- sh -c 'echo got=$DB_URL' > $OUT/run 2>&1
+pazz env ls >> $OUT/run 2>&1"#,
+    );
+    let r = launch(&e, &bin, &["claude"]);
+    assert!(r.ok, "{}", r.err);
+    let run = read(out.join("run"));
+    assert!(!run.contains("uat-db") && run.contains("refused  uat"), "{run}");
+}
+
+#[test]
 fn the_config_stays_private_without_a_default_vault() {
     let e = Env::new();
     e.ok(&["init", "--vault", "work"], Some("passphrase-123\npassphrase-123\n"));

@@ -87,7 +87,7 @@ pub enum Cmd {
     },
     /// Environments: per-directory defaults and which ones agents may never use
     #[command(
-        after_help = "Layout: shared values (no @env) reach every environment and agents, so keep them dev-grade.\nA credential goes in the most sensitive environment it can reach: one that can touch prod\ngoes in @prod (`pazz --env prod insert NAME`), even if dev uses it too. Protected by default:\nprod, production, live; protect any other with real data or systems (`pazz env protect uat`).\nSee docs/environments.md."
+        after_help = "Layout: shared values (no @env) reach every environment and agents, so keep them dev-grade.\nA credential goes in the most sensitive environment it can reach: one that can touch prod\ngoes in @prod (`pazz --env prod insert NAME`), even if dev uses it too. Protected by default:\nprod, production, live; protect any other with real data or systems, for the whole team with\n`pazz env protect uat --team`. Protected keeps agents out; to keep people out of prod too, give it\nits own readers: `pazz init -p @prod -r <key>`. For agents debugging prod, a read-only credential\nin an open environment (`--env prod-ro`). See docs/environments.md."
     )]
     Env {
         #[command(subcommand)]
@@ -461,9 +461,19 @@ pub enum EnvCmd {
     /// Defaults, protected environments, and environments present in this vault
     Ls,
     /// Agents may never use this environment
-    Protect { env: String },
+    Protect {
+        env: String,
+        /// For everyone who uses this vault: a signed change teammates review at their next sync
+        #[arg(long)]
+        team: bool,
+    },
     /// Let agents use this environment again
-    Unprotect { env: String },
+    Unprotect {
+        env: String,
+        /// For everyone who uses this vault (the vault's own list)
+        #[arg(long)]
+        team: bool,
+    },
 }
 
 #[derive(Subcommand)]

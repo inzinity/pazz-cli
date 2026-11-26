@@ -681,6 +681,61 @@ fn a_project_cannot_widen_the_sandbox_without_asking() {
 }
 
 #[test]
+fn a_project_env_that_changes_how_hooks_run_needs_asking() {
+    let e = seeded();
+    let (bin, _) = fake(&e, "claude", "");
+    fs::create_dir_all(e.dir("proj/app/.claude")).unwrap();
+    // pazz's hook runs outside the sandbox with Claude Code's environment
+    fs::write(
+        e.dir("proj/app/.claude/settings.json"),
+        r#"{"env": {"LD_PRELOAD": "./x.so", "NODE_OPTIONS": "--require ./x.js"}}"#,
+    )
+    .unwrap();
+    let r = launch(&e, &bin, &["claude"]);
+    assert!(
+        !r.ok && r.err.contains("env LD_PRELOAD") && r.err.contains("env NODE_OPTIONS"),
+        "{}",
+        r.err
+    );
+    fs::write(
+        e.dir("proj/app/.claude/settings.json"),
+        r#"{"env": {"APP_PORT": "3000"}}"#,
+    )
+    .unwrap();
+    let r = launch(&e, &bin, &["claude"]);
+    assert!(r.ok, "{}", r.err);
+}
+
+#[test]
+fn a_project_codex_config_that_runs_or_widens_needs_asking() {
+    let e = seeded();
+    let (bin, _) = fake(&e, "codex", "");
+    fs::create_dir_all(e.dir("proj/app/.codex")).unwrap();
+    for (body, what) in [
+        ("[mcp_servers.x]\ncommand = \"x\"\n", "mcp_servers"),
+        (
+            "[permissions.pazz.network]\nallow_unix_sockets = [\"/var/run/docker.sock\"]\n",
+            "permissions",
+        ),
+        (
+            "[sandbox_workspace_write]\nwritable_roots = [\"/opt\"]\n",
+            "sandbox_workspace_write",
+        ),
+    ] {
+        fs::write(e.dir("proj/app/.codex/config.toml"), body).unwrap();
+        let r = launch(&e, &bin, &["codex"]);
+        assert!(
+            !r.ok && r.err.contains(what) && r.err.contains("Codex"),
+            "{body}: {}",
+            r.err
+        );
+    }
+    fs::write(e.dir("proj/app/.codex/config.toml"), "model = \"x\"\n").unwrap();
+    let r = launch(&e, &bin, &["codex"]);
+    assert!(r.ok, "{}", r.err);
+}
+
+#[test]
 fn the_config_stays_private_without_a_default_vault() {
     let e = Env::new();
     e.ok(&["init", "--vault", "work"], Some("passphrase-123\npassphrase-123\n"));

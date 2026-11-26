@@ -467,3 +467,28 @@ fn a_clone_never_follows_a_symlinked_public_key() {
     assert!(!r.ok && r.err.contains("symlink"), "{}", r.err);
     assert!(!c.store().exists());
 }
+
+#[test]
+fn the_vaults_protected_environments_reach_every_machine_and_shrink_only_once_trusted() {
+    let (a, bare) = machine_a();
+    let b = machine_b(&bare);
+    a.ok(&["env", "protect", "uat", "--team"], None);
+    a.ok(&["sync"], None);
+    // a trust change like the signers: reviewed, never taken in silently
+    let err = b.fail(&["sync"], None);
+    assert!(err.contains("changes who can read"), "{err}");
+    b.ok(&["git", "pull", "-q"], None);
+    b.ok(&["trust", "--yes"], None);
+    assert!(
+        b.ok(&["env", "ls"], None)
+            .contains("using vault default: prod, production, live, uat")
+    );
+    // whoever can push drops it: it still counts on b until someone there trusts the change
+    let t = attacker(&bare);
+    let r = t.path().join("r");
+    fs::write(r.join(".pazz-protected"), "prod\nproduction\nlive\n").unwrap();
+    git(&r, &["commit", "-qam", "open uat"]);
+    git(&r, &["push", "-q"]);
+    b.ok(&["git", "pull", "-q"], None);
+    assert!(b.ok(&["env", "ls"], None).contains("uat"));
+}

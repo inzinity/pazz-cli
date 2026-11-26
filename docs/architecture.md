@@ -111,7 +111,7 @@ This is the default git vault. A backend vault keeps values elsewhere ([Backend 
 
 - **Confidentiality** comes from age: X25519 recipients, ChaCha20-Poly1305.
 - **Integrity** comes from the manifest. It lists the SHA-256 of every entry and its metadata, plus a version clock per device, and is signed with a key derived from your age key.
-- **Trust changes are pinned.** Each machine pins a digest of the recipients and signers files and the root `.gitattributes`. A change from outside stops pazz until you review it with `pazz trust`.
+- **Trust changes are pinned.** Each machine pins a digest of the recipients and signers files and the root `.gitattributes` and `.pazz-protected`. A change from outside stops pazz until you review it with `pazz trust`.
 - **What's visible:** names, directory layout, keywords, descriptions and sizes are plaintext to anyone with the repo. Values are not.
 
 ## Keys

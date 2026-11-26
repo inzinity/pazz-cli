@@ -125,6 +125,11 @@ fn private_dirs(v: &Vault) {
     }
 }
 
+/// The selected vault, if a command has selected one yet.
+pub fn selected() -> Option<Vault> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub fn current() -> Vault {
     CURRENT.lock().unwrap().clone().expect("vault not selected")
 }

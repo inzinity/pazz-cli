@@ -231,7 +231,7 @@ pazz codex --allow-env dev --allow-env test
 pazz claude --allow-protected prod               # prod values for this session; never changed; you approve each release
 ```
 
-It ends with the session, unlike `pazz env unprotect prod`, which stays until you protect it again.
+It ends with the session, unlike `pazz env unprotect prod --team`, which stays until you protect it again.
 
 **Approve each release**
 

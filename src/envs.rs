@@ -29,10 +29,28 @@ pub fn validate(e: &str) -> Result<()> {
     crate::vault::check_name(e, "environment", 32)
 }
 
+/// Yours (the defaults, or what you set with `pazz env protect`) and, once a vault is selected, the
+/// vault's own list, which binds everyone who uses it.
 pub fn protected(cfg: &vault::Config) -> Vec<String> {
+    let mut list = local_protected(cfg);
+    if vault::selected().is_some() {
+        for e in crate::store::vault_protected() {
+            if !list.contains(&e) {
+                list.push(e);
+            }
+        }
+    }
+    list
+}
+
+pub fn local_protected(cfg: &vault::Config) -> Vec<String> {
     cfg.protected_envs
         .clone()
         .unwrap_or_else(|| DEFAULT_PROTECTED.iter().map(|s| s.to_string()).collect())
+}
+
+pub fn defaults() -> Vec<String> {
+    DEFAULT_PROTECTED.iter().map(|s| s.to_string()).collect()
 }
 
 pub fn is_protected(e: &str) -> bool {

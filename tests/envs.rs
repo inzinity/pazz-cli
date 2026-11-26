@@ -134,6 +134,13 @@ fn protection_is_configurable_but_only_by_humans() {
     e.ok(&["env", "protect", "staging"], None);
     e.ok(&["--env", "staging", "insert", "db-url"], Some("stg"));
     assert!(!agent_sees(&e, &["--env", "staging"], "stg"));
+    // a new vault keeps production from agents for everyone who uses it: no one opens it on
+    // their own machine alone
+    let r = pz(&e, &["env", "unprotect", "prod"], &[]);
+    assert!(!r.ok && r.err.contains("--team"), "{}", r.err);
+    assert!(!agent_sees(&e, &["--env", "prod"], "prod-db"));
+    assert!(!pz(&e, &["env", "unprotect", "prod", "--team"], AGENT).ok);
+    e.ok(&["env", "unprotect", "prod", "--team"], None);
     e.ok(&["env", "unprotect", "prod"], None);
     assert!(agent_sees(&e, &["--env", "prod"], "prod-db"));
 }

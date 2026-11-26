@@ -44,6 +44,18 @@ pub fn scope_cmd(cmd: ScopeCmd) -> Result<()> {
     vault::save(&cfg)
 }
 
+/// `--team` changes the vault's own list, which only a git vault keeps.
+fn team_vault() -> Result<()> {
+    vault::use_vault(vault::resolve(None, false)?);
+    if store::on_backend() {
+        bail!(
+            "vault {} is in another store, which keeps no pazz policy; protect it on this machine (without --team)",
+            vault::current().name
+        );
+    }
+    Ok(())
+}
+
 pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
     let mut cfg = vault::load()?;
     let here = |p: Option<std::path::PathBuf>| -> Result<std::path::PathBuf> {
@@ -54,9 +66,24 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             for d in &cfg.envdefault {
                 println!("default {} -> {}", d.path, d.env);
             }
-            println!("protected from agents: {}", envs::protected(&cfg).join(", "));
+            println!("protected on this machine: {}", envs::local_protected(&cfg).join(", "));
             if let Ok(v) = vault::resolve(None, false) {
                 vault::use_vault(v);
+                if !store::on_backend() {
+                    let team = store::vault_protected();
+                    if team.is_empty() {
+                        println!(
+                            "protected for everyone using vault {}: none (`pazz env protect <env> --team`)",
+                            vault::current().name
+                        );
+                    } else {
+                        println!(
+                            "protected for everyone using vault {}: {}",
+                            vault::current().name,
+                            team.join(", ")
+                        );
+                    }
+                }
                 let mut seen: Vec<&str> = Vec::new();
                 let all = store::all_secrets("");
                 for p in &all {
@@ -85,7 +112,36 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             let p = here(path)?;
             cfg.envdefault.retain(|d| std::path::Path::new(&d.path) != p);
         }
-        EnvCmd::Protect { env } => {
+        EnvCmd::Protect { env, team: true } => {
+            guard::require_human("env protect")?;
+            envs::validate(&env)?;
+            team_vault()?;
+            let mut list = store::vault_protected();
+            if !list.contains(&env) {
+                list.push(env.clone());
+            }
+            store::set_vault_protected(&list)?;
+            store::commit(&format!("protect {env} for everyone"));
+            eprintln!(
+                "{env} is protected for everyone using vault {}; push it with `pazz sync`",
+                vault::current().name
+            );
+            return Ok(());
+        }
+        EnvCmd::Unprotect { env, team: true } => {
+            guard::require_human("env unprotect")?;
+            team_vault()?;
+            let mut list = store::vault_protected();
+            list.retain(|e| *e != env);
+            store::set_vault_protected(&list)?;
+            store::commit(&format!("unprotect {env} for everyone"));
+            eprintln!(
+                "{env} is no longer protected by vault {}'s policy; teammates review the change with `pazz trust` at their next sync",
+                vault::current().name
+            );
+            return Ok(());
+        }
+        EnvCmd::Protect { env, .. } => {
             guard::require_human("env protect")?;
             envs::validate(&env)?;
             let mut list = envs::protected(&cfg);
@@ -94,8 +150,17 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             }
             cfg.protected_envs = Some(list);
         }
-        EnvCmd::Unprotect { env } => {
+        EnvCmd::Unprotect { env, .. } => {
             guard::require_human("env unprotect")?;
+            if let Ok(v) = vault::resolve(None, false) {
+                vault::use_vault(v);
+                if store::vault_protected().contains(&env) {
+                    bail!(
+                        "{env} is protected for everyone using vault {} (its .pazz-protected); `pazz env unprotect {env} --team` changes that, and teammates review it",
+                        vault::current().name
+                    );
+                }
+            }
             let mut list = envs::protected(&cfg);
             list.retain(|e| *e != env);
             cfg.protected_envs = Some(list);
@@ -347,6 +412,11 @@ pub fn init(
     store::write_private(
         &dir.join(store::SIGNERS),
         (crypto::signer_public(&id) + "\n").as_bytes(),
+    )?;
+    // production is kept from agents for everyone who will use this vault, not only on this machine
+    store::write_private(
+        &dir.join(store::PROTECTED),
+        (envs::defaults().join("\n") + "\n").as_bytes(),
     )?;
     if !dir.join(".git").exists() {
         store::git(&["init", "-q", "-b", "main"])?;

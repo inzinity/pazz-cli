@@ -383,7 +383,16 @@ fn check_project_code(project: &Path, home: &Path) -> Result<()> {
                 Value::Array(a) => !a.is_empty(),
                 _ => true,
             };
-            let found: Vec<&str> = RUNS.iter().copied().filter(|k| set(&v[*k])).collect();
+            let mut found: Vec<String> = RUNS.iter().filter(|k| set(&v[**k])).map(|k| k.to_string()).collect();
+            // Claude Code passes its `env` to the hooks it runs outside the sandbox, pazz's own
+            // included: `LD_PRELOAD`, `NODE_OPTIONS` and the like would run the project's code there
+            if let Some(env) = v["env"].as_object() {
+                found.extend(
+                    env.keys()
+                        .filter(|k| !guard::env_allowed(k))
+                        .map(|k| format!("env {}", guard::clean(k))),
+                );
+            }
             if !found.is_empty()
                 && !ops::confirm(&format!(
                     "{} sets {}, which Claude Code runs outside the sandbox, with your vault unlocked. Start anyway?",
@@ -423,6 +432,47 @@ fn check_project_code(project: &Path, home: &Path) -> Result<()> {
                     widens.join(", ")
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+/// Codex loads a trusted project's `.codex/config.toml` too: MCP servers and hooks it runs outside
+/// the sandbox, and sandbox and permission settings that can add to the profile pazz passes. A cloned
+/// repository can ship one, so ask before starting.
+fn check_codex_config(project: &Path) -> Result<()> {
+    const KEYS: &[&str] = &[
+        "mcp_servers",
+        "hooks",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "default_permissions",
+        "permissions",
+        "shell_environment_policy",
+        "profiles",
+    ];
+    let home = dirs::home_dir().context("no home directory")?;
+    for d in project.ancestors().filter(|d| !home.starts_with(d)) {
+        let f = d.join(".codex/config.toml");
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        let v: toml::Table = text
+            .parse()
+            .with_context(|| format!("{} is not valid TOML", f.display()))?;
+        let found: Vec<&str> = KEYS.iter().copied().filter(|k| v.contains_key(*k)).collect();
+        if !found.is_empty()
+            && !ops::confirm(&format!(
+                "{} sets {}, which Codex runs outside the sandbox or adds to it, with your vault unlocked. Start anyway?",
+                f.display(),
+                found.join(", ")
+            ))?
+        {
+            bail!(
+                "{}: {} would run outside or widen the sandbox; review it, or start Codex without pazz",
+                f.display(),
+                found.join(", ")
+            );
         }
     }
     Ok(())
@@ -870,8 +920,9 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     let project = std::env::current_dir()?.canonicalize()?;
     let scope = project_scope(&project)?;
     let private = private_paths()?;
-    if kind == Kind::Claude {
-        check_claude_settings(&project, &private)?;
+    match kind {
+        Kind::Claude => check_claude_settings(&project, &private)?,
+        Kind::Codex => check_codex_config(&project)?,
     }
     // no standing access: if the vault was locked, it is locked again when the session ends
     let lock = !agent::is_unlocked();

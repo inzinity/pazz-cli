@@ -147,7 +147,7 @@ It refuses to start if any of them:
 - allows reads or writes inside the vault or pazz's config;
 - (managed settings only) disables the sandbox.
 
-It asks you first if the project's own settings or `.mcp.json` (in the starting directory or a parent below your home) define hooks, a status line, credential helpers or MCP servers: Claude Code runs those outside the sandbox, as you, while the vault is unlocked. It also asks if they set anything under `sandbox` or `permissions.additionalDirectories`, which Claude Code adds to pazz's sandbox (more writable paths, sockets, hosts).
+It asks you first if the project's own settings or `.mcp.json` (in the starting directory or a parent below your home) define hooks, a status line, credential helpers or MCP servers: Claude Code runs those outside the sandbox, as you, while the vault is unlocked. It also asks if they set anything under `sandbox` or `permissions.additionalDirectories`, which Claude Code adds to pazz's sandbox (more writable paths, sockets, hosts), or an `env` name that changes how programs run (`LD_PRELOAD`, `NODE_OPTIONS`), which reaches the hooks outside it.
 
 It also refuses `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` and `--permission-mode bypassPermissions` after `--`.
 
@@ -185,6 +185,8 @@ pazz passes `-c` overrides:
 | `hooks.PreToolUse`, `hooks.UserPromptSubmit` | `pazz hook` (Codex runs hooks only after you trust them; see below) |
 
 pazz refuses `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, `--dangerously-bypass-hook-trust`, `--sandbox`, `--profile`, and `-c` overrides of `sandbox*`, `default_permissions`, `permissions.*`, `shell_environment_policy` and `hooks` after `--`.
+
+A trusted project's own `.codex/config.toml` is loaded by Codex too, so pazz asks first if it sets `mcp_servers` or `hooks` (run outside the sandbox) or `sandbox_mode`, `sandbox_workspace_write`, `default_permissions`, `permissions`, `shell_environment_policy` or `profiles` (can add to pazz's profile).
 
 For `exec`, `review`, `resume` and `fork`, pazz puts the overrides after the subcommand. Codex 0.159 silently drops every top-level `-c` as soon as the subcommand has a `-c` of its own, which would leave the agent in Codex's default sandbox. Check the `sandbox:` line Codex prints at startup: it should say `(network access enabled)`, not `[workdir, /tmp, $TMPDIR]`.
 

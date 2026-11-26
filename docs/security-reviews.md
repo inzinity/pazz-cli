@@ -17,6 +17,8 @@ Scope: everything on `main`, in four areas (placeholders and broker; sandboxed s
 | A `pazz.toml` swapped between being read and being checked passed the review with the other content | medium | one read for both |
 | A backend store failing `meta-get` read as empty metadata, which an agent's `pazz tag` wrote back, stripping a secret's hosts so later runs released the value instead of a placeholder | medium | metadata reads that feed a write or release fail closed |
 | An agent could overwrite a backend value through a second name the store doesn't list (`@development/KEY` in Himitsu, another case on a case-insensitive store) | medium | helper refuses `@<base>`; agent writes compared without case |
+| A project's `.codex/config.toml` could add MCP servers, hooks or sandbox settings to `pazz codex` without a prompt | medium | asked at the terminal |
+| A project's Claude `env` could set `LD_PRELOAD` or `NODE_OPTIONS` for the hooks Claude Code runs outside the sandbox | medium | asked at the terminal |
 | The config directory was readable in the sandbox when no vault is named `default` | low-medium | always denied |
 | The broker forwarded request chunk extensions and trailers as sent, so a bare LF in them reached the host | low | chunk sizes rewritten, extensions and trailers dropped |
 | A response in `Transfer-Encoding: gzip` (or `gzip, chunked`) passed compressed and unmasked | low | refused |

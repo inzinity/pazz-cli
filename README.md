@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="#license"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue"></a>
-  <img alt="Platforms: macOS, Linux, WSL2" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20WSL2-555">
+  <a href="docs/compatibility.md"><img alt="Platforms: macOS, Linux, WSL2, Windows (partial)" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20WSL2%20%7C%20Windows%20(partial)-555"></a>
   <img alt="Status: pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-orange">
   <a href="https://github.com/inzinity/pazz-cli/releases"><img alt="Release" src="https://img.shields.io/github/v/release/inzinity/pazz-cli?include_prereleases&sort=semver"></a>
 </p>
@@ -134,6 +134,8 @@ curl -fsSL https://raw.githubusercontent.com/inzinity/pazz-cli/main/scripts/inst
 brew install inzinity/tap/pazz                                                                # Homebrew
 cargo install --git https://github.com/inzinity/pazz-cli                                      # from source (Rust 1.88+)
 ```
+
+Native Windows has no installer or Homebrew build: use `cargo install` with the MSVC toolchain. It runs the vault, git sync, `run` and `scan`, not sandboxed agents ([details](docs/compatibility.md#native-windows-detail)).
 
 The installer picks the right build, checks its SHA-256 and installs to `~/.local/bin` (`PAZZ_INSTALL_DIR` changes that, `PAZZ_VERSION=vX.Y.Z` picks a release). Releases are GitHub pre-releases plus a Homebrew tap; pazz isn't on crates.io. Every archive carries a build-provenance attestation ([verifying a download](docs/RELEASING.md#verifying-a-download)).
 

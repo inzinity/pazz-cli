@@ -175,6 +175,7 @@ What the manifest guarantees:
 - **Pinned signers.** It verifies the manifest with the signer keys in its token, not with the checked-out `.pazz-signers`. A checkout it can't verify, with its manifest deleted, or missing a signed entry of its folder stops it with an error; it never looks like an empty or smaller folder. Removing a signer does not reach existing tokens: re-issue them.
 - **Made by a human.** `deploy add` and `deploy rm` require a human. The token is written once to a new 0600 file, or printed only to a terminal.
 - **Revocation.** `deploy rm` removes the key from every recipients file and re-encrypts, then lists the values to rotate.
+- **Refresh.** `deploy serve --refresh` moves its checkout only to a fetched state whose manifest the token's signers signed and that covers the version it serves, under a lock that requests hold while answered; anything else is logged and the current checkout kept.
 
 ### Vaults in another store (`pazz vault add --backend`)
 - **The store owns values and their integrity.** pazz's manifest, recipients, trust pin and rollback checks apply to its git vaults only; a backend vault relies on the store's access control, versioning and audit log. Anyone who can write to the store's path can change what pazz releases.

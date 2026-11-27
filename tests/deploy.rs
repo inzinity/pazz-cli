@@ -436,3 +436,84 @@ fn a_token_file_that_cant_be_written_leaves_no_deployment_behind() {
     assert!(err.contains("can't create"), "{err}");
     assert!(!e.ok(&["deploy", "ls"], None).contains("app-prod"));
 }
+
+#[test]
+fn a_refreshing_sidecar_serves_rotated_values_but_never_an_older_or_unsigned_state() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    let sock = m.rt.join("broker.sock");
+    let mut sidecar = Command::new(env!("CARGO_BIN_EXE_pazz"))
+        .args(["deploy", "serve", "--socket", sock.to_str().unwrap(), "--refresh", "1s"])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", &m.home)
+        .env("XDG_RUNTIME_DIR", &m.rt)
+        .env("PAZZ_DIR", &m.vault)
+        .env("PAZZ_DEPLOY_FILE", &token)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let t = Instant::now();
+    while !sock.exists() {
+        assert!(t.elapsed() < Duration::from_secs(10), "sidecar did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // agents can't unmask: compare inside the command
+    let serves = |want: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_pazz"))
+            .args([
+                "run",
+                "--",
+                "sh",
+                "-c",
+                &format!("[ \"$DB_URL\" = '{want}' ] && echo match"),
+            ])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", "/nonexistent")
+            .env("PAZZ_BROKER", &sock)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).contains("match")
+    };
+    let wait_for = |want: &str| {
+        let t = Instant::now();
+        while !serves(want) {
+            assert!(t.elapsed() < Duration::from_secs(15), "never served {want}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    assert!(serves("prod-db"));
+    // rotated in the vault: the running deployment picks it up, no restart
+    e.ok(&["--env", "prod", "insert", "-f", "db-url"], Some("prod-db-2"));
+    wait_for("prod-db-2");
+    // whoever can push serves the earlier state again: refused, the rotated value stays
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(e.store())
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    git(&["reset", "-q", "--hard", "HEAD~1"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(serves("prod-db-2"));
+    // or a change no signer made: refused too
+    git(&["reset", "-q", "--hard", "ORIG_HEAD"]);
+    std::fs::write(e.store().join("proj/app/@prod/db-url.age"), b"forged").unwrap();
+    git(&["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qam", "forge"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(serves("prod-db-2"));
+    let _ = sidecar.kill();
+    let log = String::from_utf8_lossy(&sidecar.wait_with_output().unwrap().stderr).to_string();
+    assert!(
+        log.contains("serving the vault repo as it is now") && log.contains("rolled back"),
+        "{log}"
+    );
+}

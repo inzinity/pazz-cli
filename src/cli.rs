@@ -553,6 +553,11 @@ pub enum DeployCmd {
         /// Only answer these uids (default: anyone who can reach the socket)
         #[arg(long = "for")]
         users: Vec<String>,
+        /// Pull the vault repo this often (`90s`, `5m`; a bare number is minutes) and serve the new
+        /// state once it verifies, so rotated secrets reach a running deployment. The checkout must
+        /// be a git clone the sidecar can write
+        #[arg(long, value_name = "INTERVAL", value_parser = parse_interval)]
+        refresh: Option<std::time::Duration>,
     },
     /// In the deployment: run a command with the folder's secrets, e.g. a CI step
     Run {
@@ -603,4 +608,15 @@ pub enum VaultCmd {
     Ls,
     /// Forget a vault (its repo and identity files are left in place)
     Rm { name: String },
+}
+
+fn parse_interval(s: &str) -> Result<std::time::Duration, String> {
+    let (n, unit) = match s.strip_suffix('s') {
+        Some(n) => (n, 1),
+        None => (s.strip_suffix('m').unwrap_or(s), 60),
+    };
+    match n.parse::<u64>() {
+        Ok(n) if n > 0 => Ok(std::time::Duration::from_secs(n * unit)),
+        _ => Err(format!("{s:?} is not an interval such as 90s or 5m")),
+    }
 }

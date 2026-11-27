@@ -275,6 +275,17 @@ pub fn folder_recipients(folder: &str) -> Result<(PathBuf, String)> {
     }
 }
 
+/// The folder whose recipients file applies to `folder`, and how many member keys it lists.
+pub fn readers_of(folder: &str) -> Result<(String, usize)> {
+    let (f, text) = folder_recipients(folder)?;
+    let dir = f
+        .parent()
+        .and_then(|d| d.strip_prefix(store_dir()).ok())
+        .map(slash)
+        .unwrap_or_default();
+    Ok((dir, parse_recipients(&text).0.len()))
+}
+
 /// Gives `folder` its own recipients file with `text` and re-encrypts everything under it that
 /// uses that file. Decrypts first, so the change can't lock anyone out midway.
 pub fn set_folder_recipients(folder: &str, text: &str) -> Result<()> {

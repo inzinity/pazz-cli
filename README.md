@@ -409,7 +409,7 @@ rm key.txt
 | `run [--only NAME…] [--no-mask] -- CMD` | run with the scope's secrets (or only those named) as env vars, output masked |
 | `scan [PATH…] [--staged] [--agents]` | find stored values in files, commits about to happen, agent transcripts |
 | `history NAME [--restore COMMIT]`, `log [-n N]` | versions of a secret, or put back a signed earlier one; agent and container activity |
-| `doctor` | check the vault, this directory and the agents' setup |
+| `doctor` | check the vault, this directory and the agents' setup; for protected environments, who besides their own readers can decrypt them and which values are due for rotation |
 | `--env ENV` (any command), `env set/unset/ls/protect/unprotect [--team]` | environments; `--team` changes the vault's own protected list |
 | `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; verified sync |
 | `autosync on [--every MIN]`, `autosync off`, `autosync status` | sync every vault in the background |

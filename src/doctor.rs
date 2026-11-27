@@ -74,6 +74,7 @@ pub fn doctor() -> Result<()> {
             },
             Err(e) => r.fail(&format!("{e:#}")),
         }
+        audit_protected(&r);
     }
     let today = store::today();
     for s in store::all_secrets("") {
@@ -199,6 +200,68 @@ pub fn doctor() -> Result<()> {
         );
     }
     finish(r)
+}
+
+/// Unchanged this long, a value in a protected environment is due for rotation.
+const STALE_DAYS: i64 = 180;
+
+/// What an auditor asks of production: who besides its operators can decrypt it, and when its
+/// values were last rotated.
+fn audit_protected(r: &Report) {
+    let protected = envs::protected(&vault::load().unwrap_or_default());
+    let in_protected = |s: &str| {
+        envs::of_path(s)
+            .filter(|e| protected.iter().any(|p| p == e))
+            .map(String::from)
+    };
+    let mut folders: Vec<String> = Vec::new();
+    for s in store::all_secrets("") {
+        if in_protected(&s).is_some()
+            && let Some((dir, _)) = s.rsplit_once('/')
+            && !folders.iter().any(|f| f == dir)
+        {
+            folders.push(dir.to_string());
+        }
+    }
+    for f in &folders {
+        if let Ok((from, n)) = store::readers_of(f)
+            && from != *f
+            && n > 1
+        {
+            r.warn(&format!(
+                "{} can be decrypted by all {n} keys that read {}: protection keeps agents out, not people; to limit it: `pazz init -p /{} -r <key> …`",
+                guard::clean(f),
+                if from.is_empty() { "the vault".to_string() } else { guard::clean(&from) },
+                guard::clean(f)
+            ));
+        }
+    }
+    // newest change per entry, from one pass over history
+    let log = crate::admin::git_out(&["log", "--format=%x00%ct", "--name-only"]).unwrap_or_default();
+    let mut changed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    let mut when = 0;
+    for l in log.lines() {
+        if let Some(t) = l.strip_prefix('\0') {
+            when = t.parse::<i64>().unwrap_or(0) / 86400;
+        } else if let Some(p) = l.strip_suffix(".age") {
+            changed.entry(p.to_string()).or_insert(when);
+        }
+    }
+    let today = store::today();
+    for s in store::all_secrets("") {
+        let Some(e) = in_protected(&s) else { continue };
+        if !store::read_meta(&s).expires.is_empty() {
+            continue;
+        }
+        if let Some(days) = changed.get(&s).map(|d| today - d)
+            && days > STALE_DAYS
+        {
+            r.warn(&format!(
+                "{} ({e}) unchanged for {days} days: rotate it, or record when it runs out with `pazz tag --expires`",
+                guard::clean(&s)
+            ));
+        }
+    }
 }
 
 fn finish(r: Report) -> Result<()> {

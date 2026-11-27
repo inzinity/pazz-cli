@@ -151,6 +151,37 @@ So rotate with overlap: create the new credential, store it (`pazz --env prod in
 
 A vault in another store (HashiCorp Vault, Himitsu) can't be deployed with `pazz deploy` yet; a deployment there uses the store's own client and credentials.
 
+## Running a fleet
+
+pazz suits many deployments, across sites and regions, running off one central vault repo:
+
+```mermaid
+flowchart LR
+    you["You: rotate, pazz sync"] --> repo[("Vault repo")]
+    repo --> mirror[("Read-only mirror<br/>(optional, near the sites)")]
+    mirror -- "deploy serve --refresh" --> s1["Site 1: sidecar → agents"]
+    mirror -- "deploy serve --refresh" --> s2["Site 2: sidecar → agents"]
+    mirror -- "deploy serve --refresh" --> s3["Site N: sidecar → agents"]
+```
+
+What you get:
+
+- **One source of truth.** Change a secret once and `pazz sync`; every sidecar with `--refresh` serves the new value within its interval, without a restart.
+- **Each site runs off its own copy.** A site that can't reach the repo keeps serving the last state it verified; a failed refresh changes nothing.
+- **The repo isn't trusted.** Each site checks the signed manifest against the signers pinned in its token, so whoever can push can't inject a value, roll a site back, or sign themselves in.
+- **Least privilege per site.** A token reads one folder (`@prod`, or a folder per region), can't write, and expires; `pazz deploy rm` cuts one off.
+
+What to plan for:
+
+1. **Restarts.** A long-running process keeps the values it started with. Agents that call `pazz run` per task pick up a rotation by themselves; restart long-running services after one (pazz doesn't signal changes).
+2. **Pull load.** Thousands of sites fetching from GitHub every few minutes can hit its rate limits. Use a longer interval, or a read-only mirror near the sites.
+3. **Tokens.** One token per role is simple, but one leak means rotating what that role reads. One per site lets you cut off a single site, but each `deploy add` re-encrypts the folder, and the folder's readers grow with the fleet. Tokens expire after 90 days by default: automate renewal, or choose `--days 0` knowingly.
+4. **Repo access.** Every site needs read access to the repo. Values stay encrypted, but names and structure are visible to whoever holds that access.
+5. **Logs.** Each sidecar logs releases (names, never values) locally; ship them to your logging system for one audit trail.
+6. **Maturity.** pazz is pre-1.0 and not yet independently audited, and the deployment path is verified with containers and `podman kube play`, not yet on a real cluster. Pilot it on a few sites of your real infrastructure first.
+
+For very large fleets, or where credentials should be short-lived and issued per session (dynamic database users), a secrets server built for fleets, such as HashiCorp Vault, is the usual choice; deployments from a vault in another store aren't supported by pazz yet.
+
 ## Security notes
 
 - **The token is a key.** Anyone with the token and a checkout can read that folder. Keep it in your platform's secret store, never in images or repos. If it leaks, `pazz deploy rm` it, issue a new one, and rotate the values.

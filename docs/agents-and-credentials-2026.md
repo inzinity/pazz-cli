@@ -89,7 +89,7 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 In the order they'd add most:
 1. **An independent security audit.** [AUDIT.md](AUDIT.md) is the package.
 2. **Placeholders in dev containers.** Carry the placeholder proxy over the container relay, so containers stop receiving host-tagged values.
-3. **More databases as placeholders.** The broker logs in for the agent, as it does for Postgres: first MySQL and MariaDB, then SQL Server (SQL logins over TDS, with its encryption; Microsoft Entra ID tokens if needed) ([#31](https://github.com/inzinity/pazz-cli/issues/31)).
+3. **More databases as placeholders.** The broker logs in for the agent, as it does for Postgres: first MySQL and MariaDB, then SQL Server (SQL logins over TDS, with its encryption; Microsoft Entra ID tokens if needed) ([#7](https://github.com/inzinity/pazz-cli/issues/7)).
 4. **AWS everywhere.** AWS requests re-signed by pazz's broker, not only by Claude Code.
 5. **Touch ID for approvals.** `--confirm` asks in a dialog today; a biometric check would make an approval impossible to fake from the desktop.
 

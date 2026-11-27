@@ -349,6 +349,9 @@ type Conn = Stream;
 fn handle(mut conn: Conn, identity: &x25519::Identity, deadline: SystemTime) -> Result<()> {
     #[cfg(unix)]
     if crate::peer::sandboxed(&conn) {
+        // read the request first: closing with it unread makes Linux reset the connection, and the
+        // caller would lose this answer and fall back to asking for a passphrase
+        let _ = BufReader::new((&mut conn).take(MAX_REQUEST)).read_line(&mut String::new());
         conn.write_all(
             b"{\"ok\":false,\"err\":\"the unlocked key is not available inside a sandbox; start the agent with `pazz claude` or `pazz codex`\"}\n",
         )?;

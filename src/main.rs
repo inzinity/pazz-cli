@@ -98,8 +98,8 @@ fn run() -> Result<()> {
     match &cli.cmd {
         Some(Cmd::Relay { socket }) => return container::relay(socket.clone()),
         Some(Cmd::Deploy {
-            cmd: DeployCmd::Serve { socket, users },
-        }) => return deploy::serve(socket, users),
+            cmd: DeployCmd::Serve { socket, users, refresh },
+        }) => return deploy::serve(socket, users, *refresh),
         Some(Cmd::Deploy {
             cmd: DeployCmd::Run { cmd },
         }) => return deploy::run(cmd),

@@ -81,7 +81,7 @@ spec:
   containers:
     - name: pazz
       image: your-registry/pazz:0.1                  # any image with the pazz binary
-      args: ["deploy", "serve", "--socket", "/run/pazz/broker.sock"]
+      args: ["deploy", "serve", "--socket", "/run/pazz/broker.sock"]   # add "--refresh", "5m" to follow rotations (and drop readOnly below)
       env:
         - { name: PAZZ_DIR, value: /vault }
         - { name: PAZZ_DEPLOY_FILE, value: /secrets/token }
@@ -140,11 +140,23 @@ pazz deploy add myapp-prod-2 --path @prod --out new.token # re-issue under a new
 
 After `rm`, run `pazz sync` and rotate the values the deployment could read. Revoking stops it reading the *current* vault, but it may have kept copies of values it already read.
 
+## Keeping a deployment current
+
+When you rotate a secret in the vault, a deployment gets the new value only once two things have happened:
+
+1. **Its checkout has the new state.** A checkout cloned once, when the pod starts, keeps serving what it had. `pazz deploy serve --refresh 5m` pulls the vault repo itself (`90s`, `5m`; a bare number is minutes). It moves to the new state only if the token's signers signed its manifest and it is no older than the state it serves, so whoever can push can't hand a running deployment an earlier state or an unsigned change; a refused update is logged, and the sidecar keeps serving what it had. For this, the checkout must be a git clone that the sidecar can write and fetch with read-only credentials (in the Kubernetes example, drop `readOnly: true` from the sidecar's `vault` mount). Without `--refresh`, restart the deployment, or run Kubernetes' git-sync next to it.
+2. **The process asks again.** The sidecar reads its checkout on every request, so each new `pazz run` gets the current value. A long-running process started once with `pazz run -- node server.js` keeps the values it started with until it restarts. Work that runs `pazz run` per task (an order, a batch of records) picks up the new value on its next task.
+
+So rotate with overlap: create the new credential, store it (`pazz --env prod insert -f stripe-key`), `pazz sync`, wait for the refresh interval or restart long-running processes, and only then revoke the old credential at the provider. Most providers allow two active keys for exactly this.
+
+A vault in another store (HashiCorp Vault, Himitsu) can't be deployed with `pazz deploy` yet; a deployment there uses the store's own client and credentials.
+
 ## Security notes
 
 - **The token is a key.** Anyone with the token and a checkout can read that folder. Keep it in your platform's secret store, never in images or repos. If it leaks, `pazz deploy rm` it, issue a new one, and rotate the values.
 - **Pinned signers.** A deployment verifies the vault with the signer keys in its token, not with the repo's `.pazz-signers`. Someone who can push to the vault repo can't sign in a key of their own. They can still delete the repo, or stop it updating; a checkout missing a signed entry of the folder stops the deployment with an error. **After removing a signer, re-issue every token**: a token keeps trusting the signers it was issued with.
 - **One folder only.** The key reads the entries directly in its folder. The folder's environments and subfolders are never encrypted to it, and the folder keeps following its parent's members as they change.
+- **Refresh.** `--refresh` fetches with whatever credentials the checkout's git uses (keep them read-only), and moves the checkout only to a state signed by the token's signers that covers the version it serves, under a lock, so no request sees half of one state and half of another.
 - **Rollback.** A deployment keeps no state between runs. Its token records the vault's version when it was made, and a checkout older than that is refused. Someone who can push to the vault repo could still serve it an older signed state from *after* the token was made, for example one holding a value you've since rotated. Restrict who can push to the vault repo, re-issue the token after a rotation that matters, or pin the deployment's checkout to a commit you choose.
 - **Expiry.** Tokens stop working after 90 days by default (`--days N`, `--days 0` for never). pazz enforces the date; the key itself still decrypts the folder with the plain `age` tool until you `pazz deploy rm` it, so expiry is a reminder to rotate, not a revocation.
 - **Who can ask the sidecar.** Anyone who can reach its socket: keep the socket in a volume that only the agent's container mounts, and use `--for <uid>` to narrow it to the agent's user.

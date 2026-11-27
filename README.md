@@ -105,7 +105,7 @@ The established tools are audited and have teams behind them; some are in previe
 | **Another agent sandbox** | `pazz broker` + `PAZZ_BROKER` | The same broker, reached through the one socket the sandbox allows |
 | **A dev container** | `pazz container` | This project's secrets over the container engine; the vault and key stay on your machine |
 | **CI** | `pazz deploy run -- ./deploy.sh` | One folder's values for one job, from an expiring, read-only token |
-| **Servers and Kubernetes** | `pazz deploy serve` as a sidecar | One folder through a socket, API keys as placeholders; the sidecar holds the token, the agent never does |
+| **Servers and Kubernetes** | `pazz deploy serve` as a sidecar | One folder through a socket, API keys as placeholders, rotated values picked up with `--refresh`; the sidecar holds the token, the agent never does |
 | **A team on pazz's git vault** | one repo, keys per person | Readers chosen per folder or environment; every change signed; sync catches tampering |
 | **A team on Vault, OpenBao or its own server** | `pazz vault add --backend` | pazz fronts the store for agents; values, access control and audit stay in the store |
 | **Many agents** | one session or token each | Each limited to its own project or folder, and revocable on its own |
@@ -294,7 +294,7 @@ Inside, `pazz run`, `pazz claude` and `pazz codex` work as usual, for this proje
 
 ```sh
 pazz deploy add myapp-prod --path @prod --out myapp-prod.token   # a key that reads @prod only, for 90 days
-pazz deploy serve --socket /run/pazz/broker.sock    # in the deployment: a sidecar; the agent sets PAZZ_BROKER
+pazz deploy serve --socket /run/pazz/broker.sock --refresh 5m   # in the deployment: a sidecar that follows rotations; the agent sets PAZZ_BROKER
 pazz deploy run -- ./deploy.sh                      # or a CI step
 ```
 
@@ -421,7 +421,7 @@ rm key.txt
 | `claude [--allow-env E] [--allow-protected E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |
 | `container [NAME] [--allow-env E] [--allow-protected E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |
 | `deploy add NAME --path P [--out F] [--days N]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder (you, on your machine) |
-| `deploy serve [--socket S] [--for UID]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`) |
+| `deploy serve [--socket S] [--for UID] [--refresh 5m]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`); `--refresh` follows rotations |
 | `broker --for USER --allow DIR… [--allow-env E] [--allow-protected E --confirm] [--include-parents] [--no-hosted] [--socket S]` | serve an agent in another sandbox or OS account |
 | `hook`, `agent-docs [--write]` | tool-call check for sandboxed sessions; agent instructions in `AGENTS.md` |
 | `completions SHELL` | shell completions (bash, elvish, fish, powershell, zsh) |

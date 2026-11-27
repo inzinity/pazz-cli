@@ -302,13 +302,71 @@ pub fn run(cmd: &[String]) -> Result<()> {
     std::process::exit(runner::exec(cmd, &secrets, &[], true)?)
 }
 
+/// Held to read while a request is answered, to write while a refresh moves the checkout, so no
+/// request sees half of one state and half of another.
+pub static CHECKOUT: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Fetches the vault repo and moves the checkout to it, but only to a state whose manifest the
+/// token's signers signed and that is no older than the one served now: whoever can push can't
+/// serve a running deployment an earlier state (a value since rotated).
+fn refresh_checkout() -> Result<()> {
+    let dir = store::store_dir();
+    let git = |args: &[&str]| -> Result<Vec<u8>> {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .output()?;
+        if !o.status.success() {
+            bail!(
+                "git {}: {}",
+                args[0],
+                guard::clean(String::from_utf8_lossy(&o.stderr).trim())
+            );
+        }
+        Ok(o.stdout)
+    };
+    git(&["fetch", "-q", "origin", "HEAD"])?;
+    let json = git(&["show", "FETCH_HEAD:.pazz-manifest"])?;
+    let sig = git(&["show", "FETCH_HEAD:.pazz-manifest.sig"])?;
+    if json.len() > 16 << 20 || sig.len() > 1024 {
+        bail!("the fetched manifest is too large");
+    }
+    let new = crate::manifest::parse_verified(&json, &sig)?;
+    let current = crate::manifest::load()?;
+    if new.clock == current.clock {
+        return Ok(());
+    }
+    if !crate::manifest::covers(&new.clock, &current.clock) {
+        bail!("the remote's vault is older than the one served (rolled back?); not using it");
+    }
+    let _moving = CHECKOUT.write().unwrap_or_else(|e| e.into_inner());
+    git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
+    crate::manifest::invalidate();
+    eprintln!("[pazz deploy] serving the vault repo as it is now");
+    Ok(())
+}
+
 /// Next to an agent: serve the folder on a socket the agent's container shares (e.g. a pod volume).
 /// The agent sets PAZZ_BROKER to it and uses `pazz run` / `pazz ls`; it never holds the key.
-pub fn serve(socket: &Path, users: &[String]) -> Result<()> {
+pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duration>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     let _ = SERVING.set(machine()?);
     let t = SERVING.get().context("deployment token")?;
+    if let Some(every) = refresh {
+        if !store::store_dir().join(".git").exists() {
+            bail!("--refresh needs the checkout to be a git clone of the vault repo");
+        }
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(every);
+                if let Err(e) = refresh_checkout() {
+                    eprintln!("[pazz deploy] refresh: {e:#}; still serving the checkout as it was");
+                }
+            }
+        });
+    }
     let policy = broker::Policy {
         uids: users.iter().map(|u| broker::uid_of(u)).collect::<Result<_>>()?,
         allow: Vec::new(),

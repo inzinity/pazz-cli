@@ -298,6 +298,18 @@ pazz deploy serve --socket /run/pazz/broker.sock --refresh 5m   # in the deploym
 pazz deploy run -- ./deploy.sh                      # or a CI step
 ```
 
+The same works across a fleet: many sites, each running from its own verified copy of one central vault repo. Rotate a secret once, and every site serves the new value within its refresh interval; a site that can't reach the repo keeps serving the last state it verified.
+
+```mermaid
+flowchart LR
+    you["You: pazz insert -f, pazz sync"] --> repo[("Vault repo<br/>(signed, encrypted)")]
+    repo -- "pull every 5m, verify" --> a["Site A: sidecar + agents"]
+    repo -- "pull every 5m, verify" --> b["Site B: sidecar + agents"]
+    repo -- "pull every 5m, verify" --> c["Site C: sidecar + agents"]
+```
+
+What to plan for at scale (restarts, pull load, one token per role or per site, logs) is in [Running a fleet](docs/deployed-agents.md#running-a-fleet).
+
 To keep CI's own copies in step with the vault, push them from the project directory. Rotate a key in the vault, then:
 
 ```sh

@@ -742,3 +742,39 @@ fn recognisable_api_keys_get_a_hint_to_tie_them_to_their_host() {
         r.err
     );
 }
+
+#[test]
+fn doctor_reports_who_can_read_production_and_values_due_for_rotation() {
+    let e = Env::ready();
+    let teammate = age::x25519::Identity::generate().to_public().to_string();
+    // a teammate reads the whole project, prod included
+    e.ok(&["init", "-p", "/proj", "-r", &teammate], None);
+    let old = [
+        ("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z"),
+        ("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z"),
+    ];
+    let r = e.raw_env(
+        &e.dir("proj/app"),
+        &["--env", "prod", "insert", "stripe-key"],
+        Some("sk_old"),
+        &old,
+    );
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    e.ok(&["--env", "prod", "insert", "db-url"], Some("fresh"));
+    let doc = app(&e, &["doctor"], None, &[]).out;
+    assert!(
+        doc.contains("proj/app/@prod can be decrypted by all 2 keys that read proj"),
+        "{doc}"
+    );
+    assert!(doc.contains("proj/app/@prod/stripe-key (prod) unchanged for"), "{doc}");
+    assert!(!doc.contains("db-url (prod) unchanged"), "{doc}");
+    // its own readers, and a recorded expiry, settle both
+    let ops = age::x25519::Identity::generate().to_public().to_string();
+    e.ok(&["init", "-p", "/proj/app/@prod", "-r", &ops], None);
+    e.ok(&["--env", "prod", "tag", "stripe-key", "--expires", "2099-01-01"], None);
+    let doc = app(&e, &["doctor"], None, &[]).out;
+    assert!(
+        !doc.contains("can be decrypted by all") && !doc.contains("unchanged for"),
+        "{doc}"
+    );
+}

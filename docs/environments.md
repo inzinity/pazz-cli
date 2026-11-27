@@ -47,7 +47,7 @@ For one session you can open a protected environment yourself: `pazz claude --al
 pazz init -p @prod -r <ops-key> -r <your-key>    # re-encrypts @prod for these keys only
 ```
 
-Readers are per folder, signed and pinned like the protected list, so an auditor can see who can read production from the vault itself. A deployment gets a key for one folder only: `pazz deploy add myapp-prod --path @prod`.
+Readers are per folder, signed and pinned like the protected list, so an auditor can see who can read production from the vault itself. `pazz doctor` warns when a protected environment has no readers of its own while more than one key reads the folder above it. A deployment gets a key for one folder only: `pazz deploy add myapp-prod --path @prod`.
 
 ## Production for agents, read-only
 
@@ -63,6 +63,10 @@ pazz run --env prod-ro -- psql "$DB_URL"
 ## Dev never holds production data
 
 Everything in an open environment is assumed to reach agents, and through them anywhere the session's network allows. A dev database restored from a production dump, or a test tenant with real customer records, makes "dev" production. Mask or synthesise the data, or protect that environment.
+
+## Rotation
+
+`pazz doctor` lists values in protected environments that haven't changed in 180 days and have no expiry recorded: rotate them, or record when they run out (`pazz --env prod tag NAME --expires 2027-03-01`), and doctor warns 30 days ahead instead.
 
 ## Copies across environments
 

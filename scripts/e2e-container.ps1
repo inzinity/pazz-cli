@@ -13,6 +13,9 @@ $Pazz = if ($env:PAZZ_BIN) { $env:PAZZ_BIN } else { Join-Path $Root 'target\debu
 $Engine = if ($env:PAZZ_CONTAINER_ENGINE) { $env:PAZZ_CONTAINER_ENGINE } else { (Get-Command podman, docker -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
 if (-not (Test-Path $Pazz)) { 'build first: cargo build'; exit 1 }
 if (-not $Engine) { 'needs podman or docker'; exit 1 }
+# pazz must use the same engine: on its own it tries docker first, which answers --version even
+# when Docker Desktop's engine is not running
+$env:PAZZ_CONTAINER_ENGINE = $Engine
 foreach ($v in 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'AI_AGENT', 'CODEX_SANDBOX', 'PAZZ_AGENT') {
     if ([Environment]::GetEnvironmentVariable($v)) { "$v is set: run this from a normal terminal, not from an agent session"; exit 1 }
 }
@@ -22,6 +25,9 @@ foreach ($v in 'PAZZ_DIR', 'PAZZ_VAULT', 'PAZZ_ENV', 'PAZZ_BROKER', 'PAZZ_DEPLOY
 }
 $Vault = 'pazz-e2e'
 if (& $Pazz vault ls 2>$null | Select-String -Pattern "^\W*$Vault\b") { "a vault named $Vault exists; refusing"; exit 1 }
+# `pazz vault rm` leaves a vault's identity in place; this test removes its own at the end
+$VaultCfg = Join-Path ([Environment]::GetFolderPath('ApplicationData')) "pazz\vaults\$Vault"
+if (Test-Path $VaultCfg) { "$VaultCfg exists (left by an earlier run?); remove it and run again"; exit 1 }
 
 $Work = Join-Path $HOME ('pazz-e2e-container-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $Proj = Join-Path $Work 'proj'
@@ -32,12 +38,18 @@ $script:Host_ = $null
 $PassFile = Join-Path $Work 'pass'
 $P = 'e2e pass phrase'
 
+# the serving pazz still has the log open for writing
+function HostLog {
+    $f = [IO.File]::Open((Join-Path $Work 'host.log'), 'Open', 'Read', 'ReadWrite')
+    try { (New-Object IO.StreamReader($f, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $f.Dispose() }
+}
+
 function Check($what, [bool]$passed) {
     if ($passed) { "  ok   $what" } else { "  FAIL $what"; $script:Fails++ }
 }
 
 function Cleanup {
-    if ($script:Host_ -and -not $script:Host_.HasExited) { $script:Host_.Kill() }
+    if ($script:Host_ -and -not $script:Host_.HasExited) { $script:Host_.Kill(); [void]$script:Host_.WaitForExit(5000) }
     & $Engine rm -f $Name 2>&1 | Out-Null
     & $Pazz --vault $Vault lock 2>&1 | Out-Null
     Push-Location $Proj
@@ -45,6 +57,7 @@ function Cleanup {
     & $Pazz unbind 2>&1 | Out-Null
     Pop-Location
     & $Pazz vault rm $Vault 2>&1 | Out-Null
+    Remove-Item -Recurse -Force $VaultCfg -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
     'cleaned up'
 }
@@ -73,6 +86,8 @@ try {
     & $Engine run -d --name $Name --label "devcontainer.local_folder=$Proj" -v "${Proj}:/workspaces/app" -e PAZZ_BROKER=/tmp/pazz-relay/broker.sock docker.io/library/debian:bookworm-slim sleep infinity | Out-Null
     if ($LASTEXITCODE -ne 0) { exit 1 }
     & $Engine cp (Join-Path $Work 'bin\pazz') "${Name}:/usr/local/bin/pazz"
+    # a file copied from a Windows drive arrives without its execute bit
+    & $Engine exec -u 0 $Name chmod 755 /usr/local/bin/pazz
 
     # the checks run inside the container as one script, so no quoting passes through PowerShell
     $checks = @'
@@ -95,6 +110,13 @@ exit $FAILS
     $ChecksFile = Join-Path $Work 'checks.sh'
     [IO.File]::WriteAllText($ChecksFile, $checks.Replace("`r`n", "`n"))
     & $Engine cp $ChecksFile "${Name}:/tmp/checks.sh"
+    $prod = @'
+printf e2e-prod-SECRET-3 > /tmp/want-prod
+cd /workspaces/app && pazz --env prod run -- sh -c '[ "$DB_URL" = "$(cat /tmp/want-prod)" ]'
+'@
+    $ProdFile = Join-Path $Work 'prod.sh'
+    [IO.File]::WriteAllText($ProdFile, $prod.Replace("`r`n", "`n"))
+    & $Engine cp $ProdFile "${Name}:/tmp/prod.sh"
 
     function Serve($extra) {
         [IO.File]::WriteAllText($PassFile, "$P`n")
@@ -107,7 +129,6 @@ exit $FAILS
             if ($LASTEXITCODE -eq 0) { break }
             Start-Sleep -Milliseconds 200
         }
-        Remove-Item $PassFile -Force
     }
 
     Serve @()
@@ -116,17 +137,17 @@ exit $FAILS
     $script:Fails += $LASTEXITCODE
 
     '== checks on this host while serving'
-    Check 'the container found by its dev container label' (Get-Content (Join-Path $Work 'host.log') -Raw).Contains('serving container')
+    Check 'the container found by its dev container label' (HostLog).Contains('serving container')
     Check '  ... secret made in the container is in the vault' ((& $Pazz ls 2>&1 | Out-String).Contains('made-in-container'))
     Check 'no unlock agent: other programs cannot decrypt' (-not ((& $Pazz status 2>&1 | Out-String).Contains('unlocked')))
 
     '== stopping the container'
     & $Engine stop -t 1 $Name | Out-Null
     Check 'host stopped serving' ($script:Host_.WaitForExit(15000))
-    Check 'values never in the host log' (-not (Get-Content (Join-Path $Work 'host.log') -Raw).Contains('SECRET'))
+    Check 'values never in the host log' (-not (HostLog).Contains('SECRET'))
     Check 'vault still locked' (-not ((& $Pazz status 2>&1 | Out-String).Contains('unlocked')))
     ''
-    Get-Content (Join-Path $Work 'host.log') | Select-Object -First 12 | ForEach-Object { "  host: $_" }
+    Get-Content -Encoding UTF8 (Join-Path $Work 'host.log') | Select-Object -First 12 | ForEach-Object { "  host: $_" }
 
     if ($Dialog) {
         ''
@@ -135,7 +156,7 @@ exit $FAILS
         # the stopped relay left its socket behind
         & $Engine exec $Name rm -f /tmp/pazz-relay/broker.sock
         Serve @('--allow-protected', 'prod')
-        & $Engine exec $Name sh -c 'printf e2e-prod-SECRET-3 > /tmp/want-prod; cd /workspaces/app && pazz --env prod run -- sh -c "[ \"\$DB_URL\" = \"\$(cat /tmp/want-prod)\" ]"'
+        & $Engine exec $Name sh /tmp/prod.sh
         Check 'prod released after approval' ($LASTEXITCODE -eq 0)
         & $Engine exec $Name sh -c 'cd /workspaces/app && pazz --env prod generate -q not-allowed'
         Check 'prod never changed' ($LASTEXITCODE -ne 0)

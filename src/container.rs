@@ -7,7 +7,7 @@
 //! allowed environments, no values back except to `run`. The pipe works wherever the container
 //! engine's CLI does, so no socket has to cross a VM boundary (Docker Desktop, podman machine, WSL2).
 //! The container is the boundary: any process inside it may ask, nothing outside it can.
-use crate::{agent, broker, guard, launch, store, vault};
+use crate::{agent, broker, guard, session, store, vault};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -87,6 +87,8 @@ fn find(engine: &str, project: &Path, name: Option<&str>, wait: bool) -> Result<
     }
     // dev container tools label the container with the workspace folder as they were given it
     let mut folders = vec![project.display().to_string()];
+    #[cfg(windows)]
+    folders.extend(windows_folder_labels(project));
     if let Ok(pwd) = std::env::var("PWD")
         && !folders.contains(&pwd)
     {
@@ -120,11 +122,38 @@ fn find(engine: &str, project: &Path, name: Option<&str>, wait: bool) -> Result<
     }
 }
 
+/// How dev container tools on Windows write a folder in the label: without the `\\?\` prefix that
+/// canonical paths carry, and VS Code with a lower-case drive letter.
+#[cfg(windows)]
+fn windows_folder_labels(project: &Path) -> Vec<String> {
+    let plain = project.display().to_string();
+    let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain).to_string();
+    let mut labels = vec![plain.clone()];
+    if let Some(drive) = plain.get(..1) {
+        labels.push(format!("{}{}", drive.to_lowercase(), &plain[1..]));
+    }
+    labels
+}
+
 /// A bind mount's source as a path on this host. Docker Desktop may report it with its VM prefix
-/// (`/host_mnt/Users/…` on macOS, `/run/desktop/mnt/host/wsl/<distro>/…` with WSL2); only a
-/// candidate that exists here is used, and it must still lie inside the project.
+/// (`/host_mnt/Users/…` on macOS, `/run/desktop/mnt/host/wsl/<distro>/…` with WSL2,
+/// `/run/desktop/mnt/host/c/…` for a Windows drive), podman machine on Windows as `/mnt/c/…`; only
+/// a candidate that exists here is used, and it must still lie inside the project.
 fn host_path(source: &str) -> Option<PathBuf> {
     let mut candidates = vec![PathBuf::from(source)];
+    #[cfg(windows)]
+    for prefix in ["/run/desktop/mnt/host/", "/mnt/"] {
+        if let Some((drive, rest)) = source.strip_prefix(prefix).and_then(|r| r.split_once('/'))
+            && drive.len() == 1
+            && drive.chars().all(|c| c.is_ascii_alphabetic())
+        {
+            candidates.push(PathBuf::from(format!(
+                r"{}:\{}",
+                drive.to_uppercase(),
+                rest.replace('/', r"\")
+            )));
+        }
+    }
     if let Some(rest) = source.strip_prefix("/host_mnt") {
         candidates.push(PathBuf::from(rest));
     }
@@ -160,7 +189,12 @@ pub(crate) struct Relock(pub(crate) bool);
 
 impl Drop for Relock {
     fn drop(&mut self) {
-        if self.0 && !agent::other_sessions(std::process::id()) {
+        // Windows has no `pazz claude` sessions to leave the vault unlocked for
+        #[cfg(unix)]
+        let others = agent::other_sessions(std::process::id());
+        #[cfg(not(unix))]
+        let others = false;
+        if self.0 && !others {
             let _ = agent::lock();
         }
     }
@@ -179,13 +213,27 @@ pub struct Options {
 pub fn connect(o: Options) -> Result<()> {
     guard::require_human("container")?;
     let project = std::env::current_dir()?.canonicalize()?;
-    let scope = launch::project_scope(&project)?;
-    launch::check_protected(&o.allow_protected)?;
-    let mut envs = launch::allowed_envs(&o.allow_env)?;
+    let scope = session::project_scope(&project)?;
+    session::check_protected(&o.allow_protected)?;
+    let mut envs = session::allowed_envs(&o.allow_env)?;
     envs.extend(o.allow_protected.iter().cloned());
+    // On Windows anything running as you can use an unlock agent, an agent started outside the
+    // container included, so serving in the foreground keeps the key in this process instead
+    #[cfg(windows)]
+    let in_process = !o.background && !agent::is_unlocked();
+    #[cfg(not(windows))]
+    let in_process = false;
+    #[cfg(windows)]
+    if agent::is_unlocked() {
+        eprintln!(
+            "[pazz] warning: the vault is unlocked, so any program running as you can use it while this serves; `pazz lock` first to keep the key in this command only"
+        );
+    }
     // unlocking needs the terminal, so it happens before going to the background
-    let lock = o.lock_on_exit || !agent::is_unlocked();
-    if !agent::is_unlocked() {
+    let lock = !in_process && (o.lock_on_exit || !agent::is_unlocked());
+    if in_process {
+        store::cache_identity(&store::load_identity()?);
+    } else if !agent::is_unlocked() {
         let id = store::load_identity()?;
         agent::unlock(&id, Duration::from_secs(12 * 3600))?;
     }
@@ -200,6 +248,7 @@ pub fn connect(o: Options) -> Result<()> {
     let map = project_mounts(&engine, &id, &project)?;
     broker::trust_path_only(std::slice::from_ref(&project));
     let policy = broker::Policy {
+        #[cfg(unix)]
         uids: Vec::new(),
         allow: vec![project.clone()],
         confirm: if o.confirm || !o.allow_protected.is_empty() {
@@ -215,9 +264,11 @@ pub fn connect(o: Options) -> Result<()> {
         held: None,
         // the relay carries one line per request, not a stream: tagged secrets go in as values
         placeholders: None,
+        #[cfg(unix)]
         session: None,
         map: map.clone(),
         vault: Some(vault::current().name),
+        #[cfg(unix)]
         fixed: None,
         homes: broker::worktree_homes(std::slice::from_ref(&project)),
     };
@@ -230,7 +281,13 @@ pub fn connect(o: Options) -> Result<()> {
         .spawn()
         .with_context(|| format!("starting the relay in container {short}"))?;
     // Ctrl-C reaches the exec session too; its end is what stops this loop and tidies up
-    unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_IGN)
+    };
+    // after spawning: a child inherits ignoring Ctrl-C, and the exec session must still get it
+    #[cfg(windows)]
+    ignore_ctrl_c();
 
     let mut protected = crate::envs::protected(&vault::load()?);
     protected.retain(|e| !o.allow_protected.contains(e));
@@ -241,12 +298,16 @@ pub fn connect(o: Options) -> Result<()> {
     );
     eprintln!(
         "  project       {}  (scope {}, vault {})",
-        launch::home_relative(&project),
+        session::home_relative(&project),
         guard::clean(&scope),
         vault::current().name
     );
     for (inside, host) in &map {
-        eprintln!("  mount         {} → {}", inside.display(), launch::home_relative(host));
+        eprintln!(
+            "  mount         {} → {}",
+            inside.display(),
+            session::home_relative(host)
+        );
     }
     eprintln!(
         "  environments  shared{}{}",
@@ -270,7 +331,9 @@ pub fn connect(o: Options) -> Result<()> {
     eprintln!("  in container  PAZZ_BROKER={RELAY_SOCKET}");
     eprintln!(
         "  vault         {}",
-        if lock {
+        if in_process {
+            "key held by this command only, not unlocked for other programs"
+        } else if lock {
             "unlocked while serving; locked again when the container stops"
         } else {
             "already unlocked; stays unlocked"
@@ -317,11 +380,17 @@ pub fn connect(o: Options) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn ignore_ctrl_c() {
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+    unsafe { SetConsoleCtrlHandler(None, 1) };
+}
+
 /// Runs the server in its own session, logging to `log`, so `pazz container --background` can be a
 /// dev container's `initializeCommand`.
 fn detach(o: &Options, lock: bool, log: &Path) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::process::CommandExt;
     let mut c = Command::new(std::env::current_exe()?);
     c.arg("container");
     if let Some(n) = &o.name {
@@ -341,28 +410,36 @@ fn detach(o: &Options, lock: bool, log: &Path) -> Result<()> {
     if lock {
         c.arg("--lock-on-exit");
     }
-    let out = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(log)?;
+    let mut open = std::fs::OpenOptions::new();
+    open.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let out = open.open(log)?;
     c.stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+    #[cfg(unix)]
     unsafe {
-        c.pre_exec(|| {
+        std::os::unix::process::CommandExt::pre_exec(&mut c, || {
             libc::setsid();
             Ok(())
         });
     }
+    #[cfg(windows)]
+    {
+        // detached and in its own process group: closing the caller's console doesn't end serving
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0000_0008 | 0x0000_0200);
+        agent::not_inheritable_std_handles();
+    }
     c.spawn()?;
     eprintln!(
         "[pazz] serving this project's dev container in the background; log: {}",
-        launch::home_relative(log)
+        session::home_relative(log)
     );
     Ok(())
 }
 
 /// Inside the container: listen on `socket` and pass each request to the host over stdin/stdout.
 /// Holds no secrets of its own and works without a vault.
+#[cfg(unix)]
 pub fn relay(socket: Option<PathBuf>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
@@ -406,4 +483,33 @@ pub fn relay(socket: Option<PathBuf>) -> Result<()> {
     }
     let _ = std::fs::remove_file(&path);
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_canonical_project_matches_the_labels_dev_container_tools_write() {
+        let labels = windows_folder_labels(Path::new(r"\\?\C:\Users\me\app"));
+        assert_eq!(labels, [r"C:\Users\me\app", r"c:\Users\me\app"]);
+    }
+
+    #[test]
+    fn engine_mount_sources_map_to_the_windows_drive() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().canonicalize().unwrap();
+        let plain = real.display().to_string();
+        let plain = plain.strip_prefix(r"\\?\").unwrap();
+        let (drive, rest) = plain.split_once(r":\").unwrap();
+        let rest = rest.replace('\\', "/");
+        for source in [
+            plain.to_string(),
+            format!("/run/desktop/mnt/host/{}/{rest}", drive.to_lowercase()),
+            format!("/mnt/{}/{rest}", drive.to_lowercase()),
+        ] {
+            assert_eq!(host_path(&source), Some(real.clone()), "{source}");
+        }
+        assert_eq!(host_path("/mnt/wsl/nothing-here"), None);
+    }
 }

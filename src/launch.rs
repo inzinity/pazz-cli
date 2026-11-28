@@ -8,6 +8,7 @@
 //! never enter the sandbox at all: commands see a placeholder that the sandbox proxy replaces on
 //! requests to those hosts.
 use crate::grants::{self, Grants};
+use crate::session::{allowed_envs, check_protected, home_relative, project_scope};
 use crate::{agent, envs, guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -65,17 +66,6 @@ impl Drop for Session {
         if self.relock.0 && !agent::other_sessions(std::process::id()) {
             eprintln!("[pazz] session ended; vault locked again");
         }
-    }
-}
-
-pub(crate) fn home_relative(p: &Path) -> String {
-    match dirs::home_dir().and_then(|h| {
-        p.strip_prefix(h.canonicalize().unwrap_or(h))
-            .ok()
-            .map(Path::to_path_buf)
-    }) {
-        Some(r) => format!("~/{}", r.display()),
-        None => p.display().to_string(),
     }
 }
 
@@ -140,57 +130,6 @@ fn readable_credentials() -> Vec<String> {
     let mut names: Vec<String> = found.iter().filter(|p| p.is_file()).map(|p| home_relative(p)).collect();
     names.sort();
     names
-}
-
-/// The scope a session for `project` would serve; never the whole vault or an environment level.
-pub(crate) fn project_scope(project: &Path) -> Result<String> {
-    let scope = store::scope_prefix_at(&vault::project_of(project));
-    if scope.is_empty() {
-        bail!(
-            "{} maps to the whole vault (it is $HOME, or outside $HOME without a scope name). Start from a project directory, or give this one a name first: pazz scope set <name>",
-            project.display()
-        );
-    }
-    if envs::of_path(&scope).is_some() {
-        bail!("start from the project directory, not from inside an @environment directory");
-    }
-    Ok(scope)
-}
-
-/// Every environment in this vault the agent may use: the ones asked for, or all unprotected ones.
-/// `--allow-protected`: environments that are protected, opened for one session or container.
-pub(crate) fn check_protected(names: &[String]) -> Result<()> {
-    for e in names {
-        envs::validate(e)?;
-        if !envs::is_protected(e) {
-            bail!("{e} isn't protected; use --allow-env {e}");
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
-    let protected = envs::protected(&vault::load()?);
-    if !explicit.is_empty() {
-        for e in explicit {
-            envs::validate(e)?;
-            if protected.contains(e) {
-                bail!("{e} is a protected environment; agents never get it (`pazz env ls` shows who protects it)");
-            }
-        }
-        return Ok(explicit.to_vec());
-    }
-    let mut out: Vec<String> = Vec::new();
-    for p in store::all_secrets("") {
-        if let Some(e) = envs::of_path(&p)
-            && !protected.iter().any(|x| x == e)
-            && !out.iter().any(|x| x == e)
-        {
-            out.push(e.to_string());
-        }
-    }
-    out.sort();
-    Ok(out)
 }
 
 /// Tagged API keys for Claude Code's proxy, and whether any tagged database URL will need a local

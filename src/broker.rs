@@ -13,7 +13,9 @@ use crate::proxy::Placeholder;
 use crate::{guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -65,10 +67,12 @@ pub struct Resp {
     pub placeholders: Vec<crate::proxy::Placeholder>,
 }
 
+#[cfg(unix)]
 pub fn default_socket() -> PathBuf {
     PathBuf::from(format!("/tmp/pazz-broker-{}", unsafe { libc::getuid() })).join("broker.sock")
 }
 
+#[cfg(unix)]
 pub(crate) fn uid_of(user: &str) -> Result<u32> {
     if let Ok(n) = user.parse() {
         return Ok(n);
@@ -116,11 +120,13 @@ fn peer_uid(s: &UnixStream) -> Result<u32> {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Confirm {
     Off,
+    #[cfg(unix)]
     Terminal,
     Dialog,
 }
 
 pub struct Policy {
+    #[cfg(unix)]
     pub uids: Vec<u32>,
     pub allow: Vec<PathBuf>,
     pub confirm: Confirm,
@@ -141,11 +147,13 @@ pub struct Policy {
     pub held: Option<Vec<String>>,
     /// Agent session (`pazz claude`/`pazz codex`): only processes descending from this pid are
     /// answered, so one session cannot use another session's broker.
+    #[cfg(unix)]
     pub session: Option<libc::pid_t>,
     /// Container mounts as (path inside the container, canonical path on this host). When set,
     /// request directories are container paths and must lie under one of these mounts.
     pub map: Vec<(PathBuf, PathBuf)>,
     /// A deployment: serve exactly this folder, read-only, wherever the caller is.
+    #[cfg(unix)]
     pub fixed: Option<String>,
     /// Allowed directories that are linked git worktrees, as (worktree, main project). Settled when
     /// the broker starts, before any agent runs, and never read from the disk again: a session
@@ -159,6 +167,7 @@ pub struct Policy {
     pub placeholders: Option<std::sync::Arc<crate::proxy::Registry>>,
 }
 
+#[cfg(unix)]
 pub struct Options {
     pub users: Vec<String>,
     pub allow: Vec<PathBuf>,
@@ -177,6 +186,7 @@ pub struct Options {
 
 /// Creates (if missing) and checks a directory the broker's socket lives in: ours, and not
 /// writable by anyone else, so nobody can swap the socket.
+#[cfg(unix)]
 pub fn secure_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     if !dir.exists() {
@@ -212,6 +222,7 @@ fn trusted_path(path: &std::ffi::OsStr, writable: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(unix)]
 pub fn serve(o: Options) -> Result<()> {
     // first: the watchdog below may lock the vault before any request has selected it, and the
     // vault's own protected environments count from the start
@@ -305,6 +316,7 @@ pub fn serve(o: Options) -> Result<()> {
 
 /// Each connection on its own thread, so a slow client, an open dialog or a long upstream request
 /// doesn't hold up the rest; answers themselves still run one at a time (see `ANSWER`).
+#[cfg(unix)]
 pub(crate) fn serve_connections(listener: &UnixListener, policy: &Policy, who: &str) {
     std::thread::scope(|s| {
         for conn in listener.incoming().flatten() {
@@ -344,6 +356,7 @@ fn outside_answer<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Reads one request line within an overall deadline, so a slow client cannot hold the broker.
+#[cfg(unix)]
 pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -368,6 +381,7 @@ pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<S
     Ok(String::from_utf8(buf)?)
 }
 
+#[cfg(unix)]
 pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     conn.set_write_timeout(Some(Duration::from_secs(5)))?;
     // decide on the kernel-reported uid before reading anything from the peer
@@ -427,6 +441,7 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
 
 /// A connection from `pazz run`'s local port: accepted, then served on its own thread so a slow
 /// upstream never holds up other requests.
+#[cfg(unix)]
 fn proxy(mut conn: UnixStream, policy: &Policy, op: &str) -> Result<()> {
     let refuse = |conn: &mut UnixStream, why: &str| -> Result<()> {
         let r = Resp {
@@ -484,6 +499,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     // rotated or newly tagged in another store
     crate::backend::invalidate();
     crate::manifest::invalidate();
+    #[cfg(unix)]
     if let Some(folder) = &policy.fixed {
         return answer_fixed(who, &req, folder, policy);
     }
@@ -697,7 +713,11 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         "access" => {
             // grants widen your own `pazz claude` sessions: a container, another account's agent or a
             // Codex session must not ask for them in that session's name
-            if policy.held.is_none() || policy.session.is_none() || !policy.map.is_empty() {
+            #[cfg(unix)]
+            let in_session = policy.session.is_some();
+            #[cfg(not(unix))]
+            let in_session = false;
+            if policy.held.is_none() || !in_session || !policy.map.is_empty() {
                 bail!("`request-access` works only inside `pazz claude`");
             }
             // a malformed ask is the agent's mistake, not the user's "no": it doesn't silence asking
@@ -786,6 +806,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
 
 /// A deployment: one folder, read-only. It has no signing key, so it couldn't write anyway; refusing
 /// up front gives a clear answer instead of a failed signature.
+#[cfg(unix)]
 fn answer_fixed(who: &str, req: &Req, folder: &str, policy: &Policy) -> Result<Resp> {
     let _checkout = crate::deploy::CHECKOUT.read().unwrap_or_else(|e| e.into_inner());
     crate::deploy::serving_still_valid()?;
@@ -922,7 +943,11 @@ fn map_path(path: &Path, map: &[(PathBuf, PathBuf)]) -> Result<PathBuf> {
         bail!("paths with `..` are not accepted from a container");
     }
     map.iter()
-        .filter_map(|(inside, host)| path.strip_prefix(inside).ok().map(|rest| (inside, host.join(rest))))
+        .filter_map(|(inside, host)| {
+            path.strip_prefix(inside)
+                .ok()
+                .map(|rest| (inside, host_join(host, rest)))
+        })
         .max_by_key(|(inside, _)| inside.components().count())
         .map(|(_, p)| p)
         .with_context(|| {
@@ -931,6 +956,17 @@ fn map_path(path: &Path, map: &[(PathBuf, PathBuf)]) -> Result<PathBuf> {
                 guard::clean(&path.display().to_string())
             )
         })
+}
+
+#[cfg(unix)]
+fn host_join(host: &Path, rest: &Path) -> PathBuf {
+    host.join(rest)
+}
+
+/// A container path's rest joined part by part: a canonical Windows path (`\\?\C:\…`) takes no `/`.
+#[cfg(windows)]
+fn host_join(host: &Path, rest: &Path) -> PathBuf {
+    rest.components().fold(host.to_path_buf(), |p, c| p.join(c))
 }
 
 /// A command line as logged: each argument cleaned and shortened, and only the first 20, so a caller
@@ -1000,9 +1036,11 @@ fn set_quiet(policy: &Policy) {
 }
 
 /// `paths` are what would be released (their names shown as `names`).
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&str], paths: &[&str]) -> Result<bool> {
     match policy.confirm {
         Confirm::Off => Ok(true),
+        #[cfg(unix)]
         Confirm::Terminal => outside_answer(|| ask(who, scope, argv, names)),
         Confirm::Dialog => {
             {
@@ -1042,6 +1080,7 @@ fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&
     }
 }
 
+#[cfg(unix)]
 fn ask(who: &str, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
     let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     write!(
@@ -1058,6 +1097,7 @@ fn ask(who: &str, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> 
 
 /// EPERM, not ENOENT or ECONNREFUSED: the broker is there and the caller's sandbox refuses the socket.
 /// Linux only: macOS's sandbox also answers EPERM, but it honours the per-socket allowance.
+#[cfg(unix)]
 fn connect_hint(e: &std::io::Error) -> &'static str {
     if cfg!(target_os = "linux") && e.raw_os_error() == Some(libc::EPERM) {
         " (the sandbox refuses unix sockets; Claude Code's Linux sandbox ignores per-socket allowances, see docs/sandboxed-agents.md#limitations)"
@@ -1066,12 +1106,14 @@ fn connect_hint(e: &std::io::Error) -> &'static str {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn call(sock: &Path, req: &Req) -> Result<Resp> {
     Ok(call_open(sock, req)?.0)
 }
 
 /// A request whose connection stays open: the broker revokes the placeholders it answered with
 /// when this end closes.
+#[cfg(unix)]
 fn call_open(sock: &Path, req: &Req) -> Result<(Resp, UnixStream)> {
     let mut s = UnixStream::connect(sock).map_err(|e| {
         let hint = connect_hint(&e);
@@ -1098,6 +1140,7 @@ fn call_open(sock: &Path, req: &Req) -> Result<(Resp, UnixStream)> {
 }
 
 /// Client side, used when `PAZZ_BROKER` is set (the agent's account has no vaults of its own).
+#[cfg(unix)]
 pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, only: Vec<String>) -> Result<()> {
     let req_only_empty = only.is_empty();
     let (r, held) = call_open(
@@ -1153,6 +1196,7 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
 }
 
 /// Any request other than `run`: prints what comes back (names and metadata, never values).
+#[cfg(unix)]
 pub fn client(sock: &Path, mut req: Req) -> Result<()> {
     req.cwd = std::env::current_dir()?;
     req.env = req.env.filter(|e| e != "none");
@@ -1162,7 +1206,7 @@ pub fn client(sock: &Path, mut req: Req) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod hint_tests {
     use super::connect_hint;
 
@@ -1193,5 +1237,22 @@ mod tests {
         }
         let path = std::env::join_paths([proj.join(".venv/bin"), PathBuf::from("rel"), sys.clone()]).unwrap();
         assert_eq!(trusted_path(&path, &[proj]), vec![sys]);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_container_path_maps_onto_a_canonical_windows_path() {
+        let t = tempfile::tempdir().unwrap();
+        let host = t.path().canonicalize().unwrap();
+        std::fs::create_dir_all(host.join("api").join("src")).unwrap();
+        let map = vec![(PathBuf::from("/workspaces/app"), host.clone())];
+        let mapped = map_path(Path::new("/workspaces/app/api/src"), &map).unwrap();
+        assert_eq!(mapped.canonicalize().unwrap(), host.join("api").join("src"));
+        assert!(map_path(Path::new("/workspaces/app/../other"), &map).is_err());
+        assert!(map_path(Path::new("/elsewhere"), &map).is_err());
     }
 }

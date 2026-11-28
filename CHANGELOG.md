@@ -22,6 +22,7 @@ No release yet. What exists now:
 - `insert` drops the line end of a piped value whether it is `\n` or `\r\n`, so a value piped from Windows PowerShell no longer keeps a stray carriage return.
 
 ### Agents
+- `pazz container` runs on native Windows (Docker Desktop or podman machine), so an agent in a dev container can use a project's secrets there with the same commands. In the foreground it keeps the key in its own process instead of starting an unlock agent, since anything running as you on Windows could use one. Approval dialogs work on Windows; `scripts/e2e-container.ps1` checks the flow with a real engine.
 - docs/deployed-agents.md: "Running a fleet" (one central vault repo, sites refreshing from it, what to plan for at scale), with an overview in the README.
 - `pazz doctor` checks protected environments the way an auditor would: it warns when one has no readers of its own while several keys read the folder above it (protection keeps agents out, not people), and lists its values unchanged for 180 days with no expiry recorded.
 - `pazz deploy serve --refresh 5m`: a running sidecar pulls the vault repo and serves rotated values without a restart, moving only to a state the token's signers signed that is no older than the one it serves. docs/deployed-agents.md explains how rotations reach deployments: refreshing the checkout, long-running processes keeping their start-up values, and rotating with overlap.

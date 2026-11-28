@@ -9,7 +9,7 @@ Key: **yes** verified by the check named in the cell. **partly** works with the 
 | **macOS** | yes: CI test job; local suite | yes: end-to-end run, Claude Code 2.1.325 | yes: end-to-end run, Codex 0.159.1 | CI 2026-11-25; agents 2026-11-15 |
 | **Linux** (Ubuntu) | yes: CI test job | partly: Claude Code's sandbox blocks the broker socket, so `pazz run` can't reach secrets ([limitation](sandboxed-agents.md#limitations)) | unchecked | CI 2026-11-25 |
 | **Windows 11 + WSL2** (Ubuntu 26.04) | yes: full local suite passes (`cargo test --features fast-kdf`, 14 targets) | partly: same Linux limit; the Windows `claude` shim is refused by design | unchecked; the Windows `codex` shim is refused | suite 2026-11-26; Claude Code 2.1.331 2026-11-24 |
-| **Windows 11, native** | partly: see below | no: Claude Code runs unsandboxed on native Windows, so there is nothing to enforce | no: same | build in CI 2026-11-25; commands by hand 2026-11-26 |
+| **Windows 11, native** | partly: see below | no: Claude Code runs unsandboxed on native Windows, so there is nothing to enforce; run the agent in a dev container instead ([`pazz container`](dev-containers.md#windows)) | no: same | build in CI 2026-11-25; commands by hand 2026-11-26 |
 
 ## Native Windows detail
 
@@ -19,6 +19,7 @@ Built with the MSVC toolchain and run against a throwaway vault and one real vau
 - Cloning an existing vault (`pazz init --remote`) and syncing it work with `core.autocrlf` set to true, the Windows git default, or a `text` attribute in your own git attributes: pazz turns line-end conversion off in the vault repo (`core.autocrlf=false` and `* -text` in its `.git/info/attributes`) before checking anything out, because the manifest signature covers exact bytes. Checked on Linux with a test that sets both; checked by hand on Windows 2026-11-26 against a real vault cloned from GitHub with the fingerprint check, then `unlock`, `insert`, `run` (output masked as `***`) and `rm`.
 - Without isolation: `pazz show` refuses in an agent session and `pazz run` masks output, but both are best effort. An agent on native Windows runs as you, can read the vault's files (the identity stays wrapped by your passphrase), and could read an unlocked agent's memory or print a secret from a command it runs under `pazz run`. Use it for convenience, not as a boundary; the "agent never sees secrets" mode is checked on macOS only.
 - Not available: `claude`, `codex`, `broker`, containers and `deploy`; these modules are unix-only.
+- Dev containers: `pazz container` serves a container from native Windows, keeping the key in its own process rather than an unlock agent ([details](dev-containers.md#windows)). Unit-tested on Windows (mount and label mapping); the end-to-end check is `scripts/e2e-container.ps1`.
 - Known gaps: the vault's unix permission checks have no Windows equivalent. `pazz ls` writes UTF-8 tree characters, which drew correctly in Warp on 2026-11-26; a plain console window has not been checked.
 
 ## Keeping this current

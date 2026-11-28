@@ -85,10 +85,23 @@ sequenceDiagram
 |---|---|---|
 | macOS | Docker Desktop, podman machine | Supported. Keep the project under your home folder, which the engine's VM shares by default. Tested end to end with podman. |
 | Linux | Docker, podman | Supported. Tested in CI with a fake engine. Same code path as macOS. |
-| Windows | Docker Desktop (WSL2 backend), podman in WSL2 | Supported **through WSL2**: install pazz in your WSL distro and keep the project in the WSL filesystem, which is also what VS Code recommends for dev containers. Native Windows pazz (outside WSL) is not supported. |
+| Windows, native | Docker Desktop, podman machine | Supported from PowerShell or any terminal, with the same commands. Built and unit-tested; `scripts/e2e-container.ps1` runs the whole flow with your engine (see [Windows](#windows)). |
+| Windows, WSL2 | Docker Desktop (WSL2 backend), podman in WSL2 | Supported: install pazz in your WSL distro and keep the project in the WSL filesystem, which is also what VS Code recommends for dev containers. |
 | Cloud dev environments (Codespaces, Gitpod, Coder) | — | Through a deployment: `pazz deploy serve` with a token for a dev folder ([deployed-agents.md](deployed-agents.md)). |
 
 The engine is found automatically (`docker`, then `podman`); set `PAZZ_CONTAINER_ENGINE` to choose one.
+
+### Windows
+
+Native Windows has no sandbox for an agent, so a container is how an agent there uses this project's secrets without being able to read the vault. On Windows, anything running as you can use an unlocked vault, an agent started outside the container included. So:
+
+- **`pazz container` in the foreground keeps the key in its own process.** If the vault is locked when it starts, it asks for the passphrase and never starts an unlock agent; nothing else on the machine can decrypt while it serves, and the key is gone when it stops.
+- **If the vault is already unlocked, it says so**: other programs can use it while it serves. `pazz lock` first.
+- **`--background`** (for `initializeCommand`) has to unlock the vault for the server it starts, as on macOS and Linux; it locks again when the container stops. Prefer the foreground while an agent runs on Windows itself.
+- Approval dialogs (`--confirm`, `--allow-protected`) work. `pazz request`, where the agent asks you to type a value into a dialog, is not available on Windows yet; run `pazz insert` yourself.
+- A project on a Windows drive is shared with the engine's VM, which is slower for large repos than the WSL filesystem.
+
+To check it with your engine, from a normal terminal after `cargo build`: `powershell -NoProfile -File scripts\e2e-container.ps1` (add `-Dialog` to also approve a prod release). It registers a throwaway vault named `pazz-e2e` and removes it at the end.
 
 ## Security notes
 

@@ -46,6 +46,9 @@ pub fn read_value(multiline: bool, echo: bool) -> Result<Zeroizing<String>> {
         std::io::stdin().read_to_string(&mut s)?;
         if s.ends_with('\n') {
             s.pop();
+            if s.ends_with('\r') {
+                s.pop();
+            }
         }
     } else if multiline {
         eprintln!("Enter contents, finish with Ctrl-D:");

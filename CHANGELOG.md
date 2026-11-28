@@ -19,6 +19,7 @@ No release yet. What exists now:
 - `pazz run [--only NAME…]`: secrets as environment variables for one command, output masked as it streams (prompts show at once), including common encodings; names that change how programs run are never exported.
 - `pazz scan [--staged] [--agents]`: finds actual stored values in files, staged changes and agent transcripts; transcript hits are marked exposed.
 - `pazz.toml`, committed with a project: settings (`pazz set`, `unset`, `settings`; plain values `pazz run` passes unmasked, shared or per environment, refused if they look like secrets; a direct `pazz run` asks before using a `pazz.toml` you haven't seen in that form, so a cloned repo can't point a command's credentials at another host) and `[needs]` for `pazz needs`. A linked worktree whose git records use relative paths maps to its project, and a look-alike directory can no longer pose as one. `pazz status` and `pazz claude` warn about `.env` files left behind. `pazz doctor`; `pazz log`.
+- `insert` drops the line end of a piped value whether it is `\n` or `\r\n`, so a value piped from Windows PowerShell no longer keeps a stray carriage return.
 
 ### Agents
 - docs/deployed-agents.md: "Running a fleet" (one central vault repo, sites refreshing from it, what to plan for at scale), with an overview in the README.

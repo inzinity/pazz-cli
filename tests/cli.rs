@@ -45,6 +45,13 @@ fn insert_then_show_roundtrip() {
 }
 
 #[test]
+fn a_value_piped_with_windows_line_ends_is_stored_without_them() {
+    let e = Env::ready();
+    e.ok(&["insert", "db"], Some("s3cret\r\n"));
+    assert_eq!(e.ok(&["show", "db"], None), "s3cret");
+}
+
+#[test]
 fn a_mistyped_command_is_an_error_not_a_secret_lookup() {
     let e = Env::ready();
     assert!(e.fail(&["lsit"], None).contains("unrecognized subcommand"));

@@ -524,17 +524,53 @@ pub fn ask_choice(msg: &str, once: &str, session: Option<&str>) -> Approval {
     };
     let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
     // zenity exits 5 on its timeout
-    if answer == "NoAnswer" || out.status.code() == Some(5) {
-        Approval::NoAnswer
+    let yes = if answer == "NoAnswer" || out.status.code() == Some(5) {
+        return Approval::NoAnswer;
     } else if session.is_some_and(|s| answer == s) {
         Approval::Session
     } else if answer == once || (out.status.success() && answer.is_empty() && !cfg!(windows)) {
         // zenity says the ok label by exiting 0 with nothing on stdout; on Windows nothing is a no
         Approval::Once
     } else {
-        Approval::Deny
+        return Approval::Deny;
+    };
+    if !cfg!(target_os = "macos") {
+        return yes;
+    }
+    // a process allowed to drive the desktop could click the button, but can't give Touch ID or
+    // the login password
+    match owner_check(&format!("confirm \"{answer}\" in the pazz dialog")).as_str() {
+        "yes" => yes,
+        "timeout" => Approval::NoAnswer,
+        _ => Approval::Deny,
     }
 }
+
+/// Touch ID, or the login password where there is none, through LocalAuthentication; prints `yes`,
+/// `no` or `timeout`.
+fn owner_check(reason: &str) -> String {
+    let out = Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", OWNER_CHECK, reason])
+        .arg(DIALOG_SECS.to_string())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+const OWNER_CHECK: &str = r#"
+ObjC.import('LocalAuthentication');
+function run(argv) {
+  var done = false, ok = false;
+  // 2: LAPolicyDeviceOwnerAuthentication, biometrics or the login password
+  $.LAContext.alloc.init.evaluatePolicyLocalizedReasonReply(2, argv[0], function (s) { ok = s; done = true; });
+  var until = $.NSDate.dateWithTimeIntervalSinceNow(Number(argv[1]));
+  while (!done && until.timeIntervalSinceNow > 0)
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1));
+  return done ? (ok ? 'yes' : 'no') : 'timeout';
+}
+"#;
 
 /// `ask_choice` on Windows: prints the label of the button pressed, `NoAnswer` on the timeout, and
 /// `Deny` when the window is closed, so closing it never reads as a yes.

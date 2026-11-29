@@ -977,13 +977,24 @@ exit 0"#,
     assert!(read(out.join("err")).contains("protected environment"));
 }
 
-/// A stand-in dialog that clicks `button` and records each question.
-fn approver(e: &Env, button: &str) -> PathBuf {
+/// A stand-in dialog that clicks `button` and records each question; on macOS the owner check that
+/// follows a yes answers `owner` and is recorded in `owner-asked`.
+fn approver(e: &Env, button: &str, owner: &str) -> PathBuf {
     let dbin = e.dir("approvebin");
     fs::create_dir_all(&dbin).unwrap();
     let log = e.dir("asked");
     for name in ["osascript", "zenity"] {
-        let body = if name == "zenity" && button == "Allow once" {
+        let body = if name == "osascript" {
+            format!(
+                "[ \"$1\" = -l ] && {{ echo x >> {}; echo '{owner}'; exit 0; }}\n{}",
+                e.dir("owner-asked").display(),
+                if button == "Deny" {
+                    format!("echo x >> {}; exit 1", log.display())
+                } else {
+                    format!("echo x >> {}; echo '{button}'", log.display())
+                }
+            )
+        } else if name == "zenity" && button == "Allow once" {
             format!("echo x >> {}; exit 0", log.display())
         } else if button == "Deny" {
             format!("echo x >> {}; exit 1", log.display())
@@ -1006,7 +1017,7 @@ fn with_confirm_each_release_waits_for_the_person() {
         ("Allow for session", 2, 1),
     ] {
         let e = seeded();
-        let dbin = approver(&e, button);
+        let dbin = approver(&e, button, "yes");
         let (bin, out) = fake(
             &e,
             "claude",
@@ -1036,6 +1047,32 @@ exit 0"#,
         if button == "NoAnswer" {
             assert!(run.contains("no answer") && !run.contains("declined"), "{run}");
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_clicked_allow_needs_the_owner_too() {
+    // a process driving the desktop can click the button, not give Touch ID or the login password
+    for (owner, said) in [("no", "declined"), ("timeout", "no answer"), ("", "declined")] {
+        let e = seeded();
+        let dbin = approver(&e, "Allow for session", owner);
+        let (bin, out) = fake(
+            &e,
+            "claude",
+            "pazz run -- true >> $OUT/run 2>&1 && echo ran >> $OUT/run\nexit 0",
+        );
+        let path = format!(
+            "{}:{}:{}",
+            bin.display(),
+            dbin.display(),
+            std::env::var("PATH").unwrap()
+        );
+        let o = e.raw_env(&e.dir("proj/app"), &["claude", "--confirm"], None, &[("PATH", &path)]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let run = read(out.join("run"));
+        assert!(!run.contains("ran") && run.contains(said), "{owner}: {run}");
+        assert_eq!(read(e.dir("owner-asked")).lines().count(), 1, "{owner}");
     }
 }
 
@@ -1082,7 +1119,7 @@ pazz run -- sh -c 'echo "port $PORT"' > $OUT/run 2>&1"#,
 #[test]
 fn allow_for_session_covers_the_exact_entries_not_their_names_elsewhere() {
     let e = seeded();
-    let dbin = approver(&e, "Allow for session");
+    let dbin = approver(&e, "Allow for session", "yes");
     let (bin, out) = fake(
         &e,
         "claude",
@@ -1186,7 +1223,7 @@ exit 0"#,
 #[test]
 fn a_protected_environment_can_be_opened_for_one_session_to_run_with_only() {
     let e = seeded();
-    let dbin = approver(&e, "Allow once");
+    let dbin = approver(&e, "Allow once", "yes");
     let (bin, out) = fake(
         &e,
         "claude",
@@ -1304,7 +1341,12 @@ fn dialog_saying(e: &Env, answer: &str) -> String {
     let dbin = e.dir("dialogbin");
     fs::create_dir_all(&dbin).unwrap();
     for name in ["osascript", "zenity"] {
-        fs::write(dbin.join(name), format!("#!/bin/sh\necho '{answer}'\n")).unwrap();
+        // the owner check after a yes on macOS passes
+        fs::write(
+            dbin.join(name),
+            format!("#!/bin/sh\n[ \"$1\" = -l ] && echo yes && exit 0\necho '{answer}'\n"),
+        )
+        .unwrap();
         fs::set_permissions(dbin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
     }
     dbin.display().to_string()

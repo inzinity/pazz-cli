@@ -23,6 +23,7 @@ No release yet. What exists now:
 
 ### Agents
 - `scripts/e2e-agents.sh` checks that the agent can't write `.git/hooks` or `.git/config`, or rename `.git` away; both agents' own sandboxes refuse it on macOS and Linux.
+- On macOS, approving in a pazz dialog (`--confirm` releases, `request-access`) also asks for Touch ID, or the login password where there is none, so a process able to drive the desktop can't approve by clicking.
 - `pazz doctor` on Windows checks that a container engine answers, not only that its CLI is installed, and warns when Claude Code or Codex is installed on Windows itself.
 - On Windows, `pazz claude` and `pazz codex` run the agent in a container that mounts only the project, served like a dev container, with the same flags as on macOS and Linux. The image is built once, with Linux pazz from the same commit.
 - `pazz container` runs on native Windows (Docker Desktop or podman machine), so an agent in a dev container can use a project's secrets there with the same commands. In the foreground it keeps the key in its own process instead of starting an unlock agent, since anything running as you on Windows could use one. Approval dialogs work on Windows; `scripts/e2e-container.ps1` checks the flow with a real engine.

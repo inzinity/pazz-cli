@@ -52,9 +52,19 @@ pub(crate) fn engine() -> Result<String> {
             return Ok(e.to_string());
         }
     }
-    bail!(
-        "neither docker nor podman answers: install one and start its engine (Docker Desktop, `podman machine start`), or set PAZZ_CONTAINER_ENGINE"
-    )
+    // none answers in time: the first one installed, whose own errors then say what is wrong
+    for e in ["docker", "podman"] {
+        if Command::new(e)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return Ok(e.to_string());
+        }
+    }
+    bail!("neither docker nor podman found (set PAZZ_CONTAINER_ENGINE to choose one)")
 }
 
 /// Whether `engine`'s server answers, not only its CLI: Docker Desktop's CLI answers `--version` while
@@ -278,7 +288,8 @@ pub fn connect(o: Options) -> Result<()> {
     // Windows also looks up programs in the current directory, which is the project the container
     // can write to
     #[cfg(windows)]
-    // SAFETY: no other thread runs yet
+    // SAFETY: Windows only, where std serialises every access to the environment; `pazz claude`
+    // serves from a thread while another starts processes
     unsafe {
         std::env::set_var("NoDefaultCurrentDirectoryInExePath", "1")
     };

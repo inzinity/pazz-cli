@@ -86,17 +86,26 @@ fn image(engine: &str) -> Result<String> {
     if let Ok(i) = std::env::var("PAZZ_AGENT_IMAGE") {
         return Ok(i);
     }
-    let commit = env!("PAZZ_COMMIT");
+    let built_from = env!("PAZZ_COMMIT");
+    let (commit, dirty) = match built_from.strip_suffix("-dirty") {
+        Some(c) => (c, true),
+        None => (built_from, false),
+    };
     if commit.len() < 12 {
         bail!(
             "this pazz was not built from a git checkout, so it can't build its agent image; set PAZZ_AGENT_IMAGE to an image with Linux pazz, Claude Code and Codex"
         );
     }
-    let tag = format!("localhost/pazz-agent:{}", &commit[..12]);
-    if container::output(engine, &["image", "inspect", "--format", "{{.Id}}", &tag]).is_ok() {
+    let tag = format!(
+        "localhost/pazz-agent:{}{}",
+        &commit[..12],
+        if dirty { "-dirty" } else { "" }
+    );
+    // an image of uncommitted source is never reused: that source may have changed since
+    if !dirty && container::output(engine, &["image", "inspect", "--format", "{{.Id}}", &tag]).is_ok() {
         return Ok(tag);
     }
-    eprintln!("[pazz] building the agent image {tag}: once, a few minutes");
+    eprintln!("[pazz] building the agent image {tag}: a few minutes");
     let dir = tempfile::tempdir()?;
     let local = Path::new(env!("CARGO_MANIFEST_DIR"));
     // only while that checkout is still at this binary's commit: the relay inside must speak the
@@ -111,6 +120,11 @@ fn image(engine: &str) -> Result<String> {
     let source = if at_commit && local.join("src").is_dir() {
         copy_source(local, &dir.path().join("pazz"))?;
         Source::Local
+    } else if dirty {
+        bail!(
+            "this pazz was built from uncommitted changes in {}, which is no longer at commit {commit}; rebuild pazz, or set PAZZ_AGENT_IMAGE",
+            local.display()
+        );
     } else {
         Source::Git(commit)
     };
@@ -140,20 +154,55 @@ fn workdir(project: &Path) -> String {
     format!("/workspaces/{}", if name.is_empty() { "project" } else { name })
 }
 
-/// The container: the project and the logins volume, nothing else of the host.
+/// A canonical path as the engine's CLI takes it: `C:\…` or `\\server\share\…`, not `\\?\…`.
+fn host_form(p: &Path) -> String {
+    let s = p.display().to_string();
+    match s.strip_prefix(r"\\?\UNC\") {
+        Some(unc) => format!(r"\\{unc}"),
+        None => s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
+    }
+}
+
+/// Marks a session's container, named after the pazz that started it (`pazz-agent-<pid>`), so a
+/// later run can remove one whose pazz was killed before it could (Ctrl-C at the passphrase prompt,
+/// a closed window).
+const OWNER_LABEL: &str = "pazz.agent.owner";
+const NAME_PREFIX: &str = "pazz-agent-";
+
+/// The container: the project and its home volume, nothing else of the host.
 fn run_args(name: &str, project: &Path, workdir: &str, image: &str) -> Vec<String> {
-    // the engine's CLI takes a plain drive path, not the `\\?\` form of a canonical one
-    let shown = project.display().to_string();
-    let host = shown.strip_prefix(r"\\?\").unwrap_or(&shown);
-    let mut args: Vec<String> = ["run", "-d", "--rm", "--name", name, "-v", &format!("{host}:{workdir}")]
-        .map(String::from)
-        .to_vec();
+    let host = host_form(project);
+    let mut args: Vec<String> = [
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        name,
+        "--label",
+        &format!("{OWNER_LABEL}={}", std::process::id()),
+        "-v",
+        &format!("{host}:{workdir}"),
+    ]
+    .map(String::from)
+    .to_vec();
     // git runs hooks, and what `core.hooksPath` or `core.fsmonitor` name, as you on this host the next
-    // time you use the repo: the agent may commit, but never change what git runs
-    for p in ["hooks", "config"] {
-        if project.join(".git").join(p).exists() {
-            args.extend(["-v".into(), format!(r"{host}\.git\{p}:{workdir}/.git/{p}:ro")]);
-        }
+    // time you use the repo: the agent may commit, but never change what git runs. `.git` is a mount
+    // of its own, so it can't be renamed or removed and replaced from the writable project either.
+    let git = project.join(".git");
+    let mounts: &[(&str, &str, &str)] = if git.is_file() {
+        // a linked worktree: its `gitdir:` line must keep pointing where it does
+        &[(r"\.git", "/.git", ":ro")]
+    } else if git.is_dir() {
+        &[
+            (r"\.git", "/.git", ""),
+            (r"\.git\hooks", "/.git/hooks", ":ro"),
+            (r"\.git\config", "/.git/config", ":ro"),
+        ]
+    } else {
+        &[]
+    };
+    for (from, to, mode) in mounts {
+        args.extend(["-v".into(), format!("{host}{from}:{workdir}{to}{mode}")]);
     }
     args.extend(
         [
@@ -168,6 +217,61 @@ fn run_args(name: &str, project: &Path, workdir: &str, image: &str) -> Vec<Strin
         .map(String::from),
     );
     args
+}
+
+fn alive(pid: u32) -> bool {
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn GetExitCodeProcess(process: *mut std::ffi::c_void, code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0;
+        let running = GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE;
+        CloseHandle(h);
+        running
+    }
+}
+
+/// Removes agent containers whose pazz is gone: each still mounts its project.
+fn remove_abandoned(engine: &str) {
+    let filter = format!("label={OWNER_LABEL}");
+    let Ok(list) = container::output(engine, &["ps", "-a", "--filter", &filter, "--format", "{{.Names}}"]) else {
+        return;
+    };
+    for name in list.lines().map(str::trim) {
+        if name
+            .strip_prefix(NAME_PREFIX)
+            .and_then(|pid| pid.parse().ok())
+            .is_some_and(|pid| !alive(pid))
+        {
+            let _ = container::output(engine, &["rm", "-f", name]);
+        }
+    }
+}
+
+/// The container sees all of the project, so it must not be a folder that holds your home, pazz's
+/// config or a vault's store.
+fn check_project(project: &Path) -> Result<()> {
+    let mut private: Vec<std::path::PathBuf> = dirs::home_dir().into_iter().collect();
+    private.push(crate::vault::config_root());
+    private.extend(crate::vault::all()?.into_iter().map(|v| v.store));
+    for p in private.iter().filter_map(|p| p.canonicalize().ok()) {
+        if p.starts_with(project) {
+            bail!(
+                "{} holds {}; start from a project directory",
+                host_form(project),
+                host_form(&p)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Removes the container however the session ends; the relay ends with it, and so does serving.
@@ -188,9 +292,23 @@ pub fn run(tool: Tool, allow_env: &[String], allow_protected: &[String], confirm
     guard::require_human(tool.name())?;
     let project = std::env::current_dir()?.canonicalize()?;
     session::project_scope(&project)?;
+    check_project(&project)?;
+    let git = project.join(".git");
+    if git.is_dir() {
+        // mounted read-only, so they must exist first; an agent that could create them would decide
+        // what git runs
+        std::fs::create_dir_all(git.join("hooks"))?;
+        if !git.join("config").exists() {
+            std::fs::write(git.join("config"), "")?;
+        }
+    }
     let engine = container::engine()?;
+    // serving picks its engine again: it must be this one, and not wait for a stuck one twice
+    // SAFETY: no other thread runs yet
+    unsafe { std::env::set_var("PAZZ_CONTAINER_ENGINE", &engine) };
+    remove_abandoned(&engine);
     let image = image(&engine)?;
-    let name = format!("pazz-agent-{}", std::process::id());
+    let name = format!("{NAME_PREFIX}{}", std::process::id());
     let workdir = workdir(&project);
     let run: Vec<String> = run_args(&name, &project, &workdir, &image);
     let id = container::output(&engine, &run.iter().map(String::as_str).collect::<Vec<_>>())
@@ -269,7 +387,34 @@ mod windows_tests {
             let ro = format!(r"{host}\.git\{p}:/workspaces/p/.git/{p}:ro");
             assert!(args.contains(&ro), "{args:?}");
         }
-        assert_eq!(args.iter().filter(|a| *a == "-v").count(), 4, "{args:?}");
+        // `.git` is a mount of its own, so it can't be renamed away and replaced
+        assert!(args.contains(&format!(r"{host}\.git:/workspaces/p/.git")), "{args:?}");
+        assert_eq!(args.iter().filter(|a| *a == "-v").count(), 5, "{args:?}");
+    }
+
+    #[test]
+    fn a_worktree_link_is_read_only() {
+        let t = tempfile::tempdir().unwrap();
+        let project = t.path().canonicalize().unwrap();
+        std::fs::write(project.join(".git"), "gitdir: C:/elsewhere").unwrap();
+        let args = run_args("n", &project, "/workspaces/p", "img");
+        let host = host_form(&project);
+        assert!(
+            args.contains(&format!(r"{host}\.git:/workspaces/p/.git:ro")),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn network_paths_keep_their_server() {
+        assert_eq!(host_form(Path::new(r"\\?\UNC\srv\share\app")), r"\\srv\share\app");
+        assert_eq!(host_form(Path::new(r"\\?\D:\app")), r"D:\app");
+    }
+
+    #[test]
+    fn a_folder_holding_home_is_refused() {
+        let home = dirs::home_dir().unwrap().canonicalize().unwrap();
+        assert!(check_project(home.parent().unwrap()).is_err());
     }
 
     #[test]

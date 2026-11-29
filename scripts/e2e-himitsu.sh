@@ -33,9 +33,10 @@ cd "$HOME/acme/api" || exit 1
 "$PAZZ" bind team "$HOME/acme/api" >/dev/null 2>&1
 printf 'postgres://dev' | "$PAZZ" insert DATABASE_URL 2>/dev/null
 printf 'postgres://prod' | "$PAZZ" --env production insert DATABASE_URL 2>/dev/null
-printf 'sk_test_123' | "$PAZZ" insert stripe-key 2>/dev/null
+printf 'sk_test_123' | "$PAZZ" --env none insert stripe-key 2>/dev/null
 "$PAZZ" tag stripe-key --host api.stripe.com 2>/dev/null
-printf 'postgres://dev2' | "$PAZZ" insert -f DATABASE_URL 2>/dev/null
+# shared on purpose: beside a protected environment, pazz asks otherwise
+printf 'postgres://dev2' | "$PAZZ" --env none insert -f DATABASE_URL 2>/dev/null
 
 dump() { curl -s "http://127.0.0.1:$PORT/dump"; }
 state=$(dump | python3 -I -c '
@@ -46,16 +47,16 @@ for s in d["secrets"]: print(envs[s["environmentId"]], s["key"], s["value"], s["
 check "values land in the mapped environments" \
   'grep -q "^development DATABASE_URL postgres://dev2 2" <<<"$state" && grep -q "^production DATABASE_URL postgres://prod 1" <<<"$state"'
 check "tags are kept in the notes" 'grep -q "stripe-key sk_test_123 .*pazz-meta: .*api.stripe.com" <<<"$state"'
-check "ls shows the environment level" '"$PAZZ" ls 2>/dev/null | grep -q "@production"'
+check "ls shows the environment level" '"$PAZZ" ls 2>/dev/null | grep "@production" >/dev/null'
 check "run gets the development value" \
-  '"$PAZZ" run -- sh -c "[ \"\$DATABASE_URL\" = postgres://dev2 ] && echo yes" 2>/dev/null | grep -q yes'
+  '"$PAZZ" run -- sh -c "[ \"\$DATABASE_URL\" = postgres://dev2 ] && echo yes" 2>/dev/null | grep yes >/dev/null'
 check "run --env production gets the production value" \
-  '"$PAZZ" --env production run -- sh -c "[ \"\$DATABASE_URL\" = postgres://prod ] && echo yes" 2>/dev/null | grep -q yes'
-check "info shows the tagged host" '"$PAZZ" info stripe-key 2>&1 | grep -q api.stripe.com'
+  '"$PAZZ" --env production run -- sh -c "[ \"\$DATABASE_URL\" = postgres://prod ] && echo yes" 2>/dev/null | grep yes >/dev/null'
+check "info shows the tagged host" '"$PAZZ" info stripe-key 2>&1 | grep api.stripe.com >/dev/null'
 check "the base environment has only one name" \
-  '! printf x | "$PAZZ" --env development insert DATABASE_URL >/dev/null 2>&1 && dump | grep -q postgres://dev2'
+  '! printf x | "$PAZZ" --env development insert DATABASE_URL >/dev/null 2>&1 && dump | grep postgres://dev2 >/dev/null'
 "$PAZZ" rm -f stripe-key 2>/dev/null
-check "rm deletes it in the store" '! dump | grep -q stripe-key'
+check "rm deletes it in the store" '! dump | grep stripe-key >/dev/null'
 check "a wrong token is an error, not an empty vault" \
   '! HIMITSU_TOKEN=wrong "$PAZZ" ls >/dev/null 2>&1'
 

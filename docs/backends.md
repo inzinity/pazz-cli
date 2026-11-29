@@ -38,6 +38,17 @@ pazz bind team ~/Clients/acme/api
 
 `acme/api/DATABASE_URL` is the key `DATABASE_URL` in the project's `development` environment (`base=SLUG` picks another), and `acme/api/@production/DATABASE_URL` the one in `production`, which pazz keeps from agents by default and Himitsu protects too. Keywords, description, hosts and expiry are one `pazz-meta:` line in the secret's notes, below any notes people wrote; whoever can edit notes in Himitsu can change where a host-tagged key is sent. Use `UPPER_SNAKE_CASE` names: others are stored, but Himitsu's drift check flags them. `write=false` with a read-only key makes the vault read-only in pazz; `token-file=PATH` reads the key from a file instead. Himitsu limits each API key to 120 requests a minute by default, and every pazz command makes a few: when a burst hits the limit, the helper waits out the window (up to a minute) instead of failing. `scripts/e2e-himitsu.sh` runs pazz through the helper against a stand-in for Himitsu's API; the helper has also been run against a real Himitsu server (commit 6df08b8, September 2026).
 
+**[1Password](https://1password.com)**, through the 1Password CLI (`op`) and the helper in [`contrib/backends/pazz-backend-1password`](../contrib/backends/pazz-backend-1password) (Python 3, standard library only):
+
+```sh
+brew install 1password-cli                        # then 1Password → Settings → Developer → Integrate with 1Password CLI
+pazz vault add team --backend /path/to/pazz-backend-1password \
+  --backend-arg map=acme/api=Engineering          # a pazz scope → a 1Password vault (repeatable)
+pazz bind team ~/Clients/acme/api
+```
+
+`acme/api/db-url` is the item titled `db-url` in the vault `Engineering`, its value the item's password field (`field=credential` reads an API Credential's field instead), and `acme/api/@prod/db-url` the item `@prod/db-url`. Items pazz creates are Passwords; items you made yourself are read as they are, and titles that aren't valid pazz names (spaces, for example) are skipped. Two items with the same title are an error, never a guess. Keywords, description, hosts and expiry are a `pazz-meta` text field on the item: whoever can edit items in that vault can change where a host-tagged key is sent. Values reach `op` only in a private temporary file, never on its command line. Sign-in is whatever `op` uses: the desktop app with Touch ID for a person (expect its prompt when the broker first reads the store in a session), or a service account (`OP_SERVICE_ACCOUNT_TOKEN`) on a server. The broker runs the helper outside the agent's sandbox, and the sandbox denies `op`'s config and the desktop app's CLI integration, so an agent can't use your 1Password sign-in itself. `account=` picks an account, `op=PATH` a binary, and `write=false` makes the vault read-only in pazz. `scripts/e2e-1password.sh` runs pazz through the helper against a stand-in for `op`, or against your own account with `OP_REAL=1 OP_TEST_VAULT=<an empty vault>`.
+
 **Any other store**, through a helper program:
 
 ```sh

@@ -819,6 +819,41 @@ fn settings_also_protect_the_socket_directory_and_proc() {
 }
 
 #[test]
+fn neither_agent_can_change_what_git_runs() {
+    let e = seeded();
+    let app = e.dir("proj/app");
+    fs::create_dir_all(app.join(".git/hooks")).unwrap();
+    let dotgit = app.canonicalize().unwrap().join(".git");
+    let claude = |e: &Env| -> serde_json::Value {
+        let (bin, out) = fake(e, "claude", r#"cp "$2" $OUT/settings.json"#);
+        assert!(launch(e, &bin, &["claude"]).ok);
+        serde_json::from_str(&read(out.join("settings.json"))).unwrap()
+    };
+    let s = claude(&e);
+    let deny_write = s["sandbox"]["filesystem"]["denyWrite"].to_string();
+    let deny_tools = s["permissions"]["deny"].to_string();
+    for p in [dotgit.join("hooks"), dotgit.join("config")] {
+        assert!(deny_write.contains(&format!("\"{}\"", p.display())), "{deny_write}");
+        assert!(
+            deny_tools.contains(&format!("Edit(/{}/**)", p.display())),
+            "{deny_tools}"
+        );
+    }
+    let (bin, out) = fake(&e, "codex", "");
+    assert!(launch(&e, &bin, &["codex"]).ok);
+    let args = read(out.join("args"));
+    assert!(args.contains(&format!("\"{}\"=\"read\"", dotgit.display())), "{args}");
+    // a linked worktree's `.git` file says where its hooks and config are
+    fs::remove_dir_all(&dotgit).unwrap();
+    fs::write(&dotgit, "gitdir: /elsewhere\n").unwrap();
+    let deny_write = claude(&e)["sandbox"]["filesystem"]["denyWrite"].to_string();
+    assert!(
+        deny_write.contains(&format!("\"{}\"", dotgit.display())),
+        "{deny_write}"
+    );
+}
+
+#[test]
 fn a_session_that_unlocked_the_vault_locks_it_again() {
     let e = seeded();
     e.ok(&["lock"], None);

@@ -114,10 +114,7 @@ pub fn doctor() -> Result<()> {
     println!("this directory");
     let project = vault::project_of(&here);
     if project != here {
-        #[cfg(unix)]
-        let shown = crate::launch::home_relative(&project);
-        #[cfg(not(unix))]
-        let shown = project.display().to_string();
+        let shown = crate::session::home_relative(&project);
         r.ok(&format!(
             "a git worktree of {}: its vault and scope apply here",
             guard::clean(&shown)

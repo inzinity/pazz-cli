@@ -1,6 +1,8 @@
 //! Placeholders for Postgres: the command gets `postgres://pazz:<token>@127.0.0.1:<port>/db`, and the
 //! broker, outside the sandbox, logs in to the real server with the real user and password from
 //! the vault, then relays the session. The command never holds the database password.
+// Windows builds only the URL parsing a container host's broker uses
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use crate::proxy::Registry;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -8,6 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::TcpStream;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -149,6 +152,7 @@ fn cstrings(b: &[u8]) -> Vec<String> {
 }
 
 /// The client's startup parameters, after declining TLS (the link to `pazz run` is local).
+#[cfg(unix)]
 fn client_startup(mut c: &UnixStream, deadline: Instant) -> Result<Vec<(String, String)>> {
     let mut r = Deadline(c, deadline);
     loop {
@@ -175,8 +179,10 @@ fn client_startup(mut c: &UnixStream, deadline: Instant) -> Result<Vec<(String, 
 
 /// Reads within an overall deadline: the broker connection is open before any credential is
 /// checked, so a client dripping bytes could otherwise hold a slot for as long as it likes.
+#[cfg(unix)]
 struct Deadline<'a>(&'a UnixStream, Instant);
 
+#[cfg(unix)]
 impl Read for Deadline<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let left = self.1.saturating_duration_since(Instant::now());
@@ -435,6 +441,7 @@ fn login(up: &mut dyn Stream, u: &Url, params: &[(String, String)]) -> Result<()
 }
 
 /// Broker side: one Postgres connection from `pazz run`'s port.
+#[cfg(unix)]
 pub fn serve(mut c: UnixStream, reg: &Registry) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let params = client_startup(&c, deadline)?;
@@ -470,6 +477,7 @@ pub fn serve(mut c: UnixStream, reg: &Registry) -> Result<()> {
 }
 
 /// Both directions over one thread: the upstream may be TLS, which can't be split between two.
+#[cfg(unix)]
 fn relay(mut c: UnixStream, up: &mut dyn Stream, live: impl Fn() -> bool) -> Result<()> {
     let tick = Some(Duration::from_millis(10));
     c.set_read_timeout(tick)?;
@@ -504,7 +512,7 @@ fn relay(mut c: UnixStream, up: &mut dyn Stream, live: impl Fn() -> bool) -> Res
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

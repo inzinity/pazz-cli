@@ -3,6 +3,8 @@
 //! base URL; `pazz run` tunnels each HTTP connection to the broker, which swaps the token for the
 //! real value and sends the request over TLS to the tagged host only. The value never enters the
 //! sandbox. No TLS is intercepted: clients reach the API through its base URL.
+// Windows builds only what a container host passes on: placeholder types and the registry
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use crate::broker;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -11,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
@@ -18,13 +21,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
+#[cfg(unix)]
 mod gateway;
 mod http;
+#[cfg(unix)]
 mod local;
 
+#[cfg(unix)]
 use gateway::Head;
+#[cfg(unix)]
 pub use gateway::serve;
 pub(crate) use http::{http, tcp_connect};
+#[cfg(unix)]
 pub use local::{Local, listen};
 
 pub(super) const MAX_HEAD: usize = 64 << 10;
@@ -131,6 +139,7 @@ impl Registry {
     }
 
     /// The token a request carries: in its target, a header value or its Basic credentials.
+    #[cfg(unix)]
     fn find(&self, head: &Head) -> Option<(String, Zeroizing<String>, String)> {
         let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut places: Vec<String> = vec![head.target.clone()];
@@ -158,6 +167,7 @@ const BASE_URL_VARS: &[(&str, &str, &str)] = &[
 
 /// Environment for the command: each token, `<VAR>_BASE_URL`, the SDK variable of a known host, and
 /// (unless the user has a proxy of their own) the proxy and CA trust variables common clients read.
+#[cfg(unix)]
 pub fn command_env(ph: &[Placeholder], local: &Local) -> Vec<(String, Zeroizing<String>)> {
     let port = local.port;
     let mut out = Vec::new();
@@ -225,7 +235,7 @@ pub(super) fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     memchr::memmem::find(h, n)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::gateway::*;
     use super::*;

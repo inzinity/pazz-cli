@@ -3,10 +3,8 @@ mod agent;
 #[cfg(unix)]
 mod autosync;
 mod backend;
-#[cfg(unix)]
 mod broker;
 mod cli;
-#[cfg(unix)]
 mod container;
 mod crypto;
 #[cfg(unix)]
@@ -23,13 +21,12 @@ mod needs;
 mod ops;
 #[cfg(unix)]
 mod peer;
-#[cfg(unix)]
 mod pg;
-#[cfg(unix)]
 mod proxy;
 mod push;
 mod runner;
 mod scan;
+mod session;
 mod settings;
 mod store;
 mod vault;
@@ -580,7 +577,6 @@ fn run() -> Result<()> {
         }) => launch::run(launch::Kind::Codex, &allow_env, &allow_protected, confirm, &args),
         #[cfg(not(unix))]
         Some(Cmd::Claude { .. } | Cmd::Codex { .. }) => anyhow::bail!("sandboxed agents need macOS or Linux"),
-        #[cfg(unix)]
         Some(Cmd::Container {
             name,
             allow_env,
@@ -598,8 +594,6 @@ fn run() -> Result<()> {
             allow_protected,
             lock_on_exit,
         }),
-        #[cfg(not(unix))]
-        Some(Cmd::Container { .. }) => anyhow::bail!("on Windows, run pazz in WSL2 (see docs/dev-containers.md)"),
         Some(Cmd::Relay { .. }) => anyhow::bail!("the relay runs only inside a Linux container"),
         #[cfg(unix)]
         Some(Cmd::Deploy { cmd }) => match cmd {

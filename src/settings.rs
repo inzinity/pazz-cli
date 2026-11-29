@@ -132,7 +132,7 @@ pub fn looks_secret(v: &str) -> bool {
         return true;
     }
     v.split(|c: char| !(c.is_ascii_alphanumeric() || "+/=_-.".contains(c)))
-        .flat_map(|t| t.split(['/', '.']).chain(std::iter::once(t)))
+        .flat_map(|t| t.split(['/', '.']).chain((!t.split('/').any(is_hostname)).then_some(t)))
         .any(|t| {
             PREFIXES.iter().any(|p| t.starts_with(p) && t.len() >= p.len() + 8)
                 || (t.len() >= 20
@@ -140,6 +140,21 @@ pub fn looks_secret(v: &str) -> bool {
                     && t.chars().any(|c| c.is_ascii_alphabetic())
                     && entropy(t) >= 3.5)
         })
+}
+
+/// `s08ae.syd6.example.net`: a host name, not a token. Taken whole, its length and mix of letters and
+/// digits read as random; its labels are still checked one by one.
+fn is_hostname(t: &str) -> bool {
+    let labels: Vec<&str> = t.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+        && labels
+            .last()
+            .is_some_and(|l| l.len() >= 2 && l.chars().all(|c| c.is_ascii_lowercase()))
 }
 
 fn as_text(v: &toml_edit::Value) -> Option<String> {
@@ -167,7 +182,7 @@ fn for_env(doc: &DocumentMut, env: Option<&str>) -> Result<Vec<(String, String)>
             bail!("pazz.toml: write {} as {name}", guard::clean(k));
         }
         let v = as_text(v).with_context(|| format!("pazz.toml: {name} must be a string, number or true/false"))?;
-        if looks_secret(&v) {
+        if looks_secret(&v) && !is_forced(&name, &v) {
             bail!(
                 "pazz.toml: {name} looks like a secret, so pazz won't load it; secrets go in the vault (`pazz insert`), and its old value should be rotated, since this file is committed"
             );
@@ -268,14 +283,38 @@ fn is_pinned(d: &str) -> bool {
 }
 
 fn pin(d: &str) -> Result<()> {
+    append_line(&pins(), d)
+}
+
+/// Settings a person kept with `set --force`: a run loads them although they look like secrets.
+/// Only a digest of name and value, in your config, which a cloned repo or a sandboxed agent can't
+/// write; a value changed in the file by hand is refused again.
+fn forced() -> PathBuf {
+    crate::vault::config_root().join("settings.forced")
+}
+
+fn forced_digest(name: &str, v: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(name.as_bytes());
+    h.update([0]);
+    h.update(v.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn is_forced(name: &str, v: &str) -> bool {
+    let d = forced_digest(name, v);
+    std::fs::read_to_string(forced()).is_ok_and(|t| t.lines().any(|l| l == d))
+}
+
+fn append_line(p: &Path, line: &str) -> Result<()> {
     use std::io::Write;
-    let p = pins();
     std::fs::create_dir_all(p.parent().context("no config dir")?)?;
     let mut o = std::fs::OpenOptions::new();
     o.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    writeln!(o.open(p)?, "{d}")?;
+    writeln!(o.open(p)?, "{line}")?;
     Ok(())
 }
 
@@ -333,6 +372,9 @@ pub fn set(name: &str, v: &str, env: Option<&str>, force: bool) -> Result<()> {
             );
         }
         guard::require_human("set --force")?;
+        if !is_forced(&name, v) {
+            append_line(&forced(), &forced_digest(&name, v))?;
+        }
     }
     let f = target()?;
     let (was, mut doc) = if f.exists() {
@@ -436,6 +478,7 @@ mod tests {
             "-----BEGIN PRIVATE KEY-----",
             "fal_k9Qx2LmP4vT8nR1sW6yZ3bC7",
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig",
+            "k9qx2lmp4vt8nr1sw6yz3bc7xd.example.com",
         ] {
             assert!(looks_secret(s), "{s}");
         }
@@ -449,6 +492,9 @@ mod tests {
             "info",
             "us-east-1",
             "my-bucket-name-for-uploads",
+            "s08ae.syd6.hostingplatform.net.au",
+            "my-lb-1234567890.ap-southeast-2.elb.amazonaws.com",
+            "ftp://s08ae.syd6.hostingplatform.net.au:21/public_html",
         ] {
             assert!(!looks_secret(s), "{s}");
         }

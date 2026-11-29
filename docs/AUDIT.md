@@ -23,7 +23,7 @@ scripts/e2e-backend.sh       # a vault in a real OpenBao dev server, with placeh
 scripts/e2e-himitsu.sh       # the Himitsu helper against a stand-in for its API
 ```
 
-Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the agent socket and broker.
+Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the broker's socket, the agent launchers and deployments; on Windows the broker's rules serve dev containers only.
 
 ## Architecture
 

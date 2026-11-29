@@ -95,7 +95,7 @@ The engine is found automatically (`docker`, then `podman`); set `PAZZ_CONTAINER
 
 Native Windows has no sandbox for an agent, so a container is how an agent there uses this project's secrets without being able to read the vault. On Windows, anything running as you can use an unlocked vault, an agent started outside the container included. So:
 
-- **`pazz container` in the foreground keeps the key in its own process.** If the vault is locked when it starts, it asks for the passphrase and never starts an unlock agent; nothing else on the machine can decrypt while it serves, and the key is gone when it stops.
+- **`pazz container` in the foreground keeps the key in its own process.** If the vault is locked when it starts, it asks for the passphrase and never starts an unlock agent, so there is no agent other programs can ask to decrypt, and the key is gone when it stops. A program running as you could still read the memory of `pazz.exe` while it serves: keep agents in the container, not on Windows itself.
 - **If the vault is already unlocked, it says so**: other programs can use it while it serves. `pazz lock` first.
 - **`--background`** (for `initializeCommand`) has to unlock the vault for the server it starts, as on macOS and Linux; it locks again when the container stops. Prefer the foreground while an agent runs on Windows itself.
 - Approval dialogs (`--confirm`, `--allow-protected`) work. `pazz request`, where the agent asks you to type a value into a dialog, is not available on Windows yet; run `pazz insert` yourself.

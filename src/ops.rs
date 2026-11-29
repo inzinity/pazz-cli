@@ -528,8 +528,8 @@ pub fn ask_choice(msg: &str, once: &str, session: Option<&str>) -> Approval {
         Approval::NoAnswer
     } else if session.is_some_and(|s| answer == s) {
         Approval::Session
-    } else if answer == once || (out.status.success() && answer.is_empty()) {
-        // zenity says the ok label by exiting 0 with nothing on stdout
+    } else if answer == once || (out.status.success() && answer.is_empty() && !cfg!(windows)) {
+        // zenity says the ok label by exiting 0 with nothing on stdout; on Windows nothing is a no
         Approval::Once
     } else {
         Approval::Deny

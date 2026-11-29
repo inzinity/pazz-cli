@@ -942,6 +942,15 @@ fn map_path(path: &Path, map: &[(PathBuf, PathBuf)]) -> Result<PathBuf> {
     if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         bail!("paths with `..` are not accepted from a container");
     }
+    // on Windows a part like `C:` would start a new path on another drive when joined
+    #[cfg(windows)]
+    if path.components().any(|c| match c {
+        std::path::Component::Prefix(_) => true,
+        std::path::Component::Normal(n) => n.to_string_lossy().contains(':'),
+        _ => false,
+    }) {
+        bail!("paths with a drive are not accepted from a container");
+    }
     map.iter()
         .filter_map(|(inside, host)| {
             path.strip_prefix(inside)
@@ -1254,5 +1263,12 @@ mod windows_tests {
         assert_eq!(mapped.canonicalize().unwrap(), host.join("api").join("src"));
         assert!(map_path(Path::new("/workspaces/app/../other"), &map).is_err());
         assert!(map_path(Path::new("/elsewhere"), &map).is_err());
+        for drive in [
+            "/workspaces/app/C:/Windows",
+            r"/workspaces/app/?\C:\x",
+            "/workspaces/app/a/D:",
+        ] {
+            assert!(map_path(Path::new(drive), &map).is_err(), "{drive}");
+        }
     }
 }

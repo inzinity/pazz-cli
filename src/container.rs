@@ -96,21 +96,27 @@ fn find(engine: &str, project: &Path, name: Option<&str>, wait: bool) -> Result<
     }
     let start = Instant::now();
     loop {
+        // every way of writing the folder counts together: a container labelled with one spelling
+        // must not win over another labelled with a different one
+        let mut ids: Vec<String> = Vec::new();
         for f in &folders {
             let label = format!("label=devcontainer.local_folder={f}");
-            let ids = output(engine, &["ps", "-q", "--filter", &label])?;
-            let ids: Vec<&str> = ids.lines().collect();
-            // a project's devcontainer.json can set any label, so another project's container can
-            // claim to be this one; when that's ambiguous, the user picks by name
-            match ids[..] {
-                [id] => return Ok(id.to_string()),
-                [] => {}
-                _ => bail!(
-                    "{} running containers claim to be the dev container for {}; name one: pazz container <name>",
-                    ids.len(),
-                    project.display()
-                ),
+            for id in output(engine, &["ps", "-q", "--filter", &label])?.lines() {
+                if !ids.iter().any(|i| i == id) {
+                    ids.push(id.to_string());
+                }
             }
+        }
+        // a project's devcontainer.json can set any label, so another project's container can
+        // claim to be this one; when that's ambiguous, the user picks by name
+        match &ids[..] {
+            [id] => return Ok(id.clone()),
+            [] => {}
+            _ => bail!(
+                "{} running containers claim to be the dev container for {}; name one: pazz container <name>",
+                ids.len(),
+                project.display()
+            ),
         }
         if !wait || start.elapsed() > Duration::from_secs(600) {
             bail!(
@@ -224,7 +230,7 @@ pub fn connect(o: Options) -> Result<()> {
     #[cfg(not(windows))]
     let in_process = false;
     #[cfg(windows)]
-    if agent::is_unlocked() {
+    if vault::current().backend.is_none() && agent::is_unlocked() {
         eprintln!(
             "[pazz] warning: the vault is unlocked, so any program running as you can use it while this serves; `pazz lock` first to keep the key in this command only"
         );
@@ -247,6 +253,13 @@ pub fn connect(o: Options) -> Result<()> {
     let short: String = id.chars().take(12).collect();
     let map = project_mounts(&engine, &id, &project)?;
     broker::trust_path_only(std::slice::from_ref(&project));
+    // Windows also looks up programs in the current directory, which is the project the container
+    // can write to
+    #[cfg(windows)]
+    // SAFETY: no other thread runs yet
+    unsafe {
+        std::env::set_var("NoDefaultCurrentDirectoryInExePath", "1")
+    };
     let policy = broker::Policy {
         #[cfg(unix)]
         uids: Vec::new(),
@@ -425,8 +438,9 @@ fn detach(o: &Options, lock: bool, log: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        // detached and in its own process group: closing the caller's console doesn't end serving
-        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0000_0008 | 0x0000_0200);
+        // a hidden console of its own (CREATE_NO_WINDOW), in its own process group: closing the
+        // caller's console doesn't end serving, and the engine commands it starts open no windows
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000 | 0x0000_0200);
         agent::not_inheritable_std_handles();
     }
     c.spawn()?;

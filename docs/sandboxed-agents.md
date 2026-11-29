@@ -239,6 +239,8 @@ It ends with the session, unlike `pazz env unprotect prod --team`, which stays u
 pazz claude --confirm                            # a dialog before each release: Deny, Allow once, Allow for session (once only for protected)
 ```
 
+On macOS a yes also asks for Touch ID, or your login password on a Mac without it, so a process that can drive the desktop can't approve by clicking the button. So does answering an agent's `pazz request-access`.
+
 **Missing secrets**
 
 ```sh

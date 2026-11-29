@@ -85,7 +85,7 @@ sequenceDiagram
 |---|---|---|
 | macOS | Docker Desktop, podman machine | Supported. Keep the project under your home folder, which the engine's VM shares by default. Tested end to end with podman. |
 | Linux | Docker, podman | Supported. Tested in CI with a fake engine. Same code path as macOS. |
-| Windows, native | Docker Desktop, podman machine | Supported from PowerShell or any terminal, with the same commands. Built and unit-tested; `scripts/e2e-container.ps1` runs the whole flow with your engine (see [Windows](#windows)). |
+| Windows, native | Docker Desktop, podman machine | Supported from PowerShell or any terminal, with the same commands. Tested end to end with podman machine on Windows 11 (`scripts/e2e-container.ps1`, including a prod release approved in the dialog); Docker Desktop unchecked. See [Windows](#windows). |
 | Windows, WSL2 | Docker Desktop (WSL2 backend), podman in WSL2 | Supported: install pazz in your WSL distro and keep the project in the WSL filesystem, which is also what VS Code recommends for dev containers. |
 | Cloud dev environments (Codespaces, Gitpod, Coder) | — | Through a deployment: `pazz deploy serve` with a token for a dev folder ([deployed-agents.md](deployed-agents.md)). |
 

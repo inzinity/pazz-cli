@@ -37,7 +37,7 @@ Protection is decided in two places, and an environment is protected if either l
 
 `pazz env ls` shows both lists, each directory's default, and the environments present. A vault created before `.pazz-protected` existed has no list of its own until you run `pazz env protect prod --team`.
 
-For one session you can open a protected environment yourself: `pazz claude --allow-protected prod` (also `pazz codex`, `pazz container`, `pazz broker --confirm`). Every release is then approved in a dialog, and the session can run with it but never change it.
+For one session you can open a protected environment yourself: `pazz claude --allow-protected prod` (also `pazz codex`, `pazz container`, `pazz broker --confirm`). Every release is then approved in a dialog, and the session can run with it but never change it. It can add a new entry (`insert`, `import`, `request`), each one approved in its own dialog, so credentials get into prod without you typing them; nothing existing is replaced or removed, and a new name is refused when its variable would override one prod runs already use (a new `database-url` beside `DATABASE_URL`, or a prod entry over the shared value prod inherits). The dialog reminds you that a value the agent supplies has been seen by it, and that code reading a new variable will use it: a new `DATABASE_HOST` or `*_BASE_URL` your app prefers over its default would point production where the agent chose, so allow only entries you expect.
 
 ## Protected is not the same as private
 

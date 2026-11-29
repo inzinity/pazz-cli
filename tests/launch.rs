@@ -832,7 +832,17 @@ fn neither_agent_can_change_what_git_runs() {
     let s = claude(&e);
     let deny_write = s["sandbox"]["filesystem"]["denyWrite"].to_string();
     let deny_tools = s["permissions"]["deny"].to_string();
-    for p in [dotgit.join("hooks"), dotgit.join("config")] {
+    // `commondir` would point git at other hooks and config; submodules and worktrees keep their own
+    for p in [
+        "hooks",
+        "config",
+        "config.worktree",
+        "commondir",
+        "modules",
+        "worktrees",
+    ]
+    .map(|p| dotgit.join(p))
+    {
         assert!(deny_write.contains(&format!("\"{}\"", p.display())), "{deny_write}");
         assert!(
             deny_tools.contains(&format!("Edit(/{}/**)", p.display())),
@@ -1256,7 +1266,67 @@ exit 0"#,
 }
 
 #[test]
-fn a_protected_environment_can_be_opened_for_one_session_to_run_with_only() {
+fn a_protected_entry_stored_while_its_dialog_is_open_is_not_replaced() {
+    // other requests run while a dialog waits; the person stores the same name meanwhile
+    let e = seeded();
+    let dbin = e.dir("racebin");
+    fs::create_dir_all(&dbin).unwrap();
+    let store = format!(
+        "cd {} && printf human | pazz --env prod insert raced >/dev/null 2>&1",
+        e.dir("proj/app").display()
+    );
+    for name in ["osascript", "zenity"] {
+        let body = if name == "osascript" {
+            format!(
+                "[ \"$1\" = -l ] && {{ echo yes; exit 0; }}
+{store}; echo 'Allow once'"
+            )
+        } else {
+            format!("{store}; exit 0")
+        };
+        fs::write(
+            dbin.join(name),
+            format!(
+                "#!/bin/sh
+{body}
+"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(dbin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        "printf agent | pazz --env prod insert raced 2> $OUT/err; exit 0",
+    );
+    let path = format!(
+        "{}:{}:{}",
+        bin.display(),
+        dbin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let envs = [("PATH", path.as_str()), ("DISPLAY", ":0")];
+    assert!(
+        e.raw_env(
+            &e.dir("proj/app"),
+            &["claude", "--allow-protected", "prod"],
+            None,
+            &envs
+        )
+        .status
+        .success()
+    );
+    assert!(
+        read(out.join("err")).contains("nothing replaced"),
+        "{}",
+        read(out.join("err"))
+    );
+    assert_eq!(e.ok(&["--env", "prod", "show", "raced"], None).trim(), "human");
+}
+
+#[test]
+fn a_protected_environment_opened_for_one_session_runs_and_gains_only_approved_new_entries() {
     let e = seeded();
     let dbin = approver(&e, "Allow once", "yes");
     let (bin, out) = fake(
@@ -1265,6 +1335,11 @@ fn a_protected_environment_can_be_opened_for_one_session_to_run_with_only() {
         r#"pazz --env prod run -- sh -c '[ "$DB_URL" = prod-db ] && echo prod-ok' > $OUT/run 2>&1
 pazz --env prod generate -q new-prod 2> $OUT/err
 pazz --env prod rm -f db-url 2>> $OUT/err
+printf other | pazz --env prod insert -f db-url 2>> $OUT/err
+printf other | pazz --env prod insert db-url 2> $OUT/exists
+printf added | pazz --env prod insert ftp-password > $OUT/added 2>&1
+printf other | pazz --env prod insert DB_URL 2> $OUT/same-var
+printf other | pazz --env prod insert api-token 2> $OUT/over-shared
 exit 0"#,
     );
     let path = format!(
@@ -1286,11 +1361,60 @@ exit 0"#,
         "{banner}"
     );
     assert!(read(out.join("run")).contains("prod-ok"));
-    // approval is forced on: the release above was asked for
-    assert_eq!(read(e.dir("asked")).lines().count(), 1);
+    // approval is forced on: the release and the new entry were each asked for; refused changes
+    // never reach a dialog
+    assert_eq!(read(e.dir("asked")).lines().count(), 2);
     let err = read(out.join("err"));
-    assert_eq!(err.matches("may run with it, not change it").count(), 2, "{err}");
+    assert_eq!(err.matches("not change existing ones").count(), 3, "{err}");
+    assert!(read(out.join("exists")).contains("exists"));
     assert_eq!(e.ok(&["--env", "prod", "show", "db-url"], None).trim(), "prod-db");
+    assert!(
+        read(out.join("added")).contains("stored"),
+        "{}",
+        read(out.join("added"))
+    );
+    assert_eq!(e.ok(&["--env", "prod", "show", "ftp-password"], None).trim(), "added");
+    // a new name never overrides a variable prod runs use: `DB_URL` is `db-url`'s, and a prod
+    // `api-token` would replace the shared one prod inherits. Refused before any dialog
+    for f in ["same-var", "over-shared"] {
+        assert!(
+            read(out.join(f)).contains("would override"),
+            "{f}: {}",
+            read(out.join(f))
+        );
+    }
+    e.fail(&["--env", "prod", "show", "DB_URL"], None);
+    assert_eq!(
+        e.ok(&["--env", "prod", "show", "api-token"], None).trim(),
+        "tok-real-123"
+    );
+
+    // a "no" stores nothing
+    let dbin = approver(&e, "Deny", "yes");
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        "printf denied | pazz --env prod insert refused-entry 2> $OUT/err; exit 0",
+    );
+    let path = format!(
+        "{}:{}:{}",
+        bin.display(),
+        dbin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let envs = [("PATH", path.as_str()), ("DISPLAY", ":0")];
+    assert!(
+        e.raw_env(
+            &e.dir("proj/app"),
+            &["claude", "--allow-protected", "prod"],
+            None,
+            &envs
+        )
+        .status
+        .success()
+    );
+    assert!(read(out.join("err")).contains("the user declined"));
+    e.fail(&["--env", "prod", "show", "refused-entry"], None);
 
     // without the flag, prod stays closed; the flag is only for protected environments
     let (bin, out) = fake(&e, "claude", "pazz --env prod run -- true 2> $OUT/err; exit 0");

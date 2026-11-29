@@ -378,7 +378,7 @@ pub fn connect(o: Options) -> Result<()> {
     );
     if !o.allow_protected.is_empty() {
         eprintln!(
-            "  protected     {} open while serving: run only, never changed, each release approved",
+            "  protected     {} open while serving: run and add new entries, never changed, each approved",
             o.allow_protected.join(", ")
         );
     }

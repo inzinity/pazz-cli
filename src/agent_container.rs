@@ -199,23 +199,11 @@ fn run_args(name: &str, project: &Path, workdir: &str, image: &str) -> Vec<Strin
     .map(String::from)
     .to_vec();
     // git runs hooks, and what `core.hooksPath` or `core.fsmonitor` name, as you on this host the next
-    // time you use the repo: the agent may commit, but never change what git runs. `.git` is a mount
-    // of its own, so it can't be renamed or removed and replaced from the writable project either.
-    let git = project.join(".git");
-    let mounts: &[(&str, &str, &str)] = if git.is_file() {
-        // a linked worktree: its `gitdir:` line must keep pointing where it does
-        &[(r"\.git", "/.git", ":ro")]
-    } else if git.is_dir() {
-        &[
-            (r"\.git", "/.git", ""),
-            (r"\.git\hooks", "/.git/hooks", ":ro"),
-            (r"\.git\config", "/.git/config", ":ro"),
-        ]
-    } else {
-        &[]
-    };
-    for (from, to, mode) in mounts {
-        args.extend(["-v".into(), format!("{host}{from}:{workdir}{to}{mode}")]);
+    // time you use the repo, and finds them through more of `.git` than hooks and config (`commondir`,
+    // submodules' and worktrees' own). So all of `.git` is read-only, a mount of its own that can't be
+    // renamed away or replaced from the writable project: commits happen on the host, as under Codex.
+    if project.join(".git").symlink_metadata().is_ok() {
+        args.extend(["-v".into(), format!(r"{host}\.git:{workdir}/.git:ro")]);
     }
     args.extend(
         [
@@ -237,13 +225,16 @@ fn alive(pid: u32) -> bool {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
         fn GetExitCodeProcess(process: *mut std::ffi::c_void, code: *mut u32) -> i32;
         fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        fn GetLastError() -> u32;
     }
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_ACCESS_DENIED: u32 = 5;
     const STILL_ACTIVE: u32 = 259;
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
-            return false;
+            // another account's pazz, or a protected process: running, as far as this one can tell
+            return GetLastError() == ERROR_ACCESS_DENIED;
         }
         let mut code = 0;
         let running = GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE;
@@ -306,15 +297,6 @@ pub fn run(tool: Tool, allow_env: &[String], allow_protected: &[String], confirm
     let project = std::env::current_dir()?.canonicalize()?;
     session::project_scope(&project)?;
     check_project(&project)?;
-    let git = project.join(".git");
-    if git.is_dir() {
-        // mounted read-only, so they must exist first; an agent that could create them would decide
-        // what git runs
-        std::fs::create_dir_all(git.join("hooks"))?;
-        if !git.join("config").exists() {
-            std::fs::write(git.join("config"), "")?;
-        }
-    }
     let engine = container::engine()?;
     // serving picks its engine again: it must be this one, and not wait for a stuck one twice
     // SAFETY: no other thread runs yet
@@ -388,21 +370,18 @@ mod windows_tests {
     }
 
     #[test]
-    fn what_git_runs_is_read_only_in_the_container() {
+    fn git_is_read_only_in_the_container() {
         let t = tempfile::tempdir().unwrap();
         let project = t.path().canonicalize().unwrap();
         std::fs::create_dir_all(project.join(".git").join("hooks")).unwrap();
-        std::fs::write(project.join(".git").join("config"), "").unwrap();
         let args = run_args("n", &project, "/workspaces/p", "img");
-        let host = project.display().to_string();
-        let host = host.strip_prefix(r"\\?\").unwrap();
-        for p in ["hooks", "config"] {
-            let ro = format!(r"{host}\.git\{p}:/workspaces/p/.git/{p}:ro");
-            assert!(args.contains(&ro), "{args:?}");
-        }
-        // `.git` is a mount of its own, so it can't be renamed away and replaced
-        assert!(args.contains(&format!(r"{host}\.git:/workspaces/p/.git")), "{args:?}");
-        assert_eq!(args.iter().filter(|a| *a == "-v").count(), 5, "{args:?}");
+        let host = host_form(&project);
+        // `commondir`, submodules and worktrees would point git at hooks and config of the agent's
+        assert!(
+            args.contains(&format!(r"{host}\.git:/workspaces/p/.git:ro")),
+            "{args:?}"
+        );
+        assert_eq!(args.iter().filter(|a| *a == "-v").count(), 3, "{args:?}");
     }
 
     #[test]

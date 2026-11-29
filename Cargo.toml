@@ -13,7 +13,7 @@ documentation = "https://github.com/inzinity/pazz-cli/blob/main/docs/README.md"
 exclude = [".github/", ".githooks/", "devcontainer-features/", "docs/assets/", "scripts/"]
 keywords = ["password-manager", "secrets", "age", "ai-agents", "cli"]
 categories = ["command-line-utilities", "cryptography", "authentication"]
-description = "Directory-scoped, signed, age-encrypted secrets that AI coding agents can use without seeing"
+description = "Guardrails between AI coding agents and your secrets: agents use credentials without seeing them, no .env files, over a git-synced age vault or the store you already use"
 
 [dependencies]
 age = { version = "0.12.1", features = ["armor"] }

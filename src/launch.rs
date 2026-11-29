@@ -551,11 +551,23 @@ fn allowed_domains<'a>(hosted: &'a [Hosted], grants: &'a Grants) -> Vec<&'a str>
 
 /// What git runs as you, outside the session: the project's hooks and config, or its `.git` file,
 /// which says where they are. pazz denies writing these itself rather than rely on the agents'
-/// own defaults, which can change with an update.
+/// own defaults, which can change with an update. `commondir` would point git at another config and
+/// hooks; `modules` and `worktrees` hold submodules' and linked worktrees' own, which `git status`
+/// reads too; `config.worktree` is read where the config enables it.
 fn git_paths(project: &Path) -> Vec<PathBuf> {
     let dotgit = project.join(".git");
     match dotgit.symlink_metadata() {
-        Ok(m) if m.is_dir() => vec![dotgit.join("hooks"), dotgit.join("config")],
+        Ok(m) if m.is_dir() => [
+            "hooks",
+            "config",
+            "config.worktree",
+            "commondir",
+            "modules",
+            "worktrees",
+        ]
+        .iter()
+        .map(|p| dotgit.join(p))
+        .collect(),
         Ok(_) => vec![dotgit],
         Err(_) => Vec::new(),
     }
@@ -1031,7 +1043,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     }
     if !allow_protected.is_empty() {
         eprintln!(
-            "  protected     {} open to this session: run only, never changed, each release approved",
+            "  protected     {} open to this session: run and add new entries, never changed, each approved",
             allow_protected.join(", ")
         );
     }

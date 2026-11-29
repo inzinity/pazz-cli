@@ -544,13 +544,17 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         Some(e) if !policy.envs.contains(e) => bail!("environment {e:?} is not allowed by this broker"),
         e => crate::envs::set(e.clone()),
     }
-    // a protected environment opened to this session (`--allow-protected`) is for running with,
-    // never for changing
-    if matches!(req.op.as_str(), "request" | "generate" | "insert" | "tag" | "rm")
-        && let Some(e) = crate::envs::current()
-        && crate::envs::is_protected(&e)
+    // a protected environment opened to this session (`--allow-protected`) is for running with. It
+    // may gain new entries the user approves one by one, so credentials can get into it, but nothing
+    // in it is replaced or removed: that would let an agent quietly redirect production
+    let protected_env = crate::envs::current().filter(|e| crate::envs::is_protected(e));
+    if let Some(e) = &protected_env
+        && (matches!(req.op.as_str(), "generate" | "tag" | "rm")
+            || (matches!(req.op.as_str(), "insert" | "request") && req.force))
     {
-        bail!("{e} is protected: this session may run with it, not change it");
+        bail!(
+            "{e} is protected: this session may run with it and add new entries the user approves, not change existing ones"
+        );
     }
     // every operation stays inside the served directory's scope, in the requested environment
     let served = store::scope_prefix_at(&project_of(root));
@@ -643,7 +647,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             )];
             for e in &policy.envs {
                 let note = if crate::envs::is_protected(e) {
-                    " (run only, each use approved)"
+                    " (run, and add new entries; each approved)"
                 } else {
                     ""
                 };
@@ -692,6 +696,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             if store::exists(&t) && !req.force {
                 bail!("{} exists (use -f to ask for a new value)", guard::clean(&t));
             }
+            if protected_env.is_some() {
+                still_free(&scope, &req.name, &t)?;
+            }
             check_quiet(policy)?;
             eprintln!("[pazz broker] {who} asks the user for {}", guard::clean(&t));
             ops::check_meta(&req.keywords, req.description.as_deref(), None)?;
@@ -702,6 +709,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                     return Err(e);
                 }
             };
+            if protected_env.is_some() {
+                still_free(&scope, &req.name, &t)?;
+            }
             ops::store_requested(&t, &v, &req.keywords, req.description.clone())?;
             eprintln!("[pazz broker] {who} request {}: stored", guard::clean(&t));
             Ok(Resp {
@@ -765,6 +775,13 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             } else {
                 req.value.clone().context("no value given")?
             };
+            if let Some(e) = &protected_env {
+                still_free(&scope, &req.name, &t)?;
+                if !approved_write(policy, who, e, &t)? {
+                    bail!("the user declined");
+                }
+                still_free(&scope, &req.name, &t)?;
+            }
             ops::store_value(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
             eprintln!("[pazz broker] {who} {} {}", req.op, guard::clean(&t));
             Ok(Resp {
@@ -1087,6 +1104,80 @@ fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&
             })
         }
     }
+}
+
+/// An agent adding the new entry `path` to protected environment `env`, opened to this session:
+/// asked every time, never for the rest of the session.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn approved_write(policy: &Policy, who: &str, env: &str, path: &str) -> Result<bool> {
+    check_quiet(policy)?;
+    let answer = match policy.confirm {
+        // unreachable: `--allow-protected` forces approval on
+        Confirm::Off => return Ok(false),
+        #[cfg(unix)]
+        Confirm::Terminal => {
+            let yes = outside_answer(|| ask_write(who, env, path))?;
+            if !yes {
+                set_quiet(policy);
+            }
+            return Ok(yes);
+        }
+        Confirm::Dialog => {
+            let msg = format!(
+                "An agent session wants to add a new secret to protected environment {}:\n  {}\n\nThe agent supplies the value, so treat it as seen by the agent. It adds a variable runs didn't have, overriding nothing, but code that reads it will use the agent's value: allow it only if you expect it.\n\nAllowing stores it in the vault.",
+                ops::dialog_text(env, 40),
+                ops::dialog_text(path, 160),
+            );
+            outside_answer(|| ops::ask_approval(&msg, false))
+        }
+    };
+    match answer {
+        ops::Approval::Once | ops::Approval::Session => Ok(true),
+        ops::Approval::Deny => {
+            set_quiet(policy);
+            Ok(false)
+        }
+        ops::Approval::NoAnswer => bail!(ops::NO_ANSWER),
+    }
+}
+
+/// A new entry in a protected environment adds a variable, never replaces one: its name must be
+/// free, and so must the variable it becomes wherever it would be run, since a new `database-url`
+/// would override `DATABASE_URL`, and a new `@prod` entry the shared or parent value prod used
+/// until then. Checked before the dialog and again after: other requests run while it is open.
+fn still_free(scope: &str, name: &str, path: &str) -> Result<()> {
+    if store::exists(path) || (vault::current().backend.is_some() && crate::backend::taken(path)?) {
+        bail!("{} exists; nothing replaced", guard::clean(path));
+    }
+    let (sub, leaf) = name.trim_end_matches('/').rsplit_once('/').unwrap_or(("", name));
+    let at = [scope, sub]
+        .iter()
+        .filter(|p| !p.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("/");
+    let var = runner::env_name(leaf);
+    if let Some((_, used)) = runner::scope_entries(&at, "")?.into_iter().find(|(k, _)| *k == var) {
+        bail!(
+            "{} would override {var}, which runs here already use from {}; nothing replaced",
+            guard::clean(path),
+            guard::clean(&used)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn ask_write(who: &str, env: &str, path: &str) -> Result<bool> {
+    let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
+    write!(
+        tty,
+        "[pazz broker] {who} wants to add {} to protected environment {env:?}; the agent supplies the value. Allow? [y/N] ",
+        guard::clean(path)
+    )?;
+    let mut l = String::new();
+    BufReader::new(tty).read_line(&mut l)?;
+    Ok(l.trim().eq_ignore_ascii_case("y"))
 }
 
 #[cfg(unix)]

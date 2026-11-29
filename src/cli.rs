@@ -1,7 +1,11 @@
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "pazz", version, about = "Directory-scoped secrets, safe for local AI agents")]
+#[command(
+    name = "pazz",
+    version,
+    about = "Guardrails between AI agents and your secrets: they use credentials without seeing them"
+)]
 pub struct Cli {
     /// Vault to use. Without a terminal this must be the vault bound to the current directory.
     #[arg(long, global = true, env = "PAZZ_VAULT")]
@@ -347,8 +351,8 @@ pub enum Cmd {
         /// Environments the agent may use besides the shared values (default: every unprotected one)
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
-        /// A protected environment (e.g. prod) for this session only, to run with, never change;
-        /// you approve each release (implies --confirm)
+        /// A protected environment (e.g. prod) for this session only, to run with and add new
+        /// entries to, never change; you approve each release and entry (implies --confirm)
         #[arg(long = "allow-protected")]
         allow_protected: Vec<String>,
         /// Approve each release of secrets in a dialog (once, or for the rest of the session)
@@ -363,8 +367,8 @@ pub enum Cmd {
         /// Environments the agent may use besides the shared values (default: every unprotected one)
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
-        /// A protected environment (e.g. prod) for this session only, to run with, never change;
-        /// you approve each release (implies --confirm)
+        /// A protected environment (e.g. prod) for this session only, to run with and add new
+        /// entries to, never change; you approve each release and entry (implies --confirm)
         #[arg(long = "allow-protected")]
         allow_protected: Vec<String>,
         /// Approve each release of secrets in a dialog (once, or for the rest of the session)

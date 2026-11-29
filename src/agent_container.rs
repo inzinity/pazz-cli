@@ -29,10 +29,22 @@ impl Tool {
     }
 }
 
-fn dockerfile(commit: &str) -> String {
+/// Where the image's Linux pazz is built from.
+enum Source<'a> {
+    /// A copy of the source this binary was built from, in the build context as `pazz/`
+    Local,
+    /// The repo on GitHub at this commit
+    Git(&'a str),
+}
+
+fn dockerfile(source: Source) -> String {
+    let build = match source {
+        Source::Local => "COPY pazz /src\nRUN cargo install --locked --path /src".to_string(),
+        Source::Git(commit) => format!("RUN cargo install --locked --git {REPO} --rev {commit} pazz"),
+    };
     format!(
         r#"FROM docker.io/library/rust:1-bookworm AS build
-RUN cargo install --locked --git {REPO} --rev {commit} pazz
+{build}
 FROM docker.io/library/node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
  && rm -rf /var/lib/apt/lists/* \
@@ -44,7 +56,26 @@ ENV PAZZ_BROKER={}
     )
 }
 
-/// `PAZZ_AGENT_IMAGE`, or the image for this binary's commit, built on first use.
+/// Copies what building pazz needs (not `target/`, which can be gigabytes) into `to`.
+fn copy_source(from: &Path, to: &Path) -> Result<()> {
+    for f in ["Cargo.toml", "Cargo.lock", "build.rs"] {
+        std::fs::create_dir_all(to)?;
+        std::fs::copy(from.join(f), to.join(f)).with_context(|| format!("copying {f}"))?;
+    }
+    for e in walkdir::WalkDir::new(from.join("src")) {
+        let e = e?;
+        let rel = e.path().strip_prefix(from)?;
+        if e.file_type().is_dir() {
+            std::fs::create_dir_all(to.join(rel))?;
+        } else {
+            std::fs::copy(e.path(), to.join(rel))?;
+        }
+    }
+    Ok(())
+}
+
+/// `PAZZ_AGENT_IMAGE`, or the image for this binary's commit, built on first use: from the source
+/// this binary was built from when it is still on this machine, otherwise from GitHub.
 fn image(engine: &str) -> Result<String> {
     if let Ok(i) = std::env::var("PAZZ_AGENT_IMAGE") {
         return Ok(i);
@@ -61,7 +92,23 @@ fn image(engine: &str) -> Result<String> {
     }
     eprintln!("[pazz] building the agent image {tag}: once, a few minutes");
     let dir = tempfile::tempdir()?;
-    std::fs::write(dir.path().join("Dockerfile"), dockerfile(commit))?;
+    let local = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // only while that checkout is still at this binary's commit: the relay inside must speak the
+    // same protocol as this host
+    let at_commit = Command::new("git")
+        .arg("-C")
+        .arg(local)
+        .args(["rev-parse", "HEAD"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == commit);
+    let source = if at_commit && local.join("src").is_dir() {
+        copy_source(local, &dir.path().join("pazz"))?;
+        Source::Local
+    } else {
+        Source::Git(commit)
+    };
+    std::fs::write(dir.path().join("Dockerfile"), dockerfile(source))?;
     let built = Command::new(engine)
         .args(["build", "-t", &tag])
         .arg(dir.path())
@@ -69,9 +116,7 @@ fn image(engine: &str) -> Result<String> {
         .status()
         .with_context(|| format!("running {engine}"))?;
     if !built.success() {
-        bail!(
-            "building {tag} failed; it builds pazz from GitHub at commit {commit}, so that commit must be pushed (or set PAZZ_AGENT_IMAGE)"
-        );
+        bail!("building {tag} failed (or set PAZZ_AGENT_IMAGE to an image with Linux pazz, Claude Code and Codex)");
     }
     Ok(tag)
 }
@@ -206,9 +251,31 @@ mod windows_tests {
     }
 
     #[test]
-    fn the_image_builds_pazz_at_the_given_commit() {
-        let d = dockerfile("0123456789abcdef");
+    fn the_image_builds_pazz_from_local_source_or_the_given_commit() {
+        let d = dockerfile(Source::Git("0123456789abcdef"));
         assert!(d.contains("--rev 0123456789abcdef pazz"));
         assert!(d.contains(&format!("ENV PAZZ_BROKER={}", container::RELAY_SOCKET)));
+        assert!(dockerfile(Source::Local).contains("COPY pazz /src\nRUN cargo install --locked --path /src"));
+    }
+
+    #[test]
+    fn the_build_context_holds_the_source_but_not_target() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for f in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "build.rs",
+            "src/main.rs",
+            "src/store/mod.rs",
+            "target/big",
+        ] {
+            let p = from.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, f).unwrap();
+        }
+        copy_source(from.path(), to.path()).unwrap();
+        assert!(to.path().join("src/store/mod.rs").is_file());
+        assert!(to.path().join("build.rs").is_file());
+        assert!(!to.path().join("target").exists());
     }
 }

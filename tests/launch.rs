@@ -1256,6 +1256,66 @@ exit 0"#,
 }
 
 #[test]
+fn a_protected_entry_stored_while_its_dialog_is_open_is_not_replaced() {
+    // other requests run while a dialog waits; the person stores the same name meanwhile
+    let e = seeded();
+    let dbin = e.dir("racebin");
+    fs::create_dir_all(&dbin).unwrap();
+    let store = format!(
+        "cd {} && printf human | pazz --env prod insert raced >/dev/null 2>&1",
+        e.dir("proj/app").display()
+    );
+    for name in ["osascript", "zenity"] {
+        let body = if name == "osascript" {
+            format!(
+                "[ \"$1\" = -l ] && {{ echo yes; exit 0; }}
+{store}; echo 'Allow once'"
+            )
+        } else {
+            format!("{store}; exit 0")
+        };
+        fs::write(
+            dbin.join(name),
+            format!(
+                "#!/bin/sh
+{body}
+"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(dbin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        "printf agent | pazz --env prod insert raced 2> $OUT/err; exit 0",
+    );
+    let path = format!(
+        "{}:{}:{}",
+        bin.display(),
+        dbin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let envs = [("PATH", path.as_str()), ("DISPLAY", ":0")];
+    assert!(
+        e.raw_env(
+            &e.dir("proj/app"),
+            &["claude", "--allow-protected", "prod"],
+            None,
+            &envs
+        )
+        .status
+        .success()
+    );
+    assert!(
+        read(out.join("err")).contains("nothing replaced"),
+        "{}",
+        read(out.join("err"))
+    );
+    assert_eq!(e.ok(&["--env", "prod", "show", "raced"], None).trim(), "human");
+}
+
+#[test]
 fn a_protected_environment_opened_for_one_session_runs_and_gains_only_approved_new_entries() {
     let e = seeded();
     let dbin = approver(&e, "Allow once", "yes");
@@ -1308,7 +1368,7 @@ exit 0"#,
     let (bin, out) = fake(
         &e,
         "claude",
-        "printf denied | pazz --env prod insert declined 2> $OUT/err; exit 0",
+        "printf denied | pazz --env prod insert refused-entry 2> $OUT/err; exit 0",
     );
     let path = format!(
         "{}:{}:{}",
@@ -1327,8 +1387,8 @@ exit 0"#,
         .status
         .success()
     );
-    assert!(read(out.join("err")).contains("declined"));
-    e.fail(&["--env", "prod", "show", "declined"], None);
+    assert!(read(out.join("err")).contains("the user declined"));
+    e.fail(&["--env", "prod", "show", "refused-entry"], None);
 
     // without the flag, prod stays closed; the flag is only for protected environments
     let (bin, out) = fake(&e, "claude", "pazz --env prod run -- true 2> $OUT/err; exit 0");

@@ -706,6 +706,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                     return Err(e);
                 }
             };
+            if protected_env.is_some() {
+                still_free(&t)?;
+            }
             ops::store_requested(&t, &v, &req.keywords, req.description.clone())?;
             eprintln!("[pazz broker] {who} request {}: stored", guard::clean(&t));
             Ok(Resp {
@@ -769,10 +772,11 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             } else {
                 req.value.clone().context("no value given")?
             };
-            if let Some(e) = &protected_env
-                && !approved_write(policy, who, e, &t)?
-            {
-                bail!("the user declined");
+            if let Some(e) = &protected_env {
+                if !approved_write(policy, who, e, &t)? {
+                    bail!("the user declined");
+                }
+                still_free(&t)?;
             }
             ops::store_value(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
             eprintln!("[pazz broker] {who} {} {}", req.op, guard::clean(&t));
@@ -1131,6 +1135,18 @@ fn approved_write(policy: &Policy, who: &str, env: &str, path: &str) -> Result<b
         }
         ops::Approval::NoAnswer => bail!(ops::NO_ANSWER),
     }
+}
+
+/// Checked again once a dialog is answered: other requests run while it is open, so the name may
+/// have been taken meanwhile, and a protected entry is never replaced.
+fn still_free(path: &str) -> Result<()> {
+    if store::exists(path) || (vault::current().backend.is_some() && crate::backend::taken(path)?) {
+        bail!(
+            "{} was stored while you were asked; nothing replaced",
+            guard::clean(path)
+        );
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

@@ -48,17 +48,39 @@ pub(crate) fn engine() -> Result<String> {
         return Ok(e);
     }
     for e in ["docker", "podman"] {
-        if Command::new(e)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-        {
+        if serving(e) {
             return Ok(e.to_string());
         }
     }
-    bail!("neither docker nor podman found (set PAZZ_CONTAINER_ENGINE to choose one)")
+    bail!(
+        "neither docker nor podman answers: install one and start its engine (Docker Desktop, `podman machine start`), or set PAZZ_CONTAINER_ENGINE"
+    )
+}
+
+/// Whether `engine`'s server answers, not only its CLI: Docker Desktop's CLI answers `--version` while
+/// its engine is stopped or stuck, and every later call would fail or hang.
+fn serving(engine: &str) -> bool {
+    let Ok(mut c) = Command::new(engine)
+        .args(["version", "--format", "{{.Server.Version}}"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let start = Instant::now();
+    loop {
+        match c.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            Ok(None) if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return false;
+            }
+        }
+    }
 }
 
 pub(crate) fn output(engine: &str, args: &[&str]) -> Result<String> {

@@ -113,7 +113,7 @@ pazz claude --allow-protected prod   # run only, each release approved in a dial
 pazz codex
 ```
 
-- The container mounts only the project (at `/workspaces/<folder>`) and a volume, `pazz-agent-home`, that keeps Claude Code's and Codex's logins between sessions. Nothing else of this machine: no home folder, no SSH keys, no Docker socket. Log in once inside the first session.
+- The container mounts only the project (at `/workspaces/<folder>`) and its home, a volume of that project's own (`pazz-agent-home-<hash>`) that keeps Claude Code's and Codex's logins and transcripts between sessions. Nothing else of this machine: no home folder, no SSH keys, no Docker socket. Log in once per project, in its first session; one project's agent never sees another's home.
 - This host serves it as `pazz container` does, with the key in its own process, and removes the container when the agent exits.
 - The image, `localhost/pazz-agent:<commit>`, is built on first use (a few minutes): Linux pazz from the same commit as this binary, from the source this binary was built from when that checkout is still at that commit, otherwise from GitHub; and Node with Claude Code and Codex. `PAZZ_AGENT_IMAGE` names an image of your own instead.
 - The agent runs with pazz's hook and pre-approved `pazz` commands, without a sandbox of its own: the container is the boundary, and its network is open.

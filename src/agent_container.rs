@@ -10,9 +10,15 @@ use std::time::Duration;
 
 const REPO: &str = "https://github.com/inzinity/pazz-cli";
 
-/// Holds the agents' logins between sessions. A volume, never a host folder: the container must not
-/// see anything of the host but the project.
-const HOME_VOLUME: &str = "pazz-agent-home";
+/// The container's home, kept between sessions so the agents' logins last: one volume per project,
+/// as transcripts and anything an agent saves there must not reach another project's agent; and a
+/// volume, never a host folder, as the container must not see anything of the host but the project.
+fn home_volume(project: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(project.display().to_string().to_lowercase().as_bytes());
+    let hex: String = h[..6].iter().map(|b| format!("{b:02x}")).collect();
+    format!("pazz-agent-home-{hex}")
+}
 
 #[derive(Clone, Copy)]
 pub enum Tool {
@@ -148,7 +154,7 @@ fn run_args(name: &str, project: &Path, workdir: &str, image: &str) -> Vec<Strin
         "-v",
         &format!("{host}:{workdir}"),
         "-v",
-        &format!("{HOME_VOLUME}:/root"),
+        &format!("{}:/root", home_volume(project)),
         "-w",
         workdir,
         image,
@@ -239,8 +245,17 @@ mod windows_tests {
             args.contains(&r"C:\Users\me\my app:/workspaces/myapp".to_string()),
             "{args:?}"
         );
-        assert!(args.contains(&format!("{HOME_VOLUME}:/root")));
+        let home = home_volume(Path::new(r"\\?\C:\Users\me\my app"));
+        assert!(args.contains(&format!("{home}:/root")), "{args:?}");
         assert!(!args.iter().any(|a| a.contains("docker.sock") || a == "--privileged"));
+    }
+
+    #[test]
+    fn each_project_gets_its_own_home() {
+        let a = home_volume(Path::new(r"\\?\C:\Users\me\app"));
+        assert_ne!(a, home_volume(Path::new(r"\\?\C:\Users\me\other")));
+        // Windows paths are case-insensitive: the same folder keeps its home
+        assert_eq!(a, home_volume(Path::new(r"\\?\c:\users\ME\app")));
     }
 
     #[test]

@@ -40,7 +40,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the broker's socket, the 
 | `broker.rs` | one request protocol for agent sessions, separate OS users, dev containers (path map) and deployments (one folder, read-only); approval dialogs | peer uid and session check, scope confinement, cwd canonicalisation |
 | `launch.rs` | `pazz claude` / `pazz codex`: sandbox settings, per-session broker, masked credentials, refusal of unsafe flags and settings | what the sandbox denies, socket allowance, cleanup |
 | `container.rs` | `pazz container` (host, also native Windows) and `pazz relay` (container): exec-pipe transport, mount mapping, lifecycle | path mapping, untrusted frames, cleanup; on Windows, the key held in-process instead of an unlock agent |
-| `agent_container.rs` | Windows `pazz claude` / `pazz codex`: builds the agent image, starts a container that mounts only the project, serves it, runs the agent | the container's mounts, image provenance (same commit as the host), cleanup |
+| `agent_container.rs` | Windows `pazz claude` / `pazz codex`: builds the agent image, starts a container that mounts only the project, serves it, runs the agent | the container's mounts (the project and its own home volume only), image provenance (same commit as the host), cleanup |
 | `session.rs` | what a session or container may be served: project scope, allowed and protected environments | no whole-vault or `@env` scope, protected environments refused |
 | `deploy.rs` | machine keys for one folder, token format, pinned signers, sidecar and CI runner | key scope, trust pinning, revocation |
 | `peer.rs` | who is on the other end of a socket: sandboxed or not (audit token / namespaces), process ancestry | sandbox detection, session binding |

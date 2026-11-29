@@ -249,7 +249,7 @@ Name a vault for its owner (`inzinity`, `acme`, `myapp`), and its repo `pazz-<va
 ```sh
 cd ~/Projects/myapp
 pazz claude                 # or: pazz codex; anything after -- goes to the agent
-pazz claude --confirm       # approve each release in a dialog: once, or for the rest of the session
+pazz claude --confirm       # approve each release in a dialog (and Touch ID on macOS): once, or for the session
 pazz claude --allow-protected prod   # prod for this session only: run with it, never change it, each release approved
 ```
 

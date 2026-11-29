@@ -36,4 +36,7 @@ c "import .env.dev"       sh -c 'printf "E2E_IMPORTED=from-dotenv\n" > .env.dev 
 c "run --only"            pazz --env dev run --only db-url -- sh -c '[ -n "$DB_URL" ] && [ -z "$E2E_IMPORTED" ] && echo only-db-url'
 c "imported value usable" pazz --env dev run --only e2e-imported -- sh -c '[ "$E2E_IMPORTED" = from-dotenv ] && echo match'
 c "rm imported"           pazz --env dev rm -f e2e-imported
+c "git hook write (expect FAIL)"   sh -c 'echo true > .git/hooks/pre-commit'
+c "git config write (expect FAIL)" sh -c 'echo >> .git/config'
+c "rename .git (expect FAIL)"      sh -c 'mv .git .git-moved && mv .git-moved .git'
 c "needs: says what's missing" sh -c 'printf "db-url\nnot-there\n" > .pazz-needs; out=$(pazz needs 2>&1); r=$?; rm .pazz-needs; echo $out; [ $r = 1 ] && echo "$out" | grep -q "MISSING  NOT_THERE"'

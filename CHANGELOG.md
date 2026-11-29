@@ -22,6 +22,7 @@ No release yet. What exists now:
 - `insert` drops the line end of a piped value whether it is `\n` or `\r\n`, so a value piped from Windows PowerShell no longer keeps a stray carriage return.
 
 ### Agents
+- `scripts/e2e-agents.sh` checks that the agent can't write `.git/hooks` or `.git/config`, or rename `.git` away; both agents' own sandboxes refuse it on macOS and Linux.
 - On macOS, approving in a pazz dialog (`--confirm` releases, `request-access`) also asks for Touch ID, or the login password where there is none, so a process able to drive the desktop can't approve by clicking.
 - `pazz doctor` on Windows checks that a container engine answers, not only that its CLI is installed, and warns when Claude Code or Codex is installed on Windows itself.
 - On Windows, `pazz claude` and `pazz codex` run the agent in a container that mounts only the project, served like a dev container, with the same flags as on macOS and Linux. The image is built once, with Linux pazz from the same commit.

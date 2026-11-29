@@ -495,6 +495,17 @@ pub fn ask_choice(msg: &str, once: &str, session: Option<&str>) -> Approval {
             msg,
         ]);
         c
+    } else if cfg!(windows) {
+        // the text and labels travel as variables, never as script text, so a name can't inject
+        // PowerShell; named by full path, as PATH may hold directories the agent can write
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let mut c = Command::new(std::path::Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+        c.args(["-NoProfile", "-NonInteractive", "-Command", WINDOWS_CHOICE])
+            .env("PAZZ_DIALOG_TEXT", msg)
+            .env("PAZZ_DIALOG_ONCE", once)
+            .env("PAZZ_DIALOG_SESSION", session.unwrap_or(""))
+            .env("PAZZ_DIALOG_SECS", DIALOG_SECS.to_string());
+        c
     } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
         let mut c = Command::new("zenity");
         c.args(["--question", "--no-markup", "--title=pazz", "--cancel-label=Deny"])
@@ -517,13 +528,61 @@ pub fn ask_choice(msg: &str, once: &str, session: Option<&str>) -> Approval {
         Approval::NoAnswer
     } else if session.is_some_and(|s| answer == s) {
         Approval::Session
-    } else if answer == once || (out.status.success() && answer.is_empty()) {
-        // zenity says the ok label by exiting 0 with nothing on stdout
+    } else if answer == once || (out.status.success() && answer.is_empty() && !cfg!(windows)) {
+        // zenity says the ok label by exiting 0 with nothing on stdout; on Windows nothing is a no
         Approval::Once
     } else {
         Approval::Deny
     }
 }
+
+/// `ask_choice` on Windows: prints the label of the button pressed, `NoAnswer` on the timeout, and
+/// `Deny` when the window is closed, so closing it never reads as a yes.
+const WINDOWS_CHOICE: &str = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+$f = New-Object Windows.Forms.Form
+$f.Text = 'pazz'
+$f.TopMost = $true
+$f.FormBorderStyle = 'FixedDialog'
+$f.MinimizeBox = $false
+$f.MaximizeBox = $false
+$f.StartPosition = 'CenterScreen'
+$f.AutoSize = $true
+$f.AutoSizeMode = 'GrowAndShrink'
+$f.Padding = New-Object Windows.Forms.Padding 12
+$col = New-Object Windows.Forms.FlowLayoutPanel
+$col.FlowDirection = 'TopDown'
+$col.AutoSize = $true
+$l = New-Object Windows.Forms.Label
+$l.Text = $env:PAZZ_DIALOG_TEXT
+$l.UseMnemonic = $false
+$l.AutoSize = $true
+$l.MaximumSize = New-Object Drawing.Size 560, 0
+$col.Controls.Add($l)
+$row = New-Object Windows.Forms.FlowLayoutPanel
+$row.AutoSize = $true
+$script:answer = 'Deny'
+foreach ($t in @('Deny', $env:PAZZ_DIALOG_ONCE, $env:PAZZ_DIALOG_SESSION)) {
+    if (-not $t) { continue }
+    $b = New-Object Windows.Forms.Button
+    $b.Text = $t
+    $b.UseMnemonic = $false
+    $b.AutoSize = $true
+    $b.Add_Click({ $script:answer = $this.Text; $f.Close() })
+    $row.Controls.Add($b)
+    if ($t -eq 'Deny') { $f.AcceptButton = $b; $f.CancelButton = $b }
+}
+$col.Controls.Add($row)
+$f.Controls.Add($col)
+$timer = New-Object Windows.Forms.Timer
+$timer.Interval = [int]$env:PAZZ_DIALOG_SECS * 1000
+$timer.Add_Tick({ $script:answer = 'NoAnswer'; $f.Close() })
+$timer.Start()
+[void]$f.ShowDialog()
+$script:answer
+"#;
 
 /// Asks the person for `t` and stores what they type. The agent chose the keywords and description,
 /// so they are checked before the dialog and never compared with the value: an answer that depended

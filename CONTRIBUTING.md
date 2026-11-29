@@ -65,7 +65,7 @@ Add tests to the file that matches the area you changed:
 | `pazz claude` / `pazz codex` | `tests/launch.rs` |
 | `pazz deploy` | `tests/deploy.rs` |
 | Backend vaults, helper protocol | `tests/backend.rs` (and `scripts/e2e-backend.sh` with a real OpenBao) |
-| `pazz container`, relay | `tests/container.rs` (and `scripts/e2e-container.sh` with a real engine) |
+| `pazz container`, relay | `tests/container.rs` (and `scripts/e2e-container.sh` with a real engine; `scripts/e2e-container.ps1` on native Windows) |
 | import, request, scan, prompt guard, needs, expiry and exposure, doctor, history | `tests/features.rs` |
 | Security regressions | `tests/audit.rs` |
 | Compatibility with the reference `age` tool | `tests/interop.rs` |

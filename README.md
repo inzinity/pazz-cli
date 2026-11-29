@@ -122,7 +122,7 @@ Guides: [sandboxed agents](docs/sandboxed-agents.md), [backend vaults](docs/back
 | Deployed agents, CI, cloud dev environments | yes | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. |
 | Small teams sharing a vault | yes | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
 | Teams on an enterprise secrets store | partly | pazz can front the store for agents: HashiCorp Vault and OpenBao built in, others through a helper. SSO, central policy, audit and offboarding remain the store's. pazz itself has no independent audit yet. |
-| Native Windows (outside WSL2) | partly | The vault, git sync, `run` and `scan` work; no sandboxed agents. See [compatibility](docs/compatibility.md). |
+| Native Windows (outside WSL2) | partly | The vault, git sync, `run` and `scan` work; no sandboxed agents, but agents in a [dev container](docs/dev-containers.md#windows) can use a project's secrets. See [compatibility](docs/compatibility.md). |
 | Browser logins, autofill, phones | no | Use a full password manager; pazz is for developer and agent secrets. |
 
 ## Install
@@ -135,7 +135,7 @@ brew install inzinity/tap/pazz                                                  
 cargo install --git https://github.com/inzinity/pazz-cli                                      # from source (Rust 1.88+)
 ```
 
-Native Windows has no installer or Homebrew build: use `cargo install` with the MSVC toolchain. It runs the vault, git sync, `run` and `scan`, not sandboxed agents ([details](docs/compatibility.md#native-windows-detail)).
+Native Windows has no installer or Homebrew build: use `cargo install` with the MSVC toolchain. It runs the vault, git sync, `run`, `scan` and `pazz container`, not sandboxed agents ([details](docs/compatibility.md#native-windows-detail)).
 
 The installer picks the right build, checks its SHA-256 and installs to `~/.local/bin` (`PAZZ_INSTALL_DIR` changes that, `PAZZ_VERSION=vX.Y.Z` picks a release). Releases are GitHub pre-releases plus a Homebrew tap; pazz isn't on crates.io. Every archive carries a build-provenance attestation ([verifying a download](docs/RELEASING.md#verifying-a-download)).
 

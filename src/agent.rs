@@ -263,7 +263,7 @@ pub fn unlock(identity: &x25519::Identity, ttl: Duration) -> Result<()> {
 /// parent whatever stdio it is given, so an agent that kept the caller's redirected stdout would
 /// hold a pipe or file open for as long as it lives and hang whatever waits for that to close.
 #[cfg(windows)]
-fn not_inheritable_std_handles() {
+pub(crate) fn not_inheritable_std_handles() {
     use std::os::windows::io::AsRawHandle;
     unsafe extern "system" {
         fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;

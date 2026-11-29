@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="#who-its-for">Who it's for</a> ·
   <a href="#install">Install</a> ·
   <a href="#use-cases">Use cases</a> ·
   <a href="#the-commands-youll-use">Commands</a> ·
@@ -41,7 +42,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 
 ## Why pazz
 
-pazz is not another password manager. It is the guardrail between an agent and your credentials, whichever store holds them:
+pazz is the guardrail between an agent and your credentials. It comes with a simple vault of its own, encrypted files in a git repo you own and synced across your machines, so you need nothing else. Already use 1Password or HashiCorp Vault? pazz sits in front of that instead:
 
 - **Agents use credentials without seeing them.** `pazz claude` and `pazz codex` start the agent in its own OS sandbox, where no store, key or login is in reach and pazz is the only way to secrets. Commands get values, output is masked as `***`, and API keys and Postgres URLs reach the agent only as placeholders that work at their own host.
 - **No more `.env` files.** Plaintext `.env` files are readable by every agent, script and stray commit. pazz keeps secrets encrypted in your vault and settings (ports, URLs, flags) in a committed `pazz.toml`, and `pazz run` gives a command both; `pazz import` moves your existing files in.
@@ -55,6 +56,17 @@ pazz is not another password manager. It is the guardrail between an agent and y
 <p align="center">
   <img src="docs/assets/demo.gif" alt="A terminal session: moving .env and .env.prod into pazz, tagging a Stripe key so agents get a placeholder, running a migration with masked output, Claude Code in its sandbox running the migration, being refused prod and declining to reveal secrets, and pazz scan finding a leaked value in a log" width="800">
 </p>
+
+## Who it's for
+
+| Use | Fit | Notes |
+|---|:-:|---|
+| A developer's own machines (macOS, Linux) | yes | Built for this. Sandboxed sessions verified end to end with Claude Code and Codex on macOS; on Linux, Claude Code's sandbox [blocks the broker socket](docs/sandboxed-agents.md#limitations); other sandboxes with nono; dev containers with podman on macOS, Windows through WSL2. |
+| Deployed agents, CI, cloud dev environments | yes | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. |
+| Small teams sharing a vault | yes | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
+| Teams on an enterprise secrets store | partly | pazz can front the store for agents: HashiCorp Vault and OpenBao built in, others through a helper. SSO, central policy, audit and offboarding remain the store's. pazz itself has no independent audit yet. |
+| Native Windows (outside WSL2) | partly | The vault, git sync, `run` and `scan` work; no OS sandbox, so `pazz claude` and `pazz codex` run the agent in a [container](docs/dev-containers.md#pazz-claude-and-pazz-codex-on-windows) that mounts only the project. See [compatibility](docs/compatibility.md). |
+| Browser logins, autofill, phones | no | Use a full password manager; pazz is for developer and agent secrets. |
 
 ## Use cases
 
@@ -120,17 +132,6 @@ The established tools are audited and have teams behind them; some are in previe
 What works on which platform, and when it was last checked: [docs/compatibility.md](docs/compatibility.md).
 
 Guides: [sandboxed agents](docs/sandboxed-agents.md), [backend vaults](docs/backends.md), [dev containers](docs/dev-containers.md), [deployed agents and CI](docs/deployed-agents.md), [separate OS user](docs/agent-isolation.md).
-
-## Who it's for
-
-| Use | Fit | Notes |
-|---|:-:|---|
-| A developer's own machines (macOS, Linux) | yes | Built for this. Sandboxed sessions verified end to end with Claude Code and Codex on macOS; on Linux, Claude Code's sandbox [blocks the broker socket](docs/sandboxed-agents.md#limitations); other sandboxes with nono; dev containers with podman on macOS, Windows through WSL2. |
-| Deployed agents, CI, cloud dev environments | yes | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. |
-| Small teams sharing a vault | yes | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
-| Teams on an enterprise secrets store | partly | pazz can front the store for agents: HashiCorp Vault and OpenBao built in, others through a helper. SSO, central policy, audit and offboarding remain the store's. pazz itself has no independent audit yet. |
-| Native Windows (outside WSL2) | partly | The vault, git sync, `run` and `scan` work; no OS sandbox, so `pazz claude` and `pazz codex` run the agent in a [container](docs/dev-containers.md#pazz-claude-and-pazz-codex-on-windows) that mounts only the project. See [compatibility](docs/compatibility.md). |
-| Browser logins, autofill, phones | no | Use a full password manager; pazz is for developer and agent secrets. |
 
 ## Install
 

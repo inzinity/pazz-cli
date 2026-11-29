@@ -101,6 +101,25 @@ Native Windows has no sandbox for an agent, so a container is how an agent there
 - Approval dialogs (`--confirm`, `--allow-protected`) work. `pazz request`, where the agent asks you to type a value into a dialog, is not available on Windows yet; run `pazz insert` yourself.
 - A project on a Windows drive is shared with the engine's VM, which is slower for large repos than the WSL filesystem.
 
+#### `pazz claude` and `pazz codex` on Windows
+
+Without a dev container of your own, the same commands as on macOS and Linux start one for you:
+
+```powershell
+cd C:\Users\me\projects\myapp
+pazz claude                          # this project's shared values and unprotected environments
+pazz claude --allow-env dev
+pazz claude --allow-protected prod   # run only, each release approved in a dialog
+pazz codex
+```
+
+- The container mounts only the project (at `/workspaces/<folder>`) and its home, a volume of that project's own (`pazz-agent-home-<hash>`) that keeps Claude Code's and Codex's logins and transcripts between sessions. Nothing else of this machine: no home folder, no SSH keys, no Docker socket. Log in once per project, in its first session; one project's agent never sees another's home. A folder that holds your home folder, pazz's config or a vault is refused.
+- In a git repo, `.git` is mounted on its own with `hooks` and `config` read-only: the agent can commit, but can't change what git runs on this machine, or rename `.git` away and put another in its place. In a linked worktree, whose `.git` is a file pointing at a Windows path, git doesn't work inside the container, and that file is read-only.
+- This host serves it as `pazz container` does, with the key in its own process, and removes the container when the agent exits. A container left behind by a session that was killed (Ctrl-C at the passphrase prompt, a closed window) is removed at the next start.
+- The image, `localhost/pazz-agent:<commit>`, is built on first use (a few minutes): Linux pazz from the same commit as this binary, from the source this binary was built from when that checkout is still at that commit (uncommitted changes included: such an image is rebuilt every time, never reused), otherwise from GitHub; and Node with Claude Code and Codex. `PAZZ_AGENT_IMAGE` names an image of your own instead.
+- The agent runs with pazz's hook and pre-approved `pazz` commands, without a sandbox of its own: the container is the boundary, and its network is open.
+- **Protected environments are weaker here than in a macOS `pazz claude` session.** A container gets real values, not placeholders, and can reach any host. The dialog decides when a prod value is released, not where it goes next: approve only commands you have read, and prefer macOS for risky prod work.
+
 To check it with your engine, from a normal terminal after `cargo build`: `powershell -NoProfile -File scripts\e2e-container.ps1` (add `-Dialog` to also approve a prod release). It registers a throwaway vault named `pazz-e2e` and removes it at the end.
 
 ## Security notes
@@ -108,6 +127,7 @@ To check it with your engine, from a normal terminal after `cargo build`: `power
 - **The container is the boundary.** Every process in the container can use the relay: the agent, its tools, your build. That's the point, and also the limit. A secret `pazz run` gives a command is visible to that command and could be sent anywhere the container's network allows. Use the container's network policy for that.
 - **The agent's own sandbox isn't required in the container.** pazz can't rely on it there, because dev container images often disable the user namespaces it needs. `pazz claude` / `pazz codex` in a container start the agent with the hook and pre-approved `pazz` commands. They don't require a sandbox, because the vault isn't there to protect.
 - **No placeholders in containers yet.** The relay carries one request per line, not the stream pazz's placeholder proxy needs, and Claude Code's own masking needs its sandbox. Host-tagged tokens (`pazz tag --host`) reach the container like other secrets.
+- **What the agent writes can run later, as you.** Anything in the container can change the project's files, and some of them run on your machine the next time you work there: git hooks and git config (read-only in Windows `pazz claude` containers), editor tasks (`.vscode/tasks.json`), `.envrc`, package scripts, build files. After a session with a protected environment open, review the diff before you run anything in the project.
 - **The relay socket is open to every user in the container** (mode 0666), because the container, not the user, is the boundary.
 - **The host logs names and command lines, never stored values.** Don't type secret values into commands; a value on a command line is logged like any other argument. Requests appear as `container <id>` in `pazz container`'s output, or in `container.log` in pazz's config directory with `--background`.
 

@@ -20,7 +20,7 @@ scripts/e2e-container.sh     # a real dev container
 scripts/e2e-deploy.sh        # a real deployment sidecar and agent
 scripts/e2e-sync.sh          # several machines: fingerprint trust, sync summary, autosync
 scripts/e2e-backend.sh       # a vault in a real OpenBao dev server, with placeholders
-scripts/e2e-himitsu.sh       # the Himitsu helper against a stand-in for its API
+scripts/e2e-himitsu.sh       # the Himitsu helper against a stand-in for its API (scripts\e2e-himitsu.ps1 on native Windows)
 ```
 
 Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the broker's socket, the agent launchers and deployments; on Windows the broker's rules serve dev containers only.

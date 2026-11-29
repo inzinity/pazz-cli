@@ -324,8 +324,16 @@ pub fn connect(o: Options) -> Result<()> {
         .args(["exec", "-i", &id, "pazz", "relay"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("starting the relay in container {short}"))?;
+    let relay_err = relay.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = e.read_to_string(&mut s);
+            s
+        })
+    });
     // Ctrl-C reaches the exec session too; its end is what stops this loop and tidies up
     #[cfg(unix)]
     unsafe {
@@ -419,6 +427,16 @@ pub fn connect(o: Options) -> Result<()> {
     }
     let _ = relay.kill();
     let _ = relay.wait();
+    let err = relay_err.and_then(|t| t.join().ok()).unwrap_or_default();
+    // a container stopped or removed under the relay makes the engine complain about the exec
+    // session (podman: "no exec session ... found"); only a relay that failed on its own says why
+    let running =
+        output(&engine, &["inspect", "--format", "{{.State.Running}}", &id]).is_ok_and(|r| r.trim() == "true");
+    if running {
+        for l in err.lines().filter(|l| !l.trim().is_empty()) {
+            eprintln!("{}", guard::clean(l));
+        }
+    }
     eprintln!(
         "[pazz] container {short} is gone; stopped serving{}",
         if lock { " and locked the vault" } else { "" }

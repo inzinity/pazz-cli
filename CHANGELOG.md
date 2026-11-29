@@ -23,6 +23,7 @@ No release yet. What exists now:
 
 ### Agents
 - On Windows, the agent image is built from this binary's commit in the local repo even after that checkout has moved to another branch, instead of falling back to GitHub; it no longer picks up uncommitted edits in that checkout.
+- Ending a container session no longer prints podman's `no exec session ... found` for the relay; the relay's errors still show when it fails while the container runs.
 - `pazz claude` and `pazz codex` deny writing the project's git hooks and config (Codex: all of `.git`) in the sandbox settings they write, rather than rely on the agents' own defaults; `scripts/e2e-agents.sh` checks it, including renaming `.git` away.
 - On macOS, approving in a pazz dialog (`--confirm` releases, `request-access`) also asks for Touch ID, or the login password where there is none, so a process able to drive the desktop can't approve by clicking.
 - `pazz doctor` on Windows checks that a container engine answers, not only that its CLI is installed, and warns when Claude Code or Codex is installed on Windows itself.

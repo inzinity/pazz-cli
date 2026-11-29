@@ -45,7 +45,7 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 - **Placeholders for API keys and databases.** A key tagged with its host never enters the sandbox: the agent holds a placeholder that is swapped for the value only on requests to that host. A tagged Postgres URL works the same way: pazz logs in for the agent.
 - **Production stays out of reach.** Agents get `dev` and `test`; `prod` opens only when you allow it for one session, to run with, never to change.
 - **Nothing in the chat log.** Agents ask for missing keys in a dialog they can't read, a prompt guard stops you pasting one by mistake, and `pazz scan` finds your actual values leaked into files, commits and transcripts.
-- **Bring your own secrets server, or use the default.** By default secrets are plain [age](https://age-encryption.org) files in a git repo you own, synced across your machines, recoverable without pazz, with a signed manifest that catches tampering and rollback. No account or server needed. If you already run a secrets server, pazz fronts it instead: HashiCorp Vault and OpenBao are built in, and any other store connects through a small helper ([backend vaults](docs/backends.md)).
+- **Bring your own secrets server, or use the default.** By default secrets are plain [age](https://age-encryption.org) files in a git repo you own, synced across your machines, recoverable without pazz, with a signed manifest that catches tampering and rollback. No account or server needed. If you already run a secrets server, pazz fronts it instead: HashiCorp Vault and OpenBao are built in, 1Password and Himitsu come as ready helpers, and any other store connects through a small helper ([backend vaults](docs/backends.md)).
 - **One tool for the whole path.** Your laptop, dev containers, CI and deployed agents, under the same rules.
 
 <p align="center">
@@ -107,7 +107,7 @@ The established tools are audited and have teams behind them; some are in previe
 | **CI** | `pazz deploy run -- ./deploy.sh` | One folder's values for one job, from an expiring, read-only token |
 | **Servers and Kubernetes** | `pazz deploy serve` as a sidecar | One folder through a socket, API keys as placeholders, rotated values picked up with `--refresh`; the sidecar holds the token, the agent never does |
 | **A team on pazz's git vault** | one repo, keys per person | Readers chosen per folder or environment; every change signed; sync catches tampering |
-| **A team on Vault, OpenBao or its own server** | `pazz vault add --backend` | pazz fronts the store for agents; values, access control and audit stay in the store |
+| **A team on Vault, OpenBao, 1Password or its own server** | `pazz vault add --backend` | pazz fronts the store for agents; values, access control and audit stay in the store |
 | **Many agents** | one session or token each | Each limited to its own project or folder, and revocable on its own |
 
 What works on which platform, and when it was last checked: [docs/compatibility.md](docs/compatibility.md).
@@ -182,7 +182,7 @@ flowchart LR
         end
     end
     remote[("Your git remote")]
-    backend[("Or: a backend store<br/>Vault, OpenBao, helper")]
+    backend[("Or: a backend store<br/>Vault, OpenBao, 1Password, helper")]
     cmd -- "only route to secrets" --> broker
     broker --> unlock
     broker --> store

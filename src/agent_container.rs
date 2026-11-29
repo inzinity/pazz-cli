@@ -145,24 +145,29 @@ fn run_args(name: &str, project: &Path, workdir: &str, image: &str) -> Vec<Strin
     // the engine's CLI takes a plain drive path, not the `\\?\` form of a canonical one
     let shown = project.display().to_string();
     let host = shown.strip_prefix(r"\\?\").unwrap_or(&shown);
-    [
-        "run",
-        "-d",
-        "--rm",
-        "--name",
-        name,
-        "-v",
-        &format!("{host}:{workdir}"),
-        "-v",
-        &format!("{}:/root", home_volume(project)),
-        "-w",
-        workdir,
-        image,
-        "sleep",
-        "infinity",
-    ]
-    .map(String::from)
-    .to_vec()
+    let mut args: Vec<String> = ["run", "-d", "--rm", "--name", name, "-v", &format!("{host}:{workdir}")]
+        .map(String::from)
+        .to_vec();
+    // git runs hooks, and what `core.hooksPath` or `core.fsmonitor` name, as you on this host the next
+    // time you use the repo: the agent may commit, but never change what git runs
+    for p in ["hooks", "config"] {
+        if project.join(".git").join(p).exists() {
+            args.extend(["-v".into(), format!(r"{host}\.git\{p}:{workdir}/.git/{p}:ro")]);
+        }
+    }
+    args.extend(
+        [
+            "-v",
+            &format!("{}:/root", home_volume(project)),
+            "-w",
+            workdir,
+            image,
+            "sleep",
+            "infinity",
+        ]
+        .map(String::from),
+    );
+    args
 }
 
 /// Removes the container however the session ends; the relay ends with it, and so does serving.
@@ -248,6 +253,22 @@ mod windows_tests {
         let home = home_volume(Path::new(r"\\?\C:\Users\me\my app"));
         assert!(args.contains(&format!("{home}:/root")), "{args:?}");
         assert!(!args.iter().any(|a| a.contains("docker.sock") || a == "--privileged"));
+    }
+
+    #[test]
+    fn what_git_runs_is_read_only_in_the_container() {
+        let t = tempfile::tempdir().unwrap();
+        let project = t.path().canonicalize().unwrap();
+        std::fs::create_dir_all(project.join(".git").join("hooks")).unwrap();
+        std::fs::write(project.join(".git").join("config"), "").unwrap();
+        let args = run_args("n", &project, "/workspaces/p", "img");
+        let host = project.display().to_string();
+        let host = host.strip_prefix(r"\\?\").unwrap();
+        for p in ["hooks", "config"] {
+            let ro = format!(r"{host}\.git\{p}:/workspaces/p/.git/{p}:ro");
+            assert!(args.contains(&ro), "{args:?}");
+        }
+        assert_eq!(args.iter().filter(|a| *a == "-v").count(), 4, "{args:?}");
     }
 
     #[test]

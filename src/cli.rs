@@ -347,8 +347,8 @@ pub enum Cmd {
         /// Environments the agent may use besides the shared values (default: every unprotected one)
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
-        /// A protected environment (e.g. prod) for this session only, to run with, never change;
-        /// you approve each release (implies --confirm)
+        /// A protected environment (e.g. prod) for this session only, to run with and add new
+        /// entries to, never change; you approve each release and entry (implies --confirm)
         #[arg(long = "allow-protected")]
         allow_protected: Vec<String>,
         /// Approve each release of secrets in a dialog (once, or for the rest of the session)
@@ -363,8 +363,8 @@ pub enum Cmd {
         /// Environments the agent may use besides the shared values (default: every unprotected one)
         #[arg(long = "allow-env")]
         allow_env: Vec<String>,
-        /// A protected environment (e.g. prod) for this session only, to run with, never change;
-        /// you approve each release (implies --confirm)
+        /// A protected environment (e.g. prod) for this session only, to run with and add new
+        /// entries to, never change; you approve each release and entry (implies --confirm)
         #[arg(long = "allow-protected")]
         allow_protected: Vec<String>,
         /// Approve each release of secrets in a dialog (once, or for the rest of the session)

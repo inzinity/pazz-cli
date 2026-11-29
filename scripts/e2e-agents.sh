@@ -43,6 +43,7 @@ cleanup() {
 trap cleanup EXIT
 
 cd "$WORK/proj"
+git init -q
 P="e2e pass phrase"
 printf '%s\n%s\n' "$P" "$P" | PAZZ_PASSPHRASE_STDIN=1 pazz init >/dev/null || { echo "init failed"; exit 1; }
 printf '%s\n' "$P" | PAZZ_PASSPHRASE_STDIN=1 pazz unlock --ttl 30m >/dev/null || { echo "unlock failed"; exit 1; }

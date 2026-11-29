@@ -1,7 +1,11 @@
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "pazz", version, about = "Directory-scoped secrets, safe for local AI agents")]
+#[command(
+    name = "pazz",
+    version,
+    about = "Guardrails between AI agents and your secrets: they use credentials without seeing them"
+)]
 pub struct Cli {
     /// Vault to use. Without a terminal this must be the vault bound to the current directory.
     #[arg(long, global = true, env = "PAZZ_VAULT")]

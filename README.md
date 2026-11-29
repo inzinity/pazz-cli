@@ -4,7 +4,8 @@
 
 <p align="center">
   <b>Secrets your AI agents can use, but never see.</b><br>
-  A local-first, git-synced password manager for developers and their coding agents.
+  Guardrails between coding agents and your credentials: no <code>.env</code> files, nothing for the agent to read or leak.<br>
+  Over your own git-synced vault, or the secrets store you already use.
 </p>
 
 <p align="center">
@@ -40,12 +41,15 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 
 ## Why pazz
 
+pazz is not another password manager. It is the guardrail between an agent and your credentials, whichever store holds them:
+
+- **Agents use credentials without seeing them.** `pazz claude` and `pazz codex` start the agent in its own OS sandbox, where no store, key or login is in reach and pazz is the only way to secrets. Commands get values, output is masked as `***`, and API keys and Postgres URLs reach the agent only as placeholders that work at their own host.
 - **No more `.env` files.** Plaintext `.env` files are readable by every agent, script and stray commit. pazz keeps secrets encrypted in your vault and settings (ports, URLs, flags) in a committed `pazz.toml`, and `pazz run` gives a command both; `pazz import` moves your existing files in.
-- **Enforced, not requested.** `pazz claude` and `pazz codex` start the agent in its own OS sandbox, where the vault and key are out of reach and pazz is the only way to secrets. Commands get values, output is masked as `***`, and the conversation never holds them.
 - **Placeholders for API keys and databases.** A key tagged with its host never enters the sandbox: the agent holds a placeholder that is swapped for the value only on requests to that host. A tagged Postgres URL works the same way: pazz logs in for the agent.
 - **Production stays out of reach.** Agents get `dev` and `test`; `prod` opens only when you allow it for one session, to run with, never to change.
 - **Nothing in the chat log.** Agents ask for missing keys in a dialog they can't read, a prompt guard stops you pasting one by mistake, and `pazz scan` finds your actual values leaked into files, commits and transcripts.
-- **Bring your own secrets server, or use the default.** By default secrets are plain [age](https://age-encryption.org) files in a git repo you own, synced across your machines, recoverable without pazz, with a signed manifest that catches tampering and rollback. No account or server needed. If you already run a secrets server, pazz fronts it instead: HashiCorp Vault and OpenBao are built in, 1Password and Himitsu come as ready helpers, and any other store connects through a small helper ([backend vaults](docs/backends.md)).
+- **Keep the store you have.** On 1Password, HashiCorp Vault or OpenBao, pazz fronts it for agents: values, access control and audit stay where they are. Vault and OpenBao are built in, 1Password and Himitsu come as ready helpers, and any other store connects through a small helper ([backend vaults](docs/backends.md)).
+- **Or a vault of your own, synced everywhere.** For your own projects: plain [age](https://age-encryption.org) files in a git repo you own, synced to each machine you develop on and to the agents you deploy, recoverable without pazz, with a signed manifest that catches tampering and rollback. No account or server to run.
 - **One tool for the whole path.** Your laptop, dev containers, CI and deployed agents, under the same rules.
 
 <p align="center">
@@ -58,7 +62,8 @@ pazz run -- npm run migrate      # $DB_URL is injected; any echo of it comes out
 - **Give agents API keys and databases they can't read.** Tag a key or a Postgres URL with its host and the agent only ever holds a placeholder that works there: API calls get the real key on the way out, and pazz logs in to the database for it. In Claude Code, Codex or anything else behind pazz's broker.
 - **Troubleshoot, debug and analyse with real data.** Query a staging database, call an API or replay a failing job while you and your agent chase a problem; anything echoed back comes out as `***`.
 - **Keep production out of reach.** Agents work in `dev` and `test`; `prod` opens only when you allow it for one session, to run with, never to change, and you approve each use.
-- **Bring your own secrets server.** Keep values in HashiCorp Vault, OpenBao or your own server, and let pazz front it for agents. Or use the default: pazz's own encrypted git repo, nothing to sign up for.
+- **Keep your secrets store.** Keep values in 1Password, HashiCorp Vault, OpenBao or your own server, and let pazz front it for agents.
+- **Run your own projects on several machines and deployed agents.** The git vault syncs the same secrets to your laptop, desktop and servers, and deployed agents pick up rotated values on their own, with nothing to host or sign up for.
 - **Get rid of `.env` files.** `pazz import` moves them into the vault, and `pazz scan` finds values left behind in files, staged commits and agent transcripts.
 - **Give an agent a key it doesn't have yet.** `pazz request` asks you in a dialog; the value goes straight to the vault, never through the conversation.
 - **Work for several clients or projects.** Each project sees only its own secrets, with separate vaults per client if you like.
@@ -94,6 +99,8 @@ Everything else is in [Advanced](#advanced).
 | Leak scan of actual values | no | no | no | **yes**, files, commits and agent transcripts |
 | Recoverable without the tool | export | export | yes | **yes**: plain age files |
 | Independent audit, SSO, central policy | **yes** | **yes** (Infisical) | partly | not for pazz itself; SSO and policy stay with a store pazz fronts |
+
+**Already on 1Password or a similar manager?** Keep it: it is the better place to store, share and audit secrets. What it doesn't do is stand between an agent and the vault. An agent running where `op` works can call it too: the Touch ID prompt doesn't say whether you or the agent asked, a service-account token in the environment is the agent's to read, and nothing ties it to one project or keeps it from production. pazz adds that boundary, with your 1Password vault behind it ([1Password as the store](docs/backends.md)).
 
 The established tools are audited and have teams behind them; some are in preview. pazz is young and unaudited. What it brings together is the boundary around the agent: its sandbox set up for you, a broker as the only route to secrets, production out of reach, and placeholders for API keys and databases that work for any agent, over a vault you own or in front of the store you already have. Details and sources: [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md).
 
@@ -250,7 +257,7 @@ Name a vault for its owner (`inzinity`, `acme`, `myapp`), and its repo `pazz-<va
 cd ~/Projects/myapp
 pazz claude                 # or: pazz codex; anything after -- goes to the agent
 pazz claude --confirm       # approve each release in a dialog (and Touch ID on macOS): once, or for the session
-pazz claude --allow-protected prod   # prod for this session only: run with it, never change it, each release approved
+pazz claude --allow-protected prod   # prod for this session only: run with it and add new entries, never change it, each approved
 ```
 
 Without prompting you, the agent can find, use, create, store, tag and remove this project's secrets, import its `.env` files, set settings in `pazz.toml`, see what its `[needs]` lists as missing, and `pazz request` a value you type into a dialog outside the sandbox. It is never shown a stored value: only `pazz run` receives values, for the command it starts, with output masked. The sandbox denies the vault, key and config; the unlock agent refuses sandboxed callers; pazz refuses to start a session it can't keep sandboxed. Details: [docs/sandboxed-agents.md](docs/sandboxed-agents.md).

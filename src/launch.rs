@@ -549,7 +549,26 @@ fn allowed_domains<'a>(hosted: &'a [Hosted], grants: &'a Grants) -> Vec<&'a str>
     domains
 }
 
-fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], local_db: bool, grants: &Grants) -> Value {
+/// What git runs as you, outside the session: the project's hooks and config, or its `.git` file,
+/// which says where they are. pazz denies writing these itself rather than rely on the agents'
+/// own defaults, which can change with an update.
+fn git_paths(project: &Path) -> Vec<PathBuf> {
+    let dotgit = project.join(".git");
+    match dotgit.symlink_metadata() {
+        Ok(m) if m.is_dir() => vec![dotgit.join("hooks"), dotgit.join("config")],
+        Ok(_) => vec![dotgit],
+        Err(_) => Vec::new(),
+    }
+}
+
+fn claude_settings(
+    private: &[PathBuf],
+    git: &[PathBuf],
+    sock: &Path,
+    hosted: &[Hosted],
+    local_db: bool,
+    grants: &Grants,
+) -> Value {
     let deny_read: Vec<String> = private.iter().map(|p| p.display().to_string()).collect();
     // Read/Edit/Grep run outside the sandbox, so they need permission rules as well (`//` = absolute).
     // /proc would show Claude Code's own environment, which holds the masked values.
@@ -558,10 +577,15 @@ fn claude_settings(private: &[PathBuf], sock: &Path, hosted: &[Hosted], local_db
         .map(|p| p.display().to_string())
         .chain(std::iter::once("/proc".to_string()))
         .flat_map(|p| [format!("Read(/{p}/**)"), format!("Edit(/{p}/**)")])
+        .chain(
+            git.iter()
+                .flat_map(|p| [format!("Edit(/{})", p.display()), format!("Edit(/{}/**)", p.display())]),
+        )
         .collect();
     let socket_dir = sock.parent().map(|d| d.display().to_string()).unwrap_or_default();
     let mut deny_write = deny_read.clone();
     deny_write.push(socket_dir);
+    deny_write.extend(git.iter().map(|p| p.display().to_string()));
     // Local binding is more than listening: Claude Code's macOS profile then also lets commands connect
     // to any port on this machine (a proxy there reaches any host) and accept connections from the
     // network. So only for a tagged database, whose placeholder `pazz run` serves on a local port, or
@@ -649,6 +673,13 @@ fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str
     }
     for p in private {
         fs.push(format!("{}=\"deny\"", toml_str(&p.display().to_string())));
+    }
+    // all of `.git`, not only what git_paths names: a subpath rule doesn't stop renaming `.git`
+    // away and putting another in its place. Codex's own default does the same; commits happen
+    // outside the session either way
+    let dotgit = project.join(".git");
+    if dotgit.symlink_metadata().is_ok() {
+        fs.push(format!("{}=\"read\"", toml_str(&dotgit.display().to_string())));
     }
     // the broker socket's directory: no replacing sockets. On macOS no listing either, and
     // connecting still works; Linux's sandbox refuses connecting to a socket in a denied directory
@@ -931,7 +962,14 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             Kind::Claude => {
                 store::write_private(
                     &settings,
-                    &serde_json::to_vec_pretty(&claude_settings(&private, &sock, &hosted, local_db, grants))?,
+                    &serde_json::to_vec_pretty(&claude_settings(
+                        &private,
+                        &git_paths(&project),
+                        &sock,
+                        &hosted,
+                        local_db,
+                        grants,
+                    ))?,
                 )?;
                 let mut c = Command::new("claude");
                 c.arg("--settings").arg(&settings);

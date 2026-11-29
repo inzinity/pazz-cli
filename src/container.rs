@@ -43,7 +43,7 @@ struct Mount {
     destination: String,
 }
 
-fn engine() -> Result<String> {
+pub(crate) fn engine() -> Result<String> {
     if let Ok(e) = std::env::var("PAZZ_CONTAINER_ENGINE") {
         return Ok(e);
     }
@@ -61,7 +61,7 @@ fn engine() -> Result<String> {
     bail!("neither docker nor podman found (set PAZZ_CONTAINER_ENGINE to choose one)")
 }
 
-fn output(engine: &str, args: &[&str]) -> Result<String> {
+pub(crate) fn output(engine: &str, args: &[&str]) -> Result<String> {
     let o = Command::new(engine)
         .args(args)
         .stderr(Stdio::piped())

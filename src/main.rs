@@ -1,5 +1,7 @@
 mod admin;
 mod agent;
+#[cfg(not(unix))]
+mod agent_container;
 #[cfg(unix)]
 mod autosync;
 mod backend;
@@ -575,8 +577,33 @@ fn run() -> Result<()> {
             confirm,
             args,
         }) => launch::run(launch::Kind::Codex, &allow_env, &allow_protected, confirm, &args),
+        // Windows has no sandbox for an agent: it runs in a container that mounts only the project
         #[cfg(not(unix))]
-        Some(Cmd::Claude { .. } | Cmd::Codex { .. }) => anyhow::bail!("sandboxed agents need macOS or Linux"),
+        Some(Cmd::Claude {
+            allow_env,
+            allow_protected,
+            confirm,
+            args,
+        }) => agent_container::run(
+            agent_container::Tool::Claude,
+            &allow_env,
+            &allow_protected,
+            confirm,
+            &args,
+        ),
+        #[cfg(not(unix))]
+        Some(Cmd::Codex {
+            allow_env,
+            allow_protected,
+            confirm,
+            args,
+        }) => agent_container::run(
+            agent_container::Tool::Codex,
+            &allow_env,
+            &allow_protected,
+            confirm,
+            &args,
+        ),
         Some(Cmd::Container {
             name,
             allow_env,

@@ -124,7 +124,7 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.enabled`, `failIfUnavailable` | `true`: no sandbox means no session |
 | `sandbox.allowUnsandboxedCommands` | `false`: no escape hatch |
 | `sandbox.filesystem.denyRead` | every vault's store, the pazz config directory, the unlock socket directory |
-| `sandbox.filesystem.denyWrite` | the broker socket directory, so no session can replace another's socket |
+| `sandbox.filesystem.denyWrite` | the broker socket directory, so no session can replace another's socket; the project's `.git/hooks` and `.git/config`, or its `.git` file in a linked worktree, which git runs or follows as you outside the session (also denied to Claude's Edit tool) |
 | `sandbox.network.allowUnixSockets` | the session's broker socket (macOS only: Claude Code's Linux sandbox ignores it, see [Limitations](#limitations)) |
 | `sandbox.network.allowMachLookup` | always `com.apple.FSEvents` (macOS): the file-event service. Without it `fs.watch` fails with a misleading `EMFILE` and a dev server such as Vite crashes on start |
 | `sandbox.network.allowLocalBinding` | on when a Postgres URL is tagged (`pazz run` serves its placeholder on a local port), or with `pazz allow local-ports` for a dev server (`vite dev`, `bun dev`). Off otherwise, because on macOS it is wider than its name: commands can then also connect to any port on this machine, including a proxy there that reaches hosts the allowlist blocks, and a server bound to all interfaces accepts connections from the network |
@@ -178,7 +178,7 @@ pazz passes `-c` overrides:
 | Override | Value |
 |---|---|
 | `default_permissions` | a `pazz` permission profile |
-| `permissions.pazz.filesystem` | read everywhere, write in the workspace and temp dirs, `deny` on the store, config and unlock sockets; the broker socket directory `deny` on macOS, `read` on Linux (whose sandbox refuses connecting to a socket in a denied directory), so no session can replace another's socket |
+| `permissions.pazz.filesystem` | read everywhere, write in the workspace and temp dirs, `deny` on the store, config and unlock sockets; the broker socket directory `deny` on macOS, `read` on Linux (whose sandbox refuses connecting to a socket in a denied directory), so no session can replace another's socket; the project's `.git` `read`, so the agent can't change what git runs as you (you commit outside the session) |
 | `permissions.pazz.network.enabled` | `true` (see the limitations below) |
 | `shell_environment_policy.set` | `PAZZ_BROKER` (and `PAZZ_ENV` if the directory has an allowed default) |
 | `shell_environment_policy.ignore_default_excludes` | `false`: variables named like `*KEY*`, `*SECRET*`, `*TOKEN*` don't reach commands |
@@ -324,7 +324,7 @@ Use `pazz claude` or `pazz codex` for the simplest setup with Claude Code or Cod
   - a symlink to another project;
   - a project at `$HOME`, or outside it without a scope name.
 - **Use another session's broker.** Each broker answers only its own session's processes.
-- **Change what git runs on your machine.** The agents' own sandboxes keep `.git/hooks` and `.git/config` read-only and refuse renaming `.git` away. Codex keeps all of `.git` read-only, so you commit outside the session; Claude Code lets the agent commit, and also blocks `.vscode/`. Other files that run later as you, such as `.envrc`, package scripts and build files, stay writable: review the diff before you run them.
+- **Change what git runs on your machine.** pazz keeps `.git/hooks` and `.git/config` read-only, or a linked worktree's `.git` file, and the sandbox refuses renaming `.git` away; the agents' own sandboxes do the same by default. Under Codex all of `.git` is read-only, so you commit outside the session; Claude Code lets the agent commit, and also blocks `.vscode/`. Other files that run later as you, such as `.envrc`, package scripts and build files, stay writable: review the diff before you run them.
 
 ## Verify it yourself
 

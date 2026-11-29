@@ -43,10 +43,16 @@ struct Mount {
     destination: String,
 }
 
-fn engine() -> Result<String> {
+pub(crate) fn engine() -> Result<String> {
     if let Ok(e) = std::env::var("PAZZ_CONTAINER_ENGINE") {
         return Ok(e);
     }
+    for e in ["docker", "podman"] {
+        if serving(e) {
+            return Ok(e.to_string());
+        }
+    }
+    // none answers in time: the first one installed, whose own errors then say what is wrong
     for e in ["docker", "podman"] {
         if Command::new(e)
             .arg("--version")
@@ -61,7 +67,33 @@ fn engine() -> Result<String> {
     bail!("neither docker nor podman found (set PAZZ_CONTAINER_ENGINE to choose one)")
 }
 
-fn output(engine: &str, args: &[&str]) -> Result<String> {
+/// Whether `engine`'s server answers, not only its CLI: Docker Desktop's CLI answers `--version` while
+/// its engine is stopped or stuck, and every later call would fail or hang.
+pub(crate) fn serving(engine: &str) -> bool {
+    let Ok(mut c) = Command::new(engine)
+        .args(["version", "--format", "{{.Server.Version}}"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let start = Instant::now();
+    loop {
+        match c.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            Ok(None) if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return false;
+            }
+        }
+    }
+}
+
+pub(crate) fn output(engine: &str, args: &[&str]) -> Result<String> {
     let o = Command::new(engine)
         .args(args)
         .stderr(Stdio::piped())
@@ -256,7 +288,8 @@ pub fn connect(o: Options) -> Result<()> {
     // Windows also looks up programs in the current directory, which is the project the container
     // can write to
     #[cfg(windows)]
-    // SAFETY: no other thread runs yet
+    // SAFETY: Windows only, where std serialises every access to the environment; `pazz claude`
+    // serves from a thread while another starts processes
     unsafe {
         std::env::set_var("NoDefaultCurrentDirectoryInExePath", "1")
     };

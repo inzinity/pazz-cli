@@ -82,7 +82,7 @@ flowchart LR
 | Placeholder proxy | `proxy/` (`mod`, `local`, `gateway`, `http`) | token registry (`mod`); `pazz run`'s loopback port, tunnelled to the broker, serving `NAME_BASE_URL` and acting as an HTTPS proxy with a per-run CA for tagged hosts (`local`); request rewrite, TLS to the tagged host, echo masking (`gateway`); HTTP/1.1 and TLS client (`http`) |
 | Database placeholders | `pg.rs` | Postgres: the client's startup and token, the broker's own login to the real server (SCRAM-SHA-256, TLS per sslmode), the relay |
 | Launchers | `launch.rs` | `pazz claude` / `pazz codex`: sandbox configuration, a per-session broker, refusal of unsafe flags and settings |
-| Containers | `container.rs` | `pazz container` serves a dev container over the engine's exec pipe; `pazz relay` inside it |
+| Containers | `container.rs`, `agent_container.rs` | `pazz container` serves a dev container over the engine's exec pipe; `pazz relay` inside it; on Windows `pazz claude` / `pazz codex` start such a container for the agent |
 | Deployments | `deploy.rs` | machine keys for one folder (`deploy add/rm`); the sidecar and CI runner (`deploy serve/run`) with pinned signers |
 | Peer checks | `peer.rs` | whether a socket peer is sandboxed (audit token, namespaces) and which session it belongs to |
 | Guards | `guard.rs`, `envs.rs` | agent detection, protected environments, the PreToolUse hook (best effort) |

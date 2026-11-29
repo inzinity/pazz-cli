@@ -193,12 +193,13 @@ pub fn run(tool: Tool, allow_env: &[String], allow_protected: &[String], confirm
     let name = format!("pazz-agent-{}", std::process::id());
     let workdir = workdir(&project);
     let run: Vec<String> = run_args(&name, &project, &workdir, &image);
-    container::output(&engine, &run.iter().map(String::as_str).collect::<Vec<_>>())
+    let id = container::output(&engine, &run.iter().map(String::as_str).collect::<Vec<_>>())
         .context("starting the agent's container")?;
-    let remove = Remove(&engine, &name);
+
+    let remove = Remove(&engine, &id);
 
     let options = container::Options {
-        name: Some(name.clone()),
+        name: Some(id.clone()),
         allow_env: allow_env.to_vec(),
         wait: false,
         background: false,
@@ -217,7 +218,7 @@ pub fn run(tool: Tool, allow_env: &[String], allow_protected: &[String], confirm
             };
         }
         let ready = Command::new(&engine)
-            .args(["exec", &name, "test", "-S", container::RELAY_SOCKET])
+            .args(["exec", &id, "test", "-S", container::RELAY_SOCKET])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -229,7 +230,7 @@ pub fn run(tool: Tool, allow_env: &[String], allow_protected: &[String], confirm
         std::thread::sleep(Duration::from_millis(300));
     }
     let status = Command::new(&engine)
-        .args(["exec", "-it", "-w", &workdir, &name, "pazz", tool.name()])
+        .args(["exec", "-it", "-w", &workdir, &id, "pazz", tool.name()])
         .args(args)
         .status()
         .with_context(|| format!("running {} in the container", tool.name()))?;

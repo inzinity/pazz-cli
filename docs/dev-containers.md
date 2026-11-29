@@ -118,6 +118,7 @@ pazz codex
 - This host serves it as `pazz container` does, with the key in its own process, and removes the container when the agent exits. A container left behind by a session that was killed (Ctrl-C at the passphrase prompt, a closed window) is removed at the next start.
 - The image, `localhost/pazz-agent:<commit>`, is built on first use (a few minutes): Linux pazz from the same commit as this binary, from the source this binary was built from when that checkout is still at that commit (uncommitted changes included: such an image is rebuilt every time, never reused), otherwise from GitHub; and Node with Claude Code and Codex. `PAZZ_AGENT_IMAGE` names an image of your own instead.
 - The agent runs with pazz's hook and pre-approved `pazz` commands, without a sandbox of its own: the container is the boundary, and its network is open.
+- **Protected environments are weaker here than in a macOS `pazz claude` session.** A container gets real values, not placeholders, and can reach any host. The dialog decides when a prod value is released, not where it goes next: approve only commands you have read, and prefer macOS for risky prod work.
 
 To check it with your engine, from a normal terminal after `cargo build`: `powershell -NoProfile -File scripts\e2e-container.ps1` (add `-Dialog` to also approve a prod release). It registers a throwaway vault named `pazz-e2e` and removes it at the end.
 

@@ -7,6 +7,7 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 No release yet. What exists now:
 
 ### Vault
+- `pazz run` loads a setting kept with `pazz set --force`, instead of refusing it as it did, which made `--force` pointless; the exact name and value are remembered on this machine. Host names such as `s08ae.syd6.example.net` no longer read as random tokens.
 - Secrets as age files in a git repo you own, readable with the reference `age` tool (`tests/interop.rs`); the key is wrapped with your passphrase (scrypt work factor 18).
 - Signed manifest (Ed25519, key derived from the age identity) with per-device version clocks: unsigned or altered entries are never used, and rollback and deletion are detected. `pazz trust verify` checks disk against it.
 - Trust pin on recipients, signers, the root `.gitattributes` and `.pazz-protected`; `pazz trust` reviews a change, `pazz trust resign` re-signs after review. A file named like one of them but not exactly (`.Age-Recipients`, which macOS reads as `.age-recipients`) changes the pin and is never trusted. A vault that loses its manifest along with every entry is refused once this machine has seen one, and `init` creates the store and config directories 0700.

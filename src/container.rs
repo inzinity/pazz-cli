@@ -69,7 +69,7 @@ pub(crate) fn engine() -> Result<String> {
 
 /// Whether `engine`'s server answers, not only its CLI: Docker Desktop's CLI answers `--version` while
 /// its engine is stopped or stuck, and every later call would fail or hang.
-fn serving(engine: &str) -> bool {
+pub(crate) fn serving(engine: &str) -> bool {
     let Ok(mut c) = Command::new(engine)
         .args(["version", "--format", "{{.Server.Version}}"])
         .stdin(Stdio::null())

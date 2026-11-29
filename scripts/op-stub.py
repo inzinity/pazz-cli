@@ -4,6 +4,7 @@
 every command line is appended to $OP_STUB_ARGV, so a test can check no value ever appears in one."""
 import json
 import os
+import stat
 import sys
 import uuid
 
@@ -34,6 +35,9 @@ def save():
 
 
 def template():
+    # like op: a piped stdin is read as the item, and clashes with --template
+    if stat.S_ISFIFO(os.fstat(0).st_mode):
+        sys.exit("[ERROR] cannot create an item from template and stdin at the same time")
     return json.load(open(opt("--template")))
 
 

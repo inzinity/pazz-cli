@@ -135,7 +135,13 @@ fn protected_heir(path: &str) -> Result<Option<String>> {
     let protected = protected(&vault::load()?);
     // `a` is `b` or one of its parents
     let covers = |a: &str, b: &str| a.is_empty() || a == b || b.starts_with(&format!("{a}/"));
-    for p in crate::store::all_secrets("") {
+    // a store that can't be listed is an error: an empty list would skip the question
+    let all = if crate::store::on_backend() {
+        crate::backend::paths()?
+    } else {
+        crate::store::all_secrets("")
+    };
+    for p in all {
         let Some((base, rest)) = p.split_once("/@").or_else(|| p.strip_prefix('@').map(|r| ("", r))) else {
             continue;
         };

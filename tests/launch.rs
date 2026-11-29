@@ -1338,6 +1338,8 @@ pazz --env prod rm -f db-url 2>> $OUT/err
 printf other | pazz --env prod insert -f db-url 2>> $OUT/err
 printf other | pazz --env prod insert db-url 2> $OUT/exists
 printf added | pazz --env prod insert ftp-password > $OUT/added 2>&1
+printf other | pazz --env prod insert DB_URL 2> $OUT/same-var
+printf other | pazz --env prod insert api-token 2> $OUT/over-shared
 exit 0"#,
     );
     let path = format!(
@@ -1372,6 +1374,20 @@ exit 0"#,
         read(out.join("added"))
     );
     assert_eq!(e.ok(&["--env", "prod", "show", "ftp-password"], None).trim(), "added");
+    // a new name never overrides a variable prod runs use: `DB_URL` is `db-url`'s, and a prod
+    // `api-token` would replace the shared one prod inherits. Refused before any dialog
+    for f in ["same-var", "over-shared"] {
+        assert!(
+            read(out.join(f)).contains("would override"),
+            "{f}: {}",
+            read(out.join(f))
+        );
+    }
+    e.fail(&["--env", "prod", "show", "DB_URL"], None);
+    assert_eq!(
+        e.ok(&["--env", "prod", "show", "api-token"], None).trim(),
+        "tok-real-123"
+    );
 
     // a "no" stores nothing
     let dbin = approver(&e, "Deny", "yes");

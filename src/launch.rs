@@ -674,9 +674,8 @@ fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str
     for p in private {
         fs.push(format!("{}=\"deny\"", toml_str(&p.display().to_string())));
     }
-    // all of `.git`, not only what git_paths names: a subpath rule doesn't stop renaming `.git`
-    // away and putting another in its place. Codex's own default does the same; commits happen
-    // outside the session either way
+    // all of `.git`, so renaming it away and putting another in its place fails too. Codex's own
+    // default is the same, so commits happen outside the session either way
     let dotgit = project.join(".git");
     if dotgit.symlink_metadata().is_ok() {
         fs.push(format!("{}=\"read\"", toml_str(&dotgit.display().to_string())));

@@ -647,7 +647,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             )];
             for e in &policy.envs {
                 let note = if crate::envs::is_protected(e) {
-                    " (run only, each use approved)"
+                    " (run, and add new entries; each approved)"
                 } else {
                     ""
                 };
@@ -696,6 +696,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             if store::exists(&t) && !req.force {
                 bail!("{} exists (use -f to ask for a new value)", guard::clean(&t));
             }
+            if protected_env.is_some() {
+                still_free(&scope, &req.name, &t)?;
+            }
             check_quiet(policy)?;
             eprintln!("[pazz broker] {who} asks the user for {}", guard::clean(&t));
             ops::check_meta(&req.keywords, req.description.as_deref(), None)?;
@@ -707,7 +710,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 }
             };
             if protected_env.is_some() {
-                still_free(&t)?;
+                still_free(&scope, &req.name, &t)?;
             }
             ops::store_requested(&t, &v, &req.keywords, req.description.clone())?;
             eprintln!("[pazz broker] {who} request {}: stored", guard::clean(&t));
@@ -773,10 +776,11 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 req.value.clone().context("no value given")?
             };
             if let Some(e) = &protected_env {
+                still_free(&scope, &req.name, &t)?;
                 if !approved_write(policy, who, e, &t)? {
                     bail!("the user declined");
                 }
-                still_free(&t)?;
+                still_free(&scope, &req.name, &t)?;
             }
             ops::store_value(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
             eprintln!("[pazz broker] {who} {} {}", req.op, guard::clean(&t));
@@ -1120,7 +1124,7 @@ fn approved_write(policy: &Policy, who: &str, env: &str, path: &str) -> Result<b
         }
         Confirm::Dialog => {
             let msg = format!(
-                "An agent session wants to add a new secret to protected environment {}:\n  {}\n\nThe agent supplies the value, so treat it as seen by the agent. Nothing existing is replaced.\n\nAllowing stores it in the vault.",
+                "An agent session wants to add a new secret to protected environment {}:\n  {}\n\nThe agent supplies the value, so treat it as seen by the agent. It adds a variable runs didn't have, overriding nothing, but code that reads it will use the agent's value: allow it only if you expect it.\n\nAllowing stores it in the vault.",
                 ops::dialog_text(env, 40),
                 ops::dialog_text(path, 160),
             );
@@ -1137,13 +1141,27 @@ fn approved_write(policy: &Policy, who: &str, env: &str, path: &str) -> Result<b
     }
 }
 
-/// Checked again once a dialog is answered: other requests run while it is open, so the name may
-/// have been taken meanwhile, and a protected entry is never replaced.
-fn still_free(path: &str) -> Result<()> {
+/// A new entry in a protected environment adds a variable, never replaces one: its name must be
+/// free, and so must the variable it becomes wherever it would be run, since a new `database-url`
+/// would override `DATABASE_URL`, and a new `@prod` entry the shared or parent value prod used
+/// until then. Checked before the dialog and again after: other requests run while it is open.
+fn still_free(scope: &str, name: &str, path: &str) -> Result<()> {
     if store::exists(path) || (vault::current().backend.is_some() && crate::backend::taken(path)?) {
+        bail!("{} exists; nothing replaced", guard::clean(path));
+    }
+    let (sub, leaf) = name.trim_end_matches('/').rsplit_once('/').unwrap_or(("", name));
+    let at = [scope, sub]
+        .iter()
+        .filter(|p| !p.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("/");
+    let var = runner::env_name(leaf);
+    if let Some((_, used)) = runner::scope_entries(&at, "")?.into_iter().find(|(k, _)| *k == var) {
         bail!(
-            "{} was stored while you were asked; nothing replaced",
-            guard::clean(path)
+            "{} would override {var}, which runs here already use from {}; nothing replaced",
+            guard::clean(path),
+            guard::clean(&used)
         );
     }
     Ok(())

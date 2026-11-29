@@ -832,7 +832,17 @@ fn neither_agent_can_change_what_git_runs() {
     let s = claude(&e);
     let deny_write = s["sandbox"]["filesystem"]["denyWrite"].to_string();
     let deny_tools = s["permissions"]["deny"].to_string();
-    for p in [dotgit.join("hooks"), dotgit.join("config")] {
+    // `commondir` would point git at other hooks and config; submodules and worktrees keep their own
+    for p in [
+        "hooks",
+        "config",
+        "config.worktree",
+        "commondir",
+        "modules",
+        "worktrees",
+    ]
+    .map(|p| dotgit.join(p))
+    {
         assert!(deny_write.contains(&format!("\"{}\"", p.display())), "{deny_write}");
         assert!(
             deny_tools.contains(&format!("Edit(/{}/**)", p.display())),

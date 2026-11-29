@@ -154,9 +154,9 @@ pub fn doctor() -> Result<()> {
             ));
         }
     }
+    #[cfg(unix)]
     match version("claude") {
         Some(ver) => {
-            #[cfg(unix)]
             if crate::launch::claude_version_ok().unwrap_or(false) {
                 r.ok(&format!("Claude Code {ver}: `pazz claude` with host masking"));
             } else {
@@ -164,14 +164,22 @@ pub fn doctor() -> Result<()> {
                     "Claude Code {ver}: update for host-tagged secrets (needs 2.1.224 or later)"
                 ));
             }
-            #[cfg(not(unix))]
-            r.ok(&format!("Claude Code {ver}"));
         }
         None => r.ok("Claude Code not installed"),
     }
+    #[cfg(unix)]
     match version("codex") {
         Some(ver) => r.ok(&format!("{ver}: `pazz codex`")),
         None => r.ok("Codex not installed"),
+    }
+    // on Windows the agents pazz starts run in a container; one installed here runs as you
+    #[cfg(not(unix))]
+    for cmd in ["claude", "codex"] {
+        if let Some(ver) = version(cmd) {
+            r.warn(&format!(
+                "`{cmd}` ({ver}) is installed on Windows itself: started directly, it runs as you and can use an unlocked vault; start it with `pazz {cmd}`, which runs it in a container"
+            ));
+        }
     }
     if cfg!(target_os = "linux") && version("claude").is_some() {
         for tool in ["bwrap", "socat"] {
@@ -183,18 +191,42 @@ pub fn doctor() -> Result<()> {
     if cfg!(target_os = "macos") && !Path::new("/usr/bin/sandbox-exec").exists() {
         r.fail("sandbox-exec missing: agent sandboxes can't start");
     }
+    #[cfg(unix)]
     match ["docker", "podman"].iter().find_map(|e| version(e)) {
         Some(ver) => r.ok(&format!("{ver}: `pazz container` serves dev containers")),
         None => r.ok("no container engine; `pazz container` not available"),
+    }
+    // a CLI that answers says nothing of its engine: Docker Desktop's answers while its engine is stuck
+    #[cfg(not(unix))]
+    {
+        let engines: Vec<(&str, bool)> = ["docker", "podman"]
+            .into_iter()
+            .filter(|e| version(e).is_some())
+            .map(|e| (e, crate::container::serving(e)))
+            .collect();
+        match engines.iter().find(|(_, up)| *up) {
+            Some((e, _)) => r.ok(&format!(
+                "{e} answers: `pazz claude`, `pazz codex` and `pazz container` run agents in containers"
+            )),
+            None if engines.is_empty() => r.fail(
+                "no container engine: install podman or Docker Desktop for `pazz claude`, `pazz codex` and `pazz container`",
+            ),
+            None => r.fail("no container engine answers: start Docker Desktop, or `podman machine start`"),
+        }
+        for (e, _) in engines.iter().filter(|(_, up)| !*up) {
+            r.warn(&format!("{e} is installed but its engine doesn't answer"));
+        }
     }
     let guarded = Path::new(".claude/settings.json").is_file()
         && std::fs::read_to_string(".claude/settings.json").is_ok_and(|s| s.contains("pazz hook"));
     if guarded {
         r.ok("this project's Claude Code settings run the pazz hook");
-    } else {
+    } else if cfg!(unix) {
         r.ok(
             "tip: `pazz claude` / `pazz codex` start the agent sandboxed, with the hooks and rules set up per session",
         );
+    } else {
+        r.ok("tip: `pazz claude` / `pazz codex` start the agent in a container that sees only this project");
     }
     finish(r)
 }

@@ -466,6 +466,18 @@ fn settings_are_plain_values_every_run_gets_and_never_secrets() {
     );
     assert!(!agent.ok, "an agent must not force a secret into the file");
     e.ok(&["set", "--force", "BUILD_ID", "a8f3k2m9x7q1w5e4r6t8"], None);
+    // what a person forced, a run loads; the same name with another value written by hand it refuses
+    let r = app(&e, &["run", "--", "sh", "-c", "echo $BUILD_ID"], None, &[]);
+    assert!(r.ok && r.out.contains("a8f3k2m9x7q1w5e4r6t8"), "{}", r.err);
+    let file = fs::read_to_string(e.dir("proj/pazz.toml")).unwrap();
+    fs::write(
+        e.dir("proj/pazz.toml"),
+        file.replace("a8f3k2m9x7q1w5e4r6t8", "z9y8x7w6v5u4t3s2r1q0"),
+    )
+    .unwrap();
+    let r = app(&e, &["run", "--", "true"], None, &[]);
+    assert!(!r.ok && r.err.contains("looks like a secret"), "{}", r.err);
+    fs::write(e.dir("proj/pazz.toml"), file).unwrap();
     e.ok(&["unset", "BUILD_ID"], None);
     assert!(
         !fs::read_to_string(e.dir("proj/pazz.toml"))

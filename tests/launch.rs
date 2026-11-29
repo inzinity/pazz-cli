@@ -1256,7 +1256,7 @@ exit 0"#,
 }
 
 #[test]
-fn a_protected_environment_can_be_opened_for_one_session_to_run_with_only() {
+fn a_protected_environment_opened_for_one_session_runs_and_gains_only_approved_new_entries() {
     let e = seeded();
     let dbin = approver(&e, "Allow once", "yes");
     let (bin, out) = fake(
@@ -1265,6 +1265,9 @@ fn a_protected_environment_can_be_opened_for_one_session_to_run_with_only() {
         r#"pazz --env prod run -- sh -c '[ "$DB_URL" = prod-db ] && echo prod-ok' > $OUT/run 2>&1
 pazz --env prod generate -q new-prod 2> $OUT/err
 pazz --env prod rm -f db-url 2>> $OUT/err
+printf other | pazz --env prod insert -f db-url 2>> $OUT/err
+printf other | pazz --env prod insert db-url 2> $OUT/exists
+printf added | pazz --env prod insert ftp-password > $OUT/added 2>&1
 exit 0"#,
     );
     let path = format!(
@@ -1286,11 +1289,46 @@ exit 0"#,
         "{banner}"
     );
     assert!(read(out.join("run")).contains("prod-ok"));
-    // approval is forced on: the release above was asked for
-    assert_eq!(read(e.dir("asked")).lines().count(), 1);
+    // approval is forced on: the release and the new entry were each asked for; refused changes
+    // never reach a dialog
+    assert_eq!(read(e.dir("asked")).lines().count(), 2);
     let err = read(out.join("err"));
-    assert_eq!(err.matches("may run with it, not change it").count(), 2, "{err}");
+    assert_eq!(err.matches("not change existing ones").count(), 3, "{err}");
+    assert!(read(out.join("exists")).contains("exists"));
     assert_eq!(e.ok(&["--env", "prod", "show", "db-url"], None).trim(), "prod-db");
+    assert!(
+        read(out.join("added")).contains("stored"),
+        "{}",
+        read(out.join("added"))
+    );
+    assert_eq!(e.ok(&["--env", "prod", "show", "ftp-password"], None).trim(), "added");
+
+    // a "no" stores nothing
+    let dbin = approver(&e, "Deny", "yes");
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        "printf denied | pazz --env prod insert declined 2> $OUT/err; exit 0",
+    );
+    let path = format!(
+        "{}:{}:{}",
+        bin.display(),
+        dbin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let envs = [("PATH", path.as_str()), ("DISPLAY", ":0")];
+    assert!(
+        e.raw_env(
+            &e.dir("proj/app"),
+            &["claude", "--allow-protected", "prod"],
+            None,
+            &envs
+        )
+        .status
+        .success()
+    );
+    assert!(read(out.join("err")).contains("declined"));
+    e.fail(&["--env", "prod", "show", "declined"], None);
 
     // without the flag, prod stays closed; the flag is only for protected environments
     let (bin, out) = fake(&e, "claude", "pazz --env prod run -- true 2> $OUT/err; exit 0");

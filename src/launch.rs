@@ -1031,7 +1031,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     }
     if !allow_protected.is_empty() {
         eprintln!(
-            "  protected     {} open to this session: run only, never changed, each release approved",
+            "  protected     {} open to this session: run and add new entries, never changed, each approved",
             allow_protected.join(", ")
         );
     }

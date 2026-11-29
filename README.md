@@ -250,7 +250,7 @@ Name a vault for its owner (`inzinity`, `acme`, `myapp`), and its repo `pazz-<va
 cd ~/Projects/myapp
 pazz claude                 # or: pazz codex; anything after -- goes to the agent
 pazz claude --confirm       # approve each release in a dialog (and Touch ID on macOS): once, or for the session
-pazz claude --allow-protected prod   # prod for this session only: run with it, never change it, each release approved
+pazz claude --allow-protected prod   # prod for this session only: run with it and add new entries, never change it, each approved
 ```
 
 Without prompting you, the agent can find, use, create, store, tag and remove this project's secrets, import its `.env` files, set settings in `pazz.toml`, see what its `[needs]` lists as missing, and `pazz request` a value you type into a dialog outside the sandbox. It is never shown a stored value: only `pazz run` receives values, for the command it starts, with output masked. The sandbox denies the vault, key and config; the unlock agent refuses sandboxed callers; pazz refuses to start a session it can't keep sandboxed. Details: [docs/sandboxed-agents.md](docs/sandboxed-agents.md).

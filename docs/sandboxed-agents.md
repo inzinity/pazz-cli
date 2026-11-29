@@ -324,6 +324,7 @@ Use `pazz claude` or `pazz codex` for the simplest setup with Claude Code or Cod
   - a symlink to another project;
   - a project at `$HOME`, or outside it without a scope name.
 - **Use another session's broker.** Each broker answers only its own session's processes.
+- **Change what git runs on your machine.** The agents' own sandboxes keep `.git/hooks` and `.git/config` read-only and refuse renaming `.git` away. Codex keeps all of `.git` read-only, so you commit outside the session; Claude Code lets the agent commit, and also blocks `.vscode/`. Other files that run later as you, such as `.envrc`, package scripts and build files, stay writable: review the diff before you run them.
 
 ## Verify it yourself
 

@@ -107,12 +107,92 @@ fn call(req: Value) -> Result<Value> {
     call_with(&backend()?, req)
 }
 
-#[cfg(not(unix))]
-fn call_with(_: &Backend, _: Value) -> Result<Value> {
-    bail!("vaults in another store need macOS or Linux; on Windows, use WSL2")
-}
+/// The helper and everything it starts, so all of it can be stopped together.
+#[cfg(unix)]
+struct Group(libc::pid_t);
 
 #[cfg(unix)]
+impl Group {
+    fn command(helper: &str) -> Result<Command> {
+        use std::os::unix::process::CommandExt;
+        let mut c = Command::new(helper);
+        c.process_group(0);
+        Ok(c)
+    }
+
+    fn of(c: &std::process::Child) -> Result<Group> {
+        Ok(Group(c.id() as libc::pid_t))
+    }
+
+    fn kill(&self) {
+        unsafe { libc::kill(-self.0, libc::SIGKILL) };
+    }
+}
+
+/// A job object: what the helper starts after joining it is stopped with it.
+#[cfg(windows)]
+struct Group(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+unsafe extern "system" {
+    fn CreateJobObjectW(attributes: *const std::ffi::c_void, name: *const u16) -> *mut std::ffi::c_void;
+    fn AssignProcessToJobObject(job: *mut std::ffi::c_void, process: *mut std::ffi::c_void) -> i32;
+    fn TerminateJobObject(job: *mut std::ffi::c_void, exit_code: u32) -> i32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+impl Group {
+    /// Windows can't run a script by its `#!` line; the Python launcher reads that line itself.
+    fn command(helper: &str) -> Result<Command> {
+        let exe = std::path::Path::new(helper)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("com"));
+        if exe {
+            return Ok(Command::new(helper));
+        }
+        // by absolute path, from where the python.org installer puts it: never from a PATH
+        let launcher = [
+            std::env::var_os("SystemRoot").map(|d| std::path::PathBuf::from(d).join("py.exe")),
+            dirs::data_local_dir().map(|d| d.join(r"Programs\Python\Launcher\py.exe")),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file())
+        .with_context(|| {
+            format!("backend helper {helper} is a script, which Windows runs with the Python launcher (py.exe); install Python from python.org")
+        })?;
+        let mut c = Command::new(launcher);
+        c.arg(helper);
+        Ok(c)
+    }
+
+    fn of(c: &std::process::Child) -> Result<Group> {
+        use std::os::windows::io::AsRawHandle;
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            bail!("creating a job object for the backend helper failed");
+        }
+        let g = Group(job);
+        // MUST stay right after spawning: a process the helper starts before this escapes the job
+        if unsafe { AssignProcessToJobObject(job, c.as_raw_handle()) } == 0 {
+            bail!("putting the backend helper in a job object failed");
+        }
+        Ok(g)
+    }
+
+    fn kill(&self) {
+        unsafe { TerminateJobObject(self.0, 1) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
 fn call_with(b: &Backend, req: Value) -> Result<Value> {
     if b.command == "vault" {
         return vault_kv::handle(&b.args, &req);
@@ -123,19 +203,24 @@ fn call_with(b: &Backend, req: Value) -> Result<Value> {
             b.command
         );
     }
-    use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
-    let mut c = Command::new(&b.command)
+    let mut c = Group::command(&b.command)?
         .args(&b.args)
         .env("PAZZ_BACKEND_PROTOCOL", "1")
-        // its own process group, so anything it starts is stopped with it
-        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("running the vault's backend helper {}", b.command))?;
+    let group = match Group::of(&c) {
+        Ok(g) => g,
+        Err(e) => {
+            let _ = c.kill();
+            let _ = c.wait();
+            return Err(e);
+        }
+    };
     let mut input = Zeroizing::new(serde_json::to_vec(&req)?);
     input.push(b'\n');
     let mut stdin = c.stdin.take().context("helper stdin")?;
@@ -158,17 +243,13 @@ fn call_with(b: &Backend, req: Value) -> Result<Value> {
         let _ = etx.send(String::from_utf8_lossy(&err).into_owned());
     });
     let deadline = Instant::now() + Duration::from_secs(120);
-    let pgid = c.id() as libc::pid_t;
-    let stop = |c: &mut std::process::Child| {
-        unsafe { libc::kill(-pgid, libc::SIGKILL) };
-        let _ = c.wait();
-    };
     let status = loop {
         if let Some(s) = c.try_wait()? {
             break s;
         }
         if Instant::now() > deadline {
-            stop(&mut c);
+            group.kill();
+            let _ = c.wait();
             bail!("backend helper {} took longer than 2 minutes; stopped", b.command);
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -177,7 +258,7 @@ fn call_with(b: &Backend, req: Value) -> Result<Value> {
     // then its group is stopped, which closes them
     let grace = Duration::from_secs(2);
     let out = orx.recv_timeout(grace).or_else(|_| {
-        unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        group.kill();
         orx.recv_timeout(grace)
     });
     let err = erx.recv_timeout(grace).unwrap_or_default();
@@ -398,7 +479,6 @@ pub fn refuse(what: &str) -> Result<()> {
 /// `VAULT_ADDR`/`BAO_ADDR`), `mount=secret`, `prefix=` (a folder for pazz inside the mount),
 /// `namespace=`. The token comes from `VAULT_TOKEN`/`BAO_TOKEN` or `~/.vault-token`, as the
 /// store's own CLI uses it. Metadata is kept as the secret's `custom_metadata`.
-#[cfg(unix)]
 mod vault_kv {
     use super::*;
 
@@ -651,5 +731,60 @@ mod vault_kv {
             }
             _ => bail!("unknown backend request {op:?}"),
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn helper(dir: &std::path::Path, body: &str) -> Backend {
+        let p = dir.join("pazz-backend-test");
+        std::fs::write(
+            &p,
+            format!("#!/usr/bin/env python3\nimport json, os, subprocess, sys\n{body}\n"),
+        )
+        .unwrap();
+        Backend {
+            command: p.display().to_string(),
+            args: vec!["k=v".into()],
+        }
+    }
+
+    #[test]
+    fn a_script_helper_runs_through_the_python_launcher() {
+        let d = tempfile::tempdir().unwrap();
+        let b = helper(
+            d.path(),
+            r#"req = json.loads(sys.stdin.readline())
+print(json.dumps({"version": 1, "write": sys.argv[1:] == ["k=v"], "op": req["op"], "proto": os.environ.get("PAZZ_BACKEND_PROTOCOL")}))"#,
+        );
+        let v = call_with(&b, json!({"op": "hello"})).unwrap();
+        assert_eq!(v["op"], "hello");
+        assert_eq!(v["write"], true, "{v}");
+        assert_eq!(v["proto"], "1");
+    }
+
+    #[test]
+    fn what_a_helper_leaves_running_is_stopped_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        // the child inherits the helper's stdout, so the answer only arrives once it is stopped
+        let b = helper(
+            d.path(),
+            r#"subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+print(json.dumps({"version": 1}))"#,
+        );
+        let start = Instant::now();
+        let v = call_with(&b, json!({"op": "hello"})).unwrap();
+        assert_eq!(v["version"], 1);
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_failing_helper_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        let b = helper(d.path(), r#"sys.exit("no token")"#);
+        assert!(call_with(&b, json!({"op": "hello"})).is_err());
     }
 }

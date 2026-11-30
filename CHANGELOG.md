@@ -21,6 +21,7 @@ No release yet. What exists now:
 - `pazz scan [--staged] [--agents]`: finds actual stored values in files, staged changes and agent transcripts; transcript hits are marked exposed.
 - `pazz.toml`, committed with a project: settings (`pazz set`, `unset`, `settings`; plain values `pazz run` passes unmasked, shared or per environment, refused if they look like secrets; a direct `pazz run` asks before using a `pazz.toml` you haven't seen in that form, so a cloned repo can't point a command's credentials at another host) and `[needs]` for `pazz needs`. A linked worktree whose git records use relative paths maps to its project, and a look-alike directory can no longer pose as one. `pazz status` and `pazz claude` warn about `.env` files left behind. `pazz doctor`; `pazz log`.
 - `insert` drops the line end of a piped value whether it is `\n` or `\r\n`, so a value piped from Windows PowerShell no longer keeps a stray carriage return.
+- Vaults in another store work on native Windows: the built-in Vault/OpenBao client, and helpers, with a script helper such as the Himitsu one run through the Python launcher and stopped together with whatever it starts.
 
 ### Agents
 - On Windows, the agent image is built from this binary's commit in the local repo even after that checkout has moved to another branch, instead of falling back to GitHub; it no longer picks up uncommitted edits in that checkout.

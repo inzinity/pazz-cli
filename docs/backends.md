@@ -71,7 +71,9 @@ There's nothing to unlock: the store handles sign-in. Commands that work on pazz
 
 ## Writing a helper
 
-A helper is any executable. For each request pazz runs it with the configured arguments and `PAZZ_BACKEND_PROTOCOL=1`, writes one JSON object to its stdin, and reads one JSON object from its stdout. To fail, exit non-zero with a one-line message on stderr; pazz shows the last line.
+A helper is any executable. For each request pazz runs it with the configured arguments and `PAZZ_BACKEND_PROTOCOL=1`, writes one JSON object to its stdin, and reads one JSON object from its stdout. To fail, exit non-zero with a one-line message on stderr; pazz shows the last line. Anything the helper starts is stopped with it: a process group on macOS and Linux, a job object on Windows.
+
+On Windows, a helper that isn't an `.exe` (such as the Python helpers in `contrib/backends`) runs through the Python launcher, `py.exe`, which reads the script's `#!` line the way macOS and Linux do. pazz uses the launcher where the python.org installer puts it (`%SystemRoot%\py.exe`, or `%LOCALAPPDATA%\Programs\Python\Launcher\py.exe` for a per-user install), never one found on `PATH`.
 
 | Request | Response |
 |---|---|
@@ -104,3 +106,5 @@ A helper is any executable. For each request pazz runs it with the configured ar
 ## Verify it yourself
 
 `scripts/e2e-backend.sh` starts an OpenBao dev server (`brew install openbao`), adds a vault through the built-in backend, and checks values, environments, metadata in `custom_metadata`, values written with `bao kv put`, protected environments for agents, placeholders through the broker, and that the broker's log has no values. `tests/backend.rs` covers the helper protocol with the reference helper.
+
+On native Windows, `powershell -NoProfile -File scripts\e2e-himitsu.ps1` runs the Himitsu checks of `scripts/e2e-himitsu.sh` with Windows pazz, through the Python launcher, against the same stand-in for Himitsu's API. It registers a vault named `pazz-e2e-himitsu` and removes it at the end. The `windows_tests` in `src/backend.rs` check a script helper through the launcher, and that a process a helper leaves holding its output open is stopped with it.

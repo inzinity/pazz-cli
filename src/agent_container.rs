@@ -37,8 +37,10 @@ impl Tool {
 
 /// Where the image's Linux pazz is built from.
 enum Source<'a> {
-    /// A copy of the source this binary was built from, in the build context as `pazz/`
+    /// A copy of the uncommitted source this binary was built from, in the build context as `pazz/`
     Local,
+    /// This binary's commit from the local repo, in the build context as `pazz.tar`
+    Archive,
     /// The repo on GitHub at this commit
     Git(&'a str),
 }
@@ -46,6 +48,8 @@ enum Source<'a> {
 fn dockerfile(source: Source) -> String {
     let build = match source {
         Source::Local => "COPY pazz /src\nRUN cargo install --locked --path /src".to_string(),
+        // ADD unpacks a local tar
+        Source::Archive => "ADD pazz.tar /src\nRUN cargo install --locked --path /src".to_string(),
         Source::Git(commit) => format!("RUN cargo install --locked --git {REPO} --rev {commit} pazz"),
     };
     format!(
@@ -80,7 +84,7 @@ fn copy_source(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `PAZZ_AGENT_IMAGE`, or the image for this binary's commit, built on first use: from the source
+/// `PAZZ_AGENT_IMAGE`, or the image for this binary's commit, built on first use: from the repo
 /// this binary was built from when it is still on this machine, otherwise from GitHub.
 fn image(engine: &str) -> Result<String> {
     if let Ok(i) = std::env::var("PAZZ_AGENT_IMAGE") {
@@ -108,25 +112,34 @@ fn image(engine: &str) -> Result<String> {
     eprintln!("[pazz] building the agent image {tag}: a few minutes");
     let dir = tempfile::tempdir()?;
     let local = Path::new(env!("CARGO_MANIFEST_DIR"));
-    // only while that checkout is still at this binary's commit: the relay inside must speak the
-    // same protocol as this host
-    let at_commit = Command::new("git")
-        .arg("-C")
-        .arg(local)
-        .args(["rev-parse", "HEAD"])
-        .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == commit);
-    let source = if at_commit && local.join("src").is_dir() {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(local)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+    };
+    // the relay inside must speak the same protocol as this host, so exactly this commit: never the
+    // checkout's working tree, which may since be on another branch or hold others' edits
+    let source = if !dirty {
+        let tar = dir.path().join("pazz.tar");
+        match git(&["archive", "--format=tar", "-o", &tar.to_string_lossy(), commit]) {
+            Some(_) => Source::Archive,
+            None => Source::Git(commit),
+        }
+    } else if git(&["rev-parse", "HEAD"]).is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == commit)
+        && local.join("src").is_dir()
+    {
         copy_source(local, &dir.path().join("pazz"))?;
         Source::Local
-    } else if dirty {
+    } else {
         bail!(
             "this pazz was built from uncommitted changes in {}, which is no longer at commit {commit}; rebuild pazz, or set PAZZ_AGENT_IMAGE",
             local.display()
         );
-    } else {
-        Source::Git(commit)
     };
     std::fs::write(dir.path().join("Dockerfile"), dockerfile(source))?;
     let built = Command::new(engine)
@@ -417,6 +430,7 @@ mod windows_tests {
         assert!(d.contains("--rev 0123456789abcdef pazz"));
         assert!(d.contains(&format!("ENV PAZZ_BROKER={}", container::RELAY_SOCKET)));
         assert!(dockerfile(Source::Local).contains("COPY pazz /src\nRUN cargo install --locked --path /src"));
+        assert!(dockerfile(Source::Archive).contains("ADD pazz.tar /src\nRUN cargo install --locked --path /src"));
     }
 
     #[test]

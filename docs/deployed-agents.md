@@ -5,6 +5,8 @@ Agents that run without you (on a server, in Kubernetes, in CI, in a cloud dev e
 > [!IMPORTANT]
 > Read [Use with care](../README.md#use-with-care) first. A deployment gets real values for its folder, usually production ones. Give it only the folder it needs.
 
+To see it run, [examples/chatbot](../examples/chatbot) deploys a web chatbot this way in two containers, then tries to steal its key.
+
 ## How it works
 
 ```mermaid

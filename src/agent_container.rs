@@ -128,7 +128,14 @@ fn image(engine: &str) -> Result<String> {
         let tar = dir.path().join("pazz.tar");
         match git(&["archive", "--format=tar", "-o", &tar.to_string_lossy(), commit]) {
             Some(_) => Source::Archive,
-            None => Source::Git(commit),
+            None => {
+                eprintln!(
+                    "[pazz] {} (where this pazz was built) is gone or lacks commit {}; fetching it from {REPO}",
+                    local.display(),
+                    &commit[..12]
+                );
+                Source::Git(commit)
+            }
         }
     } else if git(&["rev-parse", "HEAD"]).is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == commit)
         && local.join("src").is_dir()
@@ -141,6 +148,7 @@ fn image(engine: &str) -> Result<String> {
             local.display()
         );
     };
+    let from_github = matches!(source, Source::Git(_));
     std::fs::write(dir.path().join("Dockerfile"), dockerfile(source))?;
     let built = Command::new(engine)
         .args(["build", "-t", &tag])
@@ -149,6 +157,11 @@ fn image(engine: &str) -> Result<String> {
         .status()
         .with_context(|| format!("running {engine}"))?;
     if !built.success() {
+        if from_github {
+            bail!(
+                "building {tag} failed: the image fetches pazz from {REPO} without your login, so a private repo can't be reached. Rebuild pazz from a checkout that stays on this machine, or set PAZZ_AGENT_IMAGE to an image with Linux pazz, Claude Code and Codex"
+            );
+        }
         bail!("building {tag} failed (or set PAZZ_AGENT_IMAGE to an image with Linux pazz, Claude Code and Codex)");
     }
     Ok(tag)

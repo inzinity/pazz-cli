@@ -23,6 +23,8 @@ No release yet. What exists now:
 - `insert` drops the line end of a piped value whether it is `\n` or `\r\n`, so a value piped from Windows PowerShell no longer keeps a stray carriage return.
 
 ### Agents
+- On Windows, the agent image is built from this binary's commit in the local repo even after that checkout has moved to another branch, instead of falling back to GitHub; it no longer picks up uncommitted edits in that checkout.
+- Ending a container session no longer prints podman's `no exec session ... found` for the relay; the relay's errors still show when it fails while the container runs.
 - A new entry in a session's opened protected environment could override a value prod already used: a name that becomes the same variable (`database-url` beside `DATABASE_URL`), or a prod entry over a shared or parent value. Both are now refused before the dialog, and the dialog warns that code reading a new variable uses the agent's value.
 - An agent could still change what git runs on your machine: git also reads `.git/commondir`, `config.worktree` and submodules' and worktrees' own config and hooks, which were writable. Under Claude Code these are now denied too; in the Windows agent container all of `.git` is read-only, so commits happen on the host. A Windows cleanup no longer removes a container whose pazz it can't inspect.
 - A session with `--allow-protected E` can add new entries to E (`insert`, `import`, `request`), each approved in its own dialog, so credentials can get into production without the user typing them. Replacing or removing anything in E stays refused.

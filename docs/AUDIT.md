@@ -19,7 +19,7 @@ scripts/e2e-agents.sh        # real Claude Code and Codex sessions; run from a n
 scripts/e2e-container.sh     # a real dev container
 scripts/e2e-deploy.sh        # a real deployment sidecar and agent
 scripts/e2e-sync.sh          # several machines: fingerprint trust, sync summary, autosync
-scripts/e2e-backend.sh       # a vault in a real OpenBao dev server, with placeholders
+scripts/e2e-backend.sh       # a vault in a real OpenBao dev server, with placeholders (scripts\e2e-backend.ps1 on native Windows)
 scripts/e2e-himitsu.sh       # the Himitsu helper against a stand-in for its API (scripts\e2e-himitsu.ps1 on native Windows)
 ```
 

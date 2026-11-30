@@ -105,6 +105,6 @@ On Windows, a helper that isn't an `.exe` (such as the Python helpers in `contri
 
 ## Verify it yourself
 
-`scripts/e2e-backend.sh` starts an OpenBao dev server (`brew install openbao`), adds a vault through the built-in backend, and checks values, environments, metadata in `custom_metadata`, values written with `bao kv put`, protected environments for agents, placeholders through the broker, and that the broker's log has no values. `tests/backend.rs` covers the helper protocol with the reference helper.
+`scripts/e2e-backend.sh` starts an OpenBao dev server (`brew install openbao`), adds a vault through the built-in backend, and checks values, environments, metadata in `custom_metadata`, values written with `bao kv put`, protected environments for agents, placeholders through the broker, and that the broker's log has no values. On native Windows, `scripts\e2e-backend.ps1` runs the same checks except the broker's, with the server in a podman or Docker container. `tests/backend.rs` covers the helper protocol with the reference helper.
 
 On native Windows, `powershell -NoProfile -File scripts\e2e-himitsu.ps1` runs the Himitsu checks of `scripts/e2e-himitsu.sh` with Windows pazz, through the Python launcher, against the same stand-in for Himitsu's API. It registers a vault named `pazz-e2e-himitsu` and removes it at the end. The `windows_tests` in `src/backend.rs` check a script helper through the launcher, and that a process a helper leaves holding its output open is stopped with it.

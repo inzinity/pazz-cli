@@ -739,6 +739,27 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
     .map(|_| ())
     .or_else(|e| bail!("{e:#}\nIs `pazz container` (or `pazz broker`) running on the host for this project?"))?;
     let settings = std::env::temp_dir().join(format!("pazz-claude-{}.json", std::process::id()));
+    // Claude Code's exit line names this session's temporary settings file, gone once it ends, so
+    // pazz names a resume that works instead
+    let mut args = args.to_vec();
+    let mut again = None;
+    if kind == Kind::Claude && !args.iter().any(|a| a == "-p" || a == "--print") {
+        let (mut rest, picked) = conversation(&args);
+        let id = match picked {
+            Some(Conversation::Id(id)) => Some(id),
+            Some(Conversation::Latest) => None,
+            None => {
+                let id = new_session_id();
+                args.splice(0..0, ["--session-id".to_string(), id.clone()]);
+                Some(id)
+            }
+        };
+        match &id {
+            Some(id) => rest.extend(["--resume".into(), id.clone()]),
+            None => rest.push("--continue".into()),
+        }
+        again = Some((id, format!("`pazz claude -- {}`", rest.join(" "))));
+    }
     let mut c = match kind {
         Kind::Claude => {
             let s = json!({
@@ -756,7 +777,7 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
             });
             store::write_private(&settings, &serde_json::to_vec_pretty(&s)?)?;
             let mut c = Command::new("claude");
-            c.arg("--settings").arg(&settings).args(args);
+            c.arg("--settings").arg(&settings).args(&args);
             c
         }
         Kind::Codex => {
@@ -796,6 +817,11 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
         .with_context(|| format!("could not start {} (is it installed and on PATH?)", kind.name()))?
         .code()
         .unwrap_or(1);
+    if let Some((id, again)) = again
+        && id.as_deref().is_none_or(saved)
+    {
+        eprintln!("[pazz] resume this conversation with {again}");
+    }
     std::process::exit(code)
 }
 

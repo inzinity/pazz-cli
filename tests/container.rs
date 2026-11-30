@@ -312,7 +312,11 @@ fn agents_inside_the_container_start_with_the_hook_and_without_prompts() {
     let claude = bin.join("claude");
     fs::write(
         &claude,
-        format!("#!/bin/sh\ncp \"$2\" {}/settings.json\n", out.display()),
+        // saves a reply under the session id pazz gave it, as Claude Code does
+        format!(
+            "#!/bin/sh\ncp \"$2\" {o}/settings.json\necho \"$4\" > {o}/id\nmkdir -p \"$HOME/.claude/projects/p\"\necho '{{\"type\":\"assistant\"}}' > \"$HOME/.claude/projects/p/$4.jsonl\"\n",
+            o = out.display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
@@ -332,6 +336,16 @@ fn agents_inside_the_container_start_with_the_hook_and_without_prompts() {
     let s = fs::read_to_string(out.join("settings.json")).unwrap();
     assert!(s.contains("pazz run:*") && s.contains(" hook"), "{s}");
     assert!(!s.contains("\"sandbox\""), "{s}");
+    // Claude Code's own resume line names the settings file, gone after the session; pazz's works
+    let id = fs::read_to_string(out.join("id")).unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains(&format!(
+            "resume this conversation with `pazz claude -- --resume {}`",
+            id.trim()
+        )),
+        "{err}"
+    );
     // and without a host serving it, the agent is not started at all
     drop(h);
     let o = e.raw_env(

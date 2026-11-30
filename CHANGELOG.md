@@ -80,6 +80,7 @@ No release yet. What exists now:
 ### Containers and deployments
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.
 - `pazz deploy add|ls|rm|serve|run`: machine keys that read one folder, read-only, trusting only the signers pinned in their token, expiring after 90 days by default, revoked by re-encryption.
+- `examples/chatbot`: a runnable demo of a deployed app that never holds its API key, with a script that plays a compromised bot.
 
 ### Project
 - Releases: GitHub pre-releases (macOS and static Linux binaries with build-provenance attestations) and a Homebrew tap.

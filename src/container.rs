@@ -44,16 +44,21 @@ struct Mount {
 }
 
 pub(crate) fn engine() -> Result<String> {
+    engine_from(&["docker", "podman"])
+}
+
+/// `PAZZ_CONTAINER_ENGINE`, else the first of `order` whose engine answers.
+pub(crate) fn engine_from(order: &[&str]) -> Result<String> {
     if let Ok(e) = std::env::var("PAZZ_CONTAINER_ENGINE") {
         return Ok(e);
     }
-    for e in ["docker", "podman"] {
+    for e in order {
         if serving(e) {
             return Ok(e.to_string());
         }
     }
     // none answers in time: the first one installed, whose own errors then say what is wrong
-    for e in ["docker", "podman"] {
+    for e in order {
         if Command::new(e)
             .arg("--version")
             .stdout(Stdio::null())

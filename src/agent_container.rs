@@ -310,7 +310,9 @@ pub fn run(tool: Tool, allow_env: &[String], allow_protected: &[String], confirm
     let project = std::env::current_dir()?.canonicalize()?;
     session::project_scope(&project)?;
     check_project(&project)?;
-    let engine = container::engine()?;
+    // pazz starts this container itself, so no dev container ties it to one engine: podman first, as
+    // it runs rootless and Docker Desktop's engine can answer a version check yet fail every build
+    let engine = container::engine_from(&["podman", "docker"])?;
     // serving picks its engine again: it must be this one, and not wait for a stuck one twice
     // SAFETY: no other thread runs yet
     unsafe { std::env::set_var("PAZZ_CONTAINER_ENGINE", &engine) };

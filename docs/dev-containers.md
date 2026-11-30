@@ -89,7 +89,7 @@ sequenceDiagram
 | Windows, WSL2 | Docker Desktop (WSL2 backend), podman in WSL2 | Supported: install pazz in your WSL distro and keep the project in the WSL filesystem, which is also what VS Code recommends for dev containers. |
 | Cloud dev environments (Codespaces, Gitpod, Coder) | — | Through a deployment: `pazz deploy serve` with a token for a dev folder ([deployed-agents.md](deployed-agents.md)). |
 
-The engine is found automatically (`docker`, then `podman`); set `PAZZ_CONTAINER_ENGINE` to choose one.
+The engine is found automatically (`docker`, then `podman`, the first whose engine answers); set `PAZZ_CONTAINER_ENGINE` to choose one. `pazz container` has to use the engine that runs your dev container, so if you have both, set it to that one. `pazz claude` and `pazz codex` on Windows start their own container and try `podman` first.
 
 ### Windows
 
@@ -114,6 +114,7 @@ pazz codex
 ```
 
 - The container mounts only the project (at `/workspaces/<folder>`) and its home, a volume of that project's own (`pazz-agent-home-<hash>`) that keeps Claude Code's and Codex's logins and transcripts between sessions. Nothing else of this machine: no home folder, no SSH keys, no Docker socket. Log in once per project, in its first session; one project's agent never sees another's home. A folder that holds your home folder, pazz's config or a vault is refused.
+- **podman is tried first, then Docker** (`PAZZ_CONTAINER_ENGINE` overrides). podman runs containers rootless, it is the engine these commands are checked with, and Docker Desktop's engine can answer pazz's check and still fail every build. Install podman ([podman.io](https://podman.io/docs/installation#windows), then `podman machine init` and `podman machine start`) unless you already use Docker Desktop.
 - **Resuming a conversation.** Claude Code's own exit line (`claude --settings /tmp/… --resume …`) names a file that is gone once the session ends. pazz prints one that works, `pazz claude -- --resume <id>`, when the conversation has a reply; `pazz claude -- --continue` picks this project's latest. The transcripts are in the project's home volume, so this works in a later session too. The same holds for `pazz claude` inside a dev container.
 - In a git repo, `.git` is a read-only mount of its own: git on this machine finds hooks and settings through more of `.git` than `hooks` and `config` (`commondir`, submodules' and worktrees' own), so the agent can't change any of it, or rename `.git` away and put another in its place. It can read history and diff; you commit on the host, as under Codex. In a linked worktree, whose `.git` is a file pointing at a Windows path, git doesn't work inside the container, and that file is read-only.
 - This host serves it as `pazz container` does, with the key in its own process, and removes the container when the agent exits. A container left behind by a session that was killed (Ctrl-C at the passphrase prompt, a closed window) is removed at the next start.

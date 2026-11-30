@@ -199,7 +199,7 @@ pub fn doctor() -> Result<()> {
     // a CLI that answers says nothing of its engine: Docker Desktop's answers while its engine is stuck
     #[cfg(not(unix))]
     {
-        let engines: Vec<(&str, bool)> = ["docker", "podman"]
+        let engines: Vec<(&str, bool)> = ["podman", "docker"]
             .into_iter()
             .filter(|e| version(e).is_some())
             .map(|e| (e, crate::container::serving(e)))

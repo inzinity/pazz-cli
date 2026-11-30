@@ -9,6 +9,10 @@ ignore = [
     # basic-toml is unmaintained; age's i18n-embed uses it in a proc macro at build time only.
     # Remove when age drops or replaces i18n-embed.
     { id = "RUSTSEC-2026-0374", reason = "build-time only, via age's i18n proc macro" },
+    # curve25519-dalek 4.x AVX-512 bug: 4.x selects that backend only when built with nightly.
+    # pazz builds on stable. age 0.12 pins 4.x through x25519-dalek 2; the 5.x copy is on 5.1.0.
+    # Remove once age moves to curve25519-dalek >= 5.1.0.
+    { id = "RUSTSEC-2026-0620", reason = "4.x is affected only on nightly; pazz builds on stable" },
 ]
 
 [licenses]

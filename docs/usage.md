@@ -171,7 +171,7 @@ pazz log                    # what agent sessions and containers asked for and c
 
 ## Syncing
 
-`pazz sync` (or `--all`) pulls and pushes a git vault. Before anything touches your working tree it verifies the remote's signed manifest, refuses an older state than this machine has seen, works out the exact three-way merge result and resets if the files don't match. Conflicting changes stop it until you choose `--prefer local|remote`; a change to who can read or sign stops it until you review it with `pazz trust`. `pazz autosync on --every 15` runs it in the background (launchd or a systemd timer) and stops at anything that needs you. Backend vaults have nothing to sync: the store is the source. The algorithm: [architecture.md](architecture.md#sync), [spec/age-git-format.md](spec/age-git-format.md#10-sync-algorithm-srcadminrs658-771).
+`pazz sync` (or `--all`) pulls and pushes a git vault. Before anything touches your working tree it verifies the remote's signed manifest, refuses an older state than this machine has seen, works out the exact three-way merge result and resets if the files don't match. Conflicting changes stop it until you choose `--prefer local|remote`; a change to who can read or sign stops it until you review it with `pazz trust`. `pazz autosync on --every 15` runs it in the background (launchd or a systemd timer) and stops at anything that needs you. Backend vaults have nothing to sync: the store is the source. The algorithm: [architecture.md](architecture.md#sync), and §10 of [spec/age-git-format.md](spec/age-git-format.md).
 
 ## Recovery without pazz
 
@@ -196,7 +196,7 @@ rm key.txt
 | `insert NAME [-m] [-e] [-f] [-k KW] [-d DESC]` | add a secret from a hidden prompt or stdin |
 | `import [FILE…] [-f] [--dry-run]` | move `.env` files into the vault (`.env.<env>` to that environment) |
 | `request NAME [-f] [-k] [-d]` | ask the person at this machine for a value in a dialog; for agents |
-| `allow host NAME…`, `allow tls-compat`, `allow local-ports`, `allow rm KIND [VALUE]`, `allow ls` | what this project's `pazz claude` sessions may do beyond the defaults: reach a host, use Claude Code's weaker network isolation so `gh` can verify TLS, or listen on local ports for a dev server. Each lasts 30 days unless you give `--days N` or `--forever`; `allow ls` shows until when. Yours to set; an agent can't |
+| `allow host NAME…`, `allow tls-compat`, `allow local-ports` (each `[--path DIR] [--days N \| --forever]`), `allow rm KIND [VALUE]`, `allow ls` | what this project's (or DIR's) `pazz claude` sessions may do beyond the defaults: reach a host, use Claude Code's weaker network isolation so `gh` can verify TLS, or listen on local ports for a dev server. Each lasts 30 days unless you give `--days N` or `--forever`; `allow ls` shows until when. Yours to set; an agent can't |
 | `request-access [host NAME]… [tls-compat] [local-ports] [-w WHY]` | from a sandboxed session: ask you to allow those in one dialog (for 30 days); when you exit, `pazz claude` offers to resume the conversation with them |
 | `generate NAME [LEN] [-n] [-i] [-f] [-q] [-k] [-d]` | random secret (25 characters by default; `-n` no symbols, `-i` replace the first line only); in an agent session or without a terminal it is stored but not printed |
 | `edit NAME` | `$EDITOR` on a private temp file |
@@ -220,8 +220,8 @@ rm key.txt
 | `bind VAULT [PATH]`, `unbind [PATH]`, `scope set/unset/ls`, `which [--scope]` | bindings and scope names |
 | `claude [--allow-env E] [--allow-protected E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |
 | `container [NAME] [--allow-env E] [--allow-protected E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |
-| `deploy add NAME --path P [--out F] [--days N]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder (you, on your machine) |
-| `deploy serve [--socket S] [--for UID] [--refresh 5m] [--allow-expired]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`); `--refresh` follows rotations; `--allow-expired` (a person, in an emergency) starts from a vault state whose signature has expired |
+| `deploy add NAME --path P [--out F] [--days N]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder, expiring after 90 days (`--days 0` never); you, on your machine |
+| `deploy serve [--socket S] [--for UID] [--refresh 5m] [--allow-expired]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`); `--for` (repeatable) names the agent's uid; `--refresh` follows rotations; `--allow-expired` (a person, in an emergency) starts from a vault state whose signature has expired |
 | `broker --for USER --allow DIR… [--allow-env E] [--allow-protected E --confirm] [--include-parents] [--no-hosted] [--socket S]` | serve an agent in another sandbox or OS account |
 | `hook`, `agent-docs [--write]` | tool-call check for sandboxed sessions; agent instructions in `AGENTS.md` |
 | `completions SHELL` | shell completions (bash, elvish, fish, powershell, zsh) |
@@ -236,6 +236,7 @@ Aliases: `list` (`ls`), `search` (`find`), `add` (`insert`), `remove`/`delete` (
 - `PAZZ_REVEAL=1`: allow printing values without a terminal.
 - `PAZZ_BROKER`: talk to a broker, dev container host or deployment sidecar instead of a local vault.
 - `PAZZ_DEPLOY` / `PAZZ_DEPLOY_FILE`: a deployment's token, for `pazz deploy serve` and `pazz deploy run`.
-- `PAZZ_CONTAINER_ENGINE`: `docker` or `podman` for `pazz container` (default: whichever is found first, in that order).
+- `PAZZ_CONTAINER_ENGINE`: `docker` or `podman`. By default `pazz container` uses the first of `docker`, `podman` whose engine answers; `pazz claude` and `pazz codex` on native Windows try `podman` first.
+- `PAZZ_AGENT_IMAGE`: on native Windows, an image of your own for the agent container instead of the one pazz builds.
 
 `PAZZ_PASSPHRASE_STDIN` and `PAZZ_REVEAL` are ignored inside agent sessions.

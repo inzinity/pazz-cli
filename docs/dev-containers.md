@@ -98,7 +98,7 @@ Native Windows has no sandbox for an agent, so a container is how an agent there
 - **`pazz container` in the foreground keeps the key in its own process.** If the vault is locked when it starts, it asks for the passphrase and never starts an unlock agent, so there is no agent other programs can ask to decrypt, and the key is gone when it stops. A program running as you could still read the memory of `pazz.exe` while it serves: keep agents in the container, not on Windows itself.
 - **If the vault is already unlocked, it says so**: other programs can use it while it serves. `pazz lock` first.
 - **`--background`** (for `initializeCommand`) has to unlock the vault for the server it starts, as on macOS and Linux; it locks again when the container stops. Prefer the foreground while an agent runs on Windows itself.
-- Approval dialogs (`--confirm`, `--allow-protected`) work. `pazz request`, where the agent asks you to type a value into a dialog, is not available on Windows yet; run `pazz insert` yourself.
+- Approval dialogs (`--confirm`, `--allow-protected`) work. `pazz request`, where the agent asks you to type a value into a dialog, is not available on Windows; run `pazz insert` yourself.
 - A project on a Windows drive is shared with the engine's VM, which is slower for large repos than the WSL filesystem.
 
 #### `pazz claude` and `pazz codex` on Windows
@@ -128,7 +128,7 @@ To check it with your engine, from a normal terminal after `cargo build`: `power
 
 - **The container is the boundary.** Every process in the container can use the relay: the agent, its tools, your build. That's the point, and also the limit. A secret `pazz run` gives a command is visible to that command and could be sent anywhere the container's network allows. Use the container's network policy for that.
 - **The agent's own sandbox isn't required in the container.** pazz can't rely on it there, because dev container images often disable the user namespaces it needs. `pazz claude` / `pazz codex` in a container start the agent with the hook, pazz's instructions (given with the session; nothing is written into the project) and pre-approved `pazz` commands. They don't require a sandbox, because the vault isn't there to protect.
-- **No placeholders in containers yet.** The relay carries one request per line, not the stream pazz's placeholder proxy needs, and Claude Code's own masking needs its sandbox. Host-tagged tokens (`pazz tag --host`) reach the container like other secrets. So the project's `pazz.toml` settings, which anything in the container can write, apply there only once you have accepted them with a direct `pazz run` (or set them with `pazz set`) on the host; until then the container's `run` is refused.
+- **No placeholders in containers** ([not built](agents-and-credentials-2026.md#not-built-yet)). The relay carries one request per line, not the stream pazz's placeholder proxy needs, and Claude Code's own masking needs its sandbox. Host-tagged tokens (`pazz tag --host`) reach the container like other secrets. So the project's `pazz.toml` settings, which anything in the container can write, apply there only once you have accepted them with a direct `pazz run` (or set them with `pazz set`) on the host; until then the container's `run` is refused.
 - **What the agent writes can run later, as you.** Anything in the container can change the project's files, and some of them run on your machine the next time you work there: git hooks and git config (read-only in Windows `pazz claude` containers), editor tasks (`.vscode/tasks.json`), `.envrc`, package scripts, build files. After a session with a protected environment open, review the diff before you run anything in the project.
 - **The relay socket is open to every user in the container** (mode 0666), because the container, not the user, is the boundary.
 - **The host logs names and command lines, never stored values.** Don't type secret values into commands; a value on a command line is logged like any other argument. Requests appear as `container <id>` in `pazz container`'s output, or in `container.log` in pazz's config directory with `--background`.
@@ -149,7 +149,3 @@ cargo build && scripts/e2e-container.sh
 
 Run it from a normal terminal, not from inside an agent.
 
-## Roadmap
-
-- **Cloud dev environments** (Codespaces, Gitpod, Coder) have no machine of yours to serve from. Use a deployment instead: `pazz deploy serve` as a companion container, with a token for a dev folder. See [deployed-agents.md](deployed-agents.md).
-- **Placeholders in containers.** Carry the [placeholder proxy](sandboxed-agents.md#placeholders) over the relay, as brokers and sidecars already do (see [agents-and-credentials-2026.md](agents-and-credentials-2026.md#roadmap)).

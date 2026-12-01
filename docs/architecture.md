@@ -1,9 +1,11 @@
 # Architecture
 
-How pazz is put together, how secrets move, and where each security decision comes from. For the threat model and the exact list of controls, see [threat-model.md](spec/threat-model.md); for known limitations, [SECURITY.md](../SECURITY.md#known-limitations). For the agent launchers in detail, see [sandboxed-agents.md](sandboxed-agents.md).
+How pazz is put together, how a secret moves, and where each security decision is made. The exact rules are in the [specs](spec/README.md): [threat-model.md](spec/threat-model.md) for every control and what it doesn't cover, [core-policy.md](spec/core-policy.md) for who may do what. Known limitations: [SECURITY.md](../SECURITY.md#known-limitations). The agent launchers in detail: [sandboxed-agents.md](sandboxed-agents.md).
 
-- [Goals, and how they're met](#goals-and-how-theyre-met)
-- [Components](#components)
+- [Principles](#principles)
+- [The core and its plugins](#the-core-and-its-plugins)
+- [Crates](#crates)
+- [A request, end to end](#a-request-end-to-end)
 - [Secrets at rest](#secrets-at-rest)
 - [Keys](#keys)
 - [Using a secret](#using-a-secret)
@@ -13,83 +15,141 @@ How pazz is put together, how secrets move, and where each security decision com
 - [Backend vaults](#backend-vaults)
 - [Sync](#sync)
 - [Trust boundaries](#trust-boundaries)
-- [Target architecture](#target-architecture)
+- [Specs](#specs)
 - [Best practice, and where it comes from](#best-practice-and-where-it-comes-from) (and [the 2026 norm](agents-and-credentials-2026.md))
 - [References](#references)
 
-## Goals, and how they're met
+## Principles
 
-1. **An agent can use a secret without seeing it.** Values reach the commands that need them, never the conversation, which goes to the model provider.
-2. **The key stays out of the agent's reach, wherever it runs:** on your machine the agent's OS sandbox keeps the vault and key out; in a dev container they stay on the host; in a deployment a sidecar holds a machine key, never the agent.
-3. **Reach follows the work.** An agent gets one project's secrets, in the environments you allow, for as long as its session lasts. A deployment gets one folder, read-only.
-4. **No standing access.** Sessions lock the vault again when they end, session and container brokers stop with them, and deployments expire and are revoked by re-encrypting.
-5. **The safe path is the convenient one.** Finding, using, creating and storing secrets needs no approval prompts. Only access rules and protected environments need you.
-6. **Enforced, not requested.** Boundaries come from the OS sandbox, the container and the broker, not from asking the model to behave.
-7. **Your data, your format.** By default a git repo you own, standard age files, recoverable without pazz, with tampering, rollback and deletion detected; or the secrets store you already run.
-8. **Following the vendors, honest about limits.** Where Anthropic and OpenAI document how agents should handle credentials, pazz uses their mechanisms ([sources](agents-and-credentials-2026.md)). Every limitation is written down ([SECURITY.md](../SECURITY.md#known-limitations)).
+1. **Agents use secrets, never see them.** A value reaches the command that needs it, never the conversation, which goes to the model provider. Only `run` carries values, into one command's environment; a host-tagged API key or Postgres URL reaches the agent's side only as a placeholder, swapped for the value outside the sandbox on the way to its host.
+2. **The core decides, plugins answer.** Policy lives in the core: who is calling, scope, environments, protection, approvals, what is released and what is logged. Stores, sandboxes, injectors and agent adapters answer narrow questions (which names exist, render this sandbox config, relay this connection, which flags open the sandbox), and an answer is input the core checks, never a verdict.
+3. **Fail closed.** A store that errors is an error, never an empty vault; metadata that doesn't parse stops a release rather than reading as untagged; a dialog with no answer is a no; a sandbox that can't start stops the session; anything pazz can't verify (a signature, a trust file, a peer) is refused.
+4. **Convenient by default.** `pazz claude` and `pazz codex` need nothing configured beyond a vault: the directory picks the scope, dev and test environments are open, and finding, using, creating and storing secrets needs no prompts. Production is protected: a person opens it for one session, and every release from it is approved.
+5. **Build on what exists.** The agent's own OS sandbox (Claude Code's, Codex's), your existing secrets store (HashiCorp Vault, OpenBao, 1Password, Himitsu, or any through a helper), and plain age files in git. Boundaries come from the OS, a container or the broker, not from asking the model to behave.
+6. **Your data stays yours.** The git vault is a repo you own of standard age files, recoverable without pazz (`tests/interop.rs` decrypts it with the reference `age` tool); or the values stay in your store, which pazz reads and writes only through it.
+7. **Least privilege, time-bound.** An agent gets one directory's scope, for its session; a deployment one folder, read-only. Sandbox grants expire (30 days by default), signed vault states expire (14 days by default, renewed by any sync that can sign), placeholders work only at their tagged hosts and only for the run they were issued to, and a session that unlocked the vault locks it again.
+8. **Open, versioned formats and protocols.** [Vault format 2](spec/age-git-format.md), [store helper protocol v1](spec/plugin-protocol.md#13-out-of-process-store-protocol-v1) and [pazz broker protocol v1](spec/broker-protocol.md) are specified, versioned, and refuse a version they don't know.
 
-Where each one is enforced:
+Every limitation is written down ([SECURITY.md](../SECURITY.md#known-limitations)), and where Anthropic and OpenAI document how agents should handle credentials, pazz uses their mechanisms ([below](#best-practice-and-where-it-comes-from)).
 
-| Goal | Enforced by | See |
+| Principle | Enforced by | See |
 |---|---|---|
-| 1. An agent uses a secret without seeing it | `pazz run` puts values into one command's environment and masks its output; no other broker operation returns a value; host-tagged API keys and Postgres URLs reach agents only as placeholders, swapped in by Claude Code's proxy or pazz's broker | [Using a secret](#using-a-secret), [Placeholders](#placeholders) |
-| 2. The key stays out of the agent's reach | Your machine: the agent's OS sandbox denies the vault, config and sockets, and the unlock agent refuses sandboxed callers. Dev container: the key stays on the host. Deployment: a sidecar holds a machine key | [Trust boundaries](#trust-boundaries) |
-| 3. Reach follows the work | The broker serves one directory's scope and allowed environments, and only its own session's processes. A deployment gets one folder, read-only | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
-| 4. No standing access | Sessions re-lock the vault they unlocked; session and container brokers stop with them; deployment tokens expire and are revoked by re-encryption | [Agent sessions](#agent-sessions), [Deployments](#deployments) |
-| 5. The safe path is convenient | `pazz` commands are pre-approved in agent sessions; the agent can find, create, store and import secrets without prompts, and `pazz request` asks you for a value through a dialog instead of the chat | [sandboxed-agents.md](sandboxed-agents.md) |
-| 6. Enforced, not requested | Every boundary above is the OS, a container or the broker; the hook and `AGENTS.md` text are conveniences on top | [Trust boundaries](#trust-boundaries) |
-| 7. Your data, your format | Git vault: standard age files, a signed manifest with rollback detection, recovery without pazz tested in CI. Backend vault: values stay in your store | [Secrets at rest](#secrets-at-rest), [Sync](#sync), [Backend vaults](#backend-vaults) |
-| 8. Following the vendors, honest about limits | Anthropic's and OpenAI's own sandbox, permission and credential mechanisms; limitations listed in SECURITY.md | [Best practice](#best-practice-and-where-it-comes-from) |
+| 1. Use, never see | `pazz run` puts values into one command's environment and masks its output; no other broker op returns a value; tagged keys reach agents only as placeholders, swapped by Claude Code's proxy or pazz's broker | [Using a secret](#using-a-secret), [Placeholders](#placeholders) |
+| 2. Core decides | `pazz_core::policy` (caller, command table, environments, reach, run floor), `pazz_core::envs`, `session`, `grants`, `Guarded` around every store; `pazz_broker::answer` applies them to every brokered request | [The core and its plugins](#the-core-and-its-plugins) |
+| 3. Fail closed | `Guarded` (store errors, metadata, names), the signed manifest and trust pin, approvals that time out to no, `failIfUnavailable` sandboxes, peer checks that refuse what they can't identify | [threat-model.md](spec/threat-model.md) |
+| 4. Convenient by default | sessions take scope and unprotected environments from the directory; `pazz` commands pre-approved in sessions; `pazz request` asks you for a value in a dialog | [Agent sessions](#agent-sessions) |
+| 5. Build on what exists | Claude Code's and Codex's sandboxes, configured by pazz; stores behind `Store`; age and git | [Agent sessions](#agent-sessions), [Backend vaults](#backend-vaults) |
+| 6. Your data stays yours | standard age files, a signed manifest, recovery without pazz tested in CI; or values only in your store | [Secrets at rest](#secrets-at-rest), [Backend vaults](#backend-vaults) |
+| 7. Least privilege, time-bound | served scope and environments per broker; grant expiry; manifest `expires`; tokens bound to host and run; re-lock at session end; deployments one folder, revoked by re-encryption | [Agent sessions](#agent-sessions), [Deployments](#deployments), [Sync](#sync) |
+| 8. Open formats | `"format": 2` in the manifest, `version` in a helper's `hello` and in every broker request | [Specs](#specs) |
 
-## Components
+## The core and its plugins
 
 ```mermaid
 flowchart LR
-    subgraph you["Your machine, your user"]
-        cli["pazz CLI"]
-        unlock["Unlock agent<br/>(holds the key in memory)"]
-        broker["Broker<br/>(per agent session)"]
-        store[("Git vault<br/>~/.pazz-store<br/>age files + signed manifest")]
-        subgraph sandbox["Agent sandbox (Claude Code / Codex)"]
-            agent["Coding agent"]
-            cmd["Commands it runs<br/>pazz run -- npm test"]
-        end
+    agent["Agent's command<br/>pazz run, pazz request, …"]
+    subgraph core["Core (audited)"]
+        broker["pazz-broker<br/>socket, peer checks,<br/>answer, approvals, log"]
+        policy["pazz-core<br/>caller, command table, scope,<br/>environments, reach, Guarded"]
     end
-    remote[("Git remote<br/>(e.g. private GitHub repo)")]
-    backend[("Or a backend store<br/>Vault, OpenBao, helper")]
-
-    cli -- "decrypt / sign" --> unlock
-    cli -- "read / write" --> store
-    broker -- "decrypt" --> unlock
-    broker -- "read / write" --> store
-    agent --> cmd
-    cmd -- "only route to secrets<br/>(unix socket)" --> broker
-    store <-- "pazz sync<br/>(verified)" --> remote
-    broker -. "backend vault" .-> backend
-
-    cmd -. "denied by the sandbox" .-x store
-    cmd -. "refused: sandboxed caller" .-x unlock
+    host["Root package (pazz CLI)<br/>config, vault, dialogs, Plan"]
+    stores[("Stores<br/>age-git, Vault/OpenBao,<br/>helpers")]
+    sandboxes["Sandboxes and agents<br/>Claude Code, Codex,<br/>container"]
+    injectors["Injectors<br/>env (pazz run), HTTP and<br/>Postgres relays"]
+    agent -- "broker protocol v1" --> broker
+    broker --> policy
+    broker -- "Host, Vault" --> host
+    host -- "Store, behind Guarded" --> stores
+    host -- "one Plan to render" --> sandboxes
+    broker -- "released entries, tokens" --> injectors
 ```
 
-| Component | Source | Role |
+The core is `pazz-core`, which decides, and `pazz-broker`, which applies those decisions to every request an agent makes. The plugins:
+
+| Seam | Question it answers | Implementations | Trait |
+|---|---|---|---|
+| Store | which names exist; these values, this metadata; put, delete | `pazz-store-age` (git vault), `pazz-store-helper` (built-in Vault/OpenBao client, helper programs) | `pazz_core::Store`, always wrapped in `Guarded` |
+| Sandbox and agent | render this `Plan` into the agent's config; which flags and project settings open or widen the sandbox; markers, transcripts, resume | `pazz-agent-claude`, `pazz-agent-codex`; `pazz-sandbox-container` for containers | `pazz_core::agent::{Agent, Sandbox}` |
+| Injector | carry a released placeholder to its host | `pazz-proxy` (HTTP), `pazz-pg` (Postgres); env injection and masking are `pazz run`'s own | `pazz_proxy::Relay` |
+
+What keeps them answering, not deciding:
+
+- **A store never sees who asks.** `Guarded` validates every name a store lists, keeps only the values asked for, re-checks metadata hosts as `pazz tag --host` would, and applies the agent write limits by caller. A store never learns the caller, the scope rules or the environment allow-list.
+- **A sandbox gets one `Plan`.** The root package decides what to deny (every vault's store, the config, the unlock sockets, a store's private paths), what git may run, the broker socket, the held credentials, allowed hosts and grants; the agent crate renders that into Claude Code's settings file or Codex's `-c` overrides, pinned byte for byte by golden files. An adapter reports what flags and config files set (`Finding`); `pazz_core::agent::check_args` and `launch::check_config` refuse or ask.
+- **A relay gets a value only by token.** The broker decides which entries become placeholders and issues their tokens through `pazz_proxy::Registry` (all or none); a relay looks a token up, talks only to its tagged host, and never reads a store.
+- **Helpers are the only out-of-process plugins.** They are named by absolute path in the user's config, pinned by sha256 (`pazz vault pin` after an upgrade), run one request per process outside any sandbox, and speak store protocol v1. Everything else is first-party Rust in the audited workspace; pazz loads no dynamic libraries.
+
+Rules that still live in the root package rather than `pazz-core`: the env-name denylist (`guard::env_allowed`), the PreToolUse hook's text rules (`guard::check_text`), the `pazz.toml` review pin (`settings`), and what goes into a session's `Plan` (`launch`). The root package also reads the user's config and the vault for the core's rules, and shows the dialogs.
+
+## Crates
+
+```mermaid
+flowchart BT
+    core["pazz-core"]
+    proxy["pazz-proxy"] --> core
+    pg["pazz-pg"] --> proxy
+    pg --> core
+    helper["pazz-store-helper"] --> proxy
+    helper --> core
+    age["pazz-store-age"] --> core
+    broker["pazz-broker"] --> proxy
+    broker --> pg
+    broker --> core
+    claude["pazz-agent-claude"] --> core
+    codex["pazz-agent-codex"] --> core
+    container["pazz-sandbox-container"] --> broker
+    container --> core
+    cli["pazz (root package)"] --> broker
+    cli --> age
+    cli --> helper
+    cli --> claude
+    cli --> codex
+    cli --> container
+```
+
+Arrows point at what a crate depends on. Nothing depends on the root package, and `pazz-core` depends on none of the others (nor on git, sockets, crypto or the CLI). `pazz-broker` reaches stores, the user's config and dialogs only through its `Host` and `Vault` traits, which the root package implements (`broker::Cli`, `ctx::Ctx`).
+
+| Crate | Holds | Depends on |
 |---|---|---|
-| CLI | `main.rs`, `cli.rs`, `ops.rs`, `admin.rs` | every command |
-| Store | `store/` (`mod`, `names`, `meta`) | picks the vault's store and wraps it in `Guarded`; scopes and names, metadata reads and writes; the git vault's key (`VaultKeys`: this process's key, the unlock agent or the passphrase prompt) |
-| Git vault | `crates/pazz-store-age` (`lib`, `manifest`, `trust`, `git`, `crypto`) | `AgeGit` as a `Store`: entries and metadata on disk, the vault lock, the signed manifest, the trust pin and fingerprint, the vault's git repo; age encryption, the passphrase-wrapped key, the Ed25519 signing key |
-| Backends | `crates/pazz-store-helper` | vaults in another store, as `Helper`: the JSON helper protocol and its process rules, the built-in HashiCorp Vault / OpenBao KV v2 client |
-| Unlock agent | `agent.rs` | holds the decrypted key for a TTL; decrypts and signs over a unix socket; refuses sandboxed callers |
-| Runner | `runner.rs` | `pazz run`: secrets as environment variables, output masked as it streams |
-| Broker | `crates/pazz-broker` (`lib`, `host`), `broker.rs` | serves an agent that must not touch the vault: releases and stores secrets by policy, asks the person where policy says so, issues placeholders for host-tagged secrets and logs every request (`pazz-broker`); the CLI as its host, `pazz broker`'s start and the client (`broker.rs`) |
-| Placeholder proxy | `crates/pazz-proxy` (`lib`, `local`, `gateway`, `http`) | the `Relay` trait, token registry and the HTTP relay (`lib`); `pazz run`'s loopback port, tunnelled to the broker, serving `NAME_BASE_URL` and acting as an HTTPS proxy with a per-run CA for tagged hosts (`local`); request rewrite, TLS to the tagged host, echo masking (`gateway`); HTTP/1.1 and TLS client (`http`) |
-| Database placeholders | `crates/pazz-pg` | Postgres, as a `Relay`: the client's startup and token, the broker's own login to the real server (SCRAM-SHA-256, TLS per sslmode), the relay |
-| Launchers | `launch.rs`, `agents.rs`, `crates/pazz-agent-claude`, `crates/pazz-agent-codex` | `pazz claude` / `pazz codex`: the session's `Plan`, a per-session broker, refusal of unsafe flags and settings (`launch.rs`); each agent's flags, markers, transcripts and resume, and its sandbox's config rendered from the plan (the agent crates) |
-| Containers | `container.rs`, `agent_container.rs`, `crates/pazz-sandbox-container` | `pazz container` serves a dev container over the engine's exec pipe; `pazz relay` inside it; on Windows `pazz claude` / `pazz codex` start such a container for the agent. The engine, mounts, pipe, relay and agent container are the crate's; unlocking, the container's `Policy` and what may be mounted are the root package's |
-| Deployments | `deploy.rs` | machine keys for one folder (`deploy add/rm`); the sidecar and CI runner (`deploy serve/run`) with pinned signers |
-| Peer checks | `crates/pazz-broker` (`peer`) | whether a socket peer is sandboxed (audit token, namespaces) and which session it belongs to |
-| Guards | `guard.rs`, `envs.rs`, `crates/pazz-core` (`envs`) | agent detection, protected environments (rules in `pazz_core::envs`, the user's config and vault read by `envs.rs`), the PreToolUse hook (best effort) |
-| Vaults | `vault.rs` | config, directory bindings, scope names |
-| Project tools | `dotenv.rs`, `scan.rs`, `settings.rs`, `needs.rs`, `doctor.rs`, `push.rs` | `pazz import`, `pazz scan`, `pazz.toml` (`set`, `unset`, `settings`, `[needs]`), `pazz doctor`, `pazz push github` |
-| Background sync | `autosync.rs` | `pazz autosync`: a launchd job or systemd user timer running an unattended `sync --all` |
+| `pazz-core` | `Caller` and the command table (`policy::COMMANDS`: gate, whether agents may run it, broker op, whether a deployment answers); environments (`envs`), what a session is served (`session`), sandbox grants (`grants`), reach and run floor; names, metadata, masking; the `Store` trait and `Guarded`; the `Agent` and `Sandbox` traits and `Plan`; the broker's wire types (`Req`, `Resp`, `Code`) | — |
+| `pazz-broker` | `Policy`, `answer` (and the deployment's `answer_fixed`), release, approvals with the quiet period and session allow-list, the unix-socket server with peer uid and session checks (`peer`), tunnel dispatch to the relays, the request log | core, proxy, pg |
+| `pazz-store-age` | the git vault as `AgeGit`: entries, metadata, the signed manifest, trust pin and fingerprint, the vault's git, age and Ed25519 crypto; its key through `Keys`, so it never prompts | core |
+| `pazz-store-helper` | `Helper`: the store protocol v1 runner (absolute path, sha256 pin, one request per process, output caps, deadline, process group or job object) and the built-in Vault/OpenBao KV v2 client | core, proxy (HTTPS client) |
+| `pazz-proxy` | the `Relay` trait, the token `Registry`, the broker's pools; the HTTP relay (`gateway`), `pazz run`'s loopback port and HTTPS proxy (`local`), a small HTTP/1.1 and TLS client (`http`) | core |
+| `pazz-pg` | the Postgres relay: the client's startup and token, the broker's own login (SCRAM-SHA-256, TLS per `sslmode`), the relay | core, proxy |
+| `pazz-agent-claude` | Claude Code: flags, markers, transcripts, resume; the settings file rendered from a `Plan`; which settings files apply and what they set | core |
+| `pazz-agent-codex` | Codex: flags, markers, transcripts; the `-c` overrides rendered from a `Plan`; what `.codex/config.toml` sets | core |
+| `pazz-sandbox-container` | containers as the boundary: the engine, a dev container's mounts, the exec pipe (`serve`) and `pazz relay`, Windows' agent container | core, broker |
+| `pazz` (root, `src/`) | the CLI: dispatch and the one gate (`main`), each command's context (`ctx::Ctx`), commands (`ops`, `admin`), `pazz run` (`runner`), launchers (`launch`, `agent_container`), the broker's host and client (`broker`), `pazz container`, deployments, the unlock agent (`agent`), autosync, project tools | all |
+
+Every module, with what to look at in it: [AUDIT.md](AUDIT.md#architecture).
+
+## A request, end to end
+
+An agent in a sandboxed session runs `pazz run -- npm test`:
+
+```mermaid
+sequenceDiagram
+    participant C as pazz run (in the sandbox)
+    participant B as pazz-broker (outside)
+    participant P as pazz-core
+    participant H as Root package (Host, Vault)
+    participant S as Store (behind Guarded)
+    participant I as Injector
+    C->>B: {"version":1,"op":"env","cwd":…} on the session's socket
+    B->>B: peer uid and session ancestry from the kernel, before reading the request
+    B->>P: caller; canonical cwd inside --allow; served scope; environment allowed, and not protected unless opened
+    B->>H: open this request's vault
+    H->>S: list names, read signed metadata (through Guarded)
+    B->>H: approval dialog if --confirm or a protected environment: names, environment, scope
+    H->>S: get only the values being released
+    B->>B: release: tagged keys withheld (Claude Code holds them) or issued as placeholders, all or none; log the names
+    B-->>C: env and placeholders (the connection stays open as the tokens' lease)
+    C->>I: start the command with the values, mask its output; tunnel placeholder traffic to the broker's relay
+    I->>I: the relay checks the token is this run's and connects only to the tagged host
+```
+
+Who, where, which environment and whether a person approved are all decided before any value is read. A direct `pazz run` decides in-process with the same core functions, for its own caller class.
 
 ## Secrets at rest
 
@@ -165,7 +225,7 @@ sequenceDiagram
     participant API as api.stripe.com
     H->>L: pazz claude (in ~/Projects/myapp)
     L->>L: unlock if needed (asks once, before the agent starts)
-    L->>B: start: --allow ~/Projects/myapp, unprotected environments, --no-hosted
+    L->>B: start: --allow ~/Projects/myapp, --session, unprotected environments, --held (what Claude Code holds)
     L->>S: start with --settings: deny vault/config/key, allow broker socket only,<br/>mask STRIPE_KEY for api.stripe.com, PAZZ_BROKER=socket
     S->>B: pazz run -- npm test
     B-->>S: this scope's values (never prod, never other projects)
@@ -178,7 +238,7 @@ sequenceDiagram
     L->>B: stop, then remove socket and settings
 ```
 
-Settings (`pazz.toml`) aren't secrets and never pass through the broker: `pazz set`, `unset` and `settings` work on the project file directly, and a brokered `run` reads it itself. For a container, whose commands get tagged values as values, the host first checks that you accepted the file with a direct run. What the agent can do through the broker: `run` (optionally `--only` some names), `ls`, `find`, `info`, `needs`, `generate`, `insert`, `request`, `import`, `tag` (keywords and description) and `rm` (single entries). These work only for its directory's scope and allowed environments, and only for processes of its own session. Only `run` returns values, to the command it runs.
+Settings (`pazz.toml`) aren't secrets and never pass through the broker: `pazz set`, `unset` and `settings` work on the project file directly, and a brokered `run` reads it itself. For a container, whose commands get tagged values as values, the host first checks that you accepted the file with a direct run. What the agent can do through the broker: `run` (optionally `--only` some names), `ls`, `find`, `info`, `needs`, `env ls`, `generate`, `insert`, `request`, `import`, `tag` (keywords and description) and `rm` (single entries); in `pazz claude` sessions also `request-access`, which asks you to widen the sandbox. These work only for its directory's scope and allowed environments, and only for processes of its own session. Only `run` returns values, to the command it runs.
 
 When the session ends, the broker stops. If the session unlocked the vault, the vault is locked again, so no access is left standing.
 
@@ -188,7 +248,7 @@ Inside another agent sandbox, such as nono, `pazz broker` serves the same way: t
 
 A secret tagged with `pazz tag NAME --host H` never enters an agent's sandbox. There are two ways it is swapped for the value on requests to `H`:
 
-- **Claude Code** (`pazz claude`): the broker withholds the secret (`--no-hosted`), and pazz passes it to Claude Code as a `mask` credential with `H` as its inject host. Claude Code's TLS-terminating sandbox proxy does the swap, as in the diagram above.
+- **Claude Code** (`pazz claude`): pazz passes the secret to Claude Code as a `mask` credential with `H` as its inject host, and the session broker withholds it (`--held`) and refuses any other host-tagged API key. Claude Code's TLS-terminating sandbox proxy does the swap, as in the diagram above.
 - **Everyone else behind a broker** (Codex, `pazz broker`, deployment sidecars): the broker releases a random token instead of the value.
 
 ```mermaid
@@ -277,47 +337,17 @@ The same secret changed differently on two machines is reported, never merged si
 | Agent vs. other users' files | a separate OS user, with the broker (optional) | everything the kernel separates |
 | Values vs. an agent running unsandboxed as you | best-effort guards only | accidents and prompt injection, **not** a determined agent |
 
-## Target architecture
-
-pazz is being restructured, one step at a time, into a small audited core plus plugins. The core makes every decision; plugins answer narrow questions, and an answer is input the core validates, never a verdict. A plugin that fails, times out or answers out of turn stops the operation.
-
-```mermaid
-flowchart LR
-    subgraph core["Core (audited)"]
-        policy["Policy<br/>caller, scope, environments,<br/>protection, approvals, audit"]
-        broker["Broker<br/>pazz broker protocol v1"]
-    end
-    stores[("Stores<br/>age-git, Vault/OpenBao,<br/>helpers")]
-    sandboxes["Sandboxes<br/>Claude Code, Codex,<br/>container"]
-    injectors["Injectors<br/>env, HTTP and<br/>Postgres placeholders"]
-    agents["Agents<br/>claude, codex,<br/>any via PAZZ_BROKER"]
-    broker --> policy
-    policy -- "names, values" --> stores
-    policy -- "deny and allow sets" --> sandboxes
-    policy -- "released entries" --> injectors
-    policy -- "flags and settings to refuse" --> agents
-```
+## Specs
 
 | Spec | Covers |
 |---|---|
-| [threat-model.md](spec/threat-model.md) | assets, actors, boundaries, controls, the new core/plugin boundary |
-| [core-policy.md](spec/core-policy.md) | every decision the core owns, as tables |
-| [broker-protocol.md](spec/broker-protocol.md) | pazz broker protocol v1, the broker's wire protocol |
-| [plugin-protocol.md](spec/plugin-protocol.md) | the four seams, their traits and failure rules, and the step order |
-| [age-git-format.md](spec/age-git-format.md) | the git vault format, exactly |
+| [threat-model.md](spec/threat-model.md) | assets, actors, trust boundaries, every control and what it doesn't cover, invariants, the core/plugin boundary |
+| [core-policy.md](spec/core-policy.md) | every decision the core owns, as tables per operation and caller |
+| [broker-protocol.md](spec/broker-protocol.md) | pazz broker protocol v1, the container relay, the unlock agent's socket |
+| [plugin-protocol.md](spec/plugin-protocol.md) | the seams (store, sandbox, injector, agent), their traits, store protocol v1, failure rules, conformance |
+| [age-git-format.md](spec/age-git-format.md) | vault format 2, exactly enough to verify a vault without pazz |
 
-Status and step order: [spec/README.md](spec/README.md). Until a step lands, the sections above describe the code.
-
-What exists now:
-
-- **`crates/pazz-core`**, a workspace crate with no git, sockets, crypto or CLI: names and metadata checks, masking, the broker's wire types, the `Store` trait and `Guarded`, the policy (`Caller`, the command table, the gate, the protected-environment check, reach and the run floor), environments (`envs`: the protected list, defaults, selection, the protected heir of a shared write), what a session is served (`session`) and sandbox grants (`grants`). The root package reads the user's config and the vault for those rules and asks the person; the core decides. The root package (`src/`) depends on it and holds what isn't in one of the crates below.
-- **Relays behind `Relay`** (`crates/pazz-proxy`, `crates/pazz-pg`): HTTP and Postgres placeholders, first-party and in-process only. The broker picks the relay that claims a tagged value, issues its tokens through the `Registry` (all or none), and serves each tunnel with the relay whose op the request names. A relay gets a value only by its token from the registry, never from a store. Both crates depend on `pazz-core`, not on the root package.
-- **Stores as crates** (`crates/pazz-store-age`, `crates/pazz-store-helper`): the git vault and the helper/Vault KV stores. Both depend on `pazz-core`, `pazz-store-helper` also on `pazz-proxy` for its HTTPS client, and neither on the root package. The git vault never prompts: the root package hands it the key through `Keys`. The unlock agent and autosync stay in the root package: the agent re-runs the `pazz` binary and checks its callers with the broker's peer checks, and autosync only schedules `pazz sync`.
-- **The broker as a crate** (`crates/pazz-broker`): the rules every brokered caller is answered by (paths, scope, environments, approvals and the quiet period, release, placeholders, the deployment's one folder), the unix-socket server with its peer checks, and tunnel dispatch to the relays. It depends on `pazz-core`, `pazz-proxy` and `pazz-pg`, not on a store or the root package: it opens each request's vault, reads the user's config and shows dialogs through `Host` and `Vault`, which the root package implements (`broker::Cli`, and `Vault` for `Ctx`). `pazz broker`'s start-up, the client, `pazz container`'s start-up and the deployment sidecar stay in the root package: they are transports and launchers that call into it (`pazz container`'s exec pipe and relay are `pazz-sandbox-container`'s since step 10).
-- **Agents and sandboxes behind `Agent` and `Sandbox`** (`pazz_core::agent`; `crates/pazz-agent-claude`, `crates/pazz-agent-codex`). The root package decides everything about a session and puts it in one `Plan`: the paths to deny (every vault's store, the config, the unlock sockets, what a store names), what git runs, the broker socket, the default environment, the secrets the agent's own proxy holds, the allowed hosts, local binding and weaker isolation from grants, the instructions and the hook. The agent's crate renders that plan into its one config (Claude Code's settings file, Codex's `-c` overrides; sandbox, hooks and credentials share it, so adapter and sandbox are one crate each), and answers narrow questions: which flags open the sandbox, its markers, where its transcripts are, how to resume, and what its config files set. Refusing a flag or a project's settings, and asking about them, stays in the root package (`pazz_core::agent::check_args`, `launch::check_config`). Golden files in each agent crate pin the rendered config byte for byte. Agents behind `PAZZ_BROKER` (nono, another account, a container) need no adapter. `crates/pazz-sandbox-container` holds the container boundary (engine, mounts, exec pipe, relay, Windows' agent container) and depends on `pazz-core` and `pazz-broker` only.
-- **Caller, decided once.** A command's caller comes from the agent markers at its start (`ctx::caller`: person or agent running pazz itself); a broker's from how it was started (`pazz_broker::Policy::caller`: session, broker client, container, deployment). Each `Ctx` carries it.
-- **One command table** (`pazz_core::policy::COMMANDS`): each command or flag that changes access, with its gate (none, a person, a person at a terminal), whether an agent may run it itself, its broker op, and whether a deployment answers it. The dispatch gate, the hook and its message, the `PAZZ_BROKER` client, the broker's ops and the agent instructions all read it.
-- **Stores behind `Store` + `Guarded`.** `pazz_store_age::AgeGit` and `pazz_store_helper::Helper` (a helper program or the built-in Vault/OpenBao client) only answer list, get, put, delete and metadata; `Guarded` checks names, metadata hosts and capabilities, keeps a request's answers, and applies the agent write limits by caller. Sync, history and trust stay plain functions on the git vault.
+Which tests check each seam: [tests/CONFORMANCE.md](../tests/CONFORMANCE.md).
 
 ## Best practice, and where it comes from
 

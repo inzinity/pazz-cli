@@ -2,27 +2,6 @@
 use super::*;
 use pazz_core::Meta;
 
-/// What to tell whoever uses this secret: exposed, expired, or expiring within two weeks. Names only.
-pub fn warnings(cx: &Ctx, path: &str, var: &str) -> Vec<String> {
-    let m = read_meta(cx, path);
-    let mut out = Vec::new();
-    if !m.exposed.is_empty() {
-        out.push(format!(
-            "{var} was exposed ({}); rotate it and store the new value",
-            pazz_core::clean(&m.exposed)
-        ));
-    }
-    if let Some(day) = pazz_core::parse_date(&m.expires) {
-        let left = day - pazz_core::today();
-        if left < 0 {
-            out.push(format!("{var} expired on {}", m.expires));
-        } else if left <= 14 {
-            out.push(format!("{var} expires on {} ({left} days)", m.expires));
-        }
-    }
-    out
-}
-
 /// A new value was stored, so whatever exposure was recorded is over.
 pub fn rotated(cx: &Ctx, path: &str) -> Result<()> {
     let mut m = try_read_meta(cx, path)?;
@@ -48,12 +27,4 @@ pub fn try_read_meta(cx: &Ctx, path: &str) -> Result<Meta> {
 
 pub fn write_meta(cx: &Ctx, path: &str, meta: &Meta) -> Result<()> {
     guarded(cx).meta_put(path, meta)
-}
-
-pub fn matches(cx: &Ctx, path: &str, query: &str) -> bool {
-    let q = query.to_lowercase();
-    let m = read_meta(cx, path);
-    path.to_lowercase().contains(&q)
-        || m.description.to_lowercase().contains(&q)
-        || m.keywords.iter().any(|k| k.contains(&q))
 }

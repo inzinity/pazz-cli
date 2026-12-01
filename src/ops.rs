@@ -1,6 +1,7 @@
 use crate::ctx::Ctx;
-use crate::{guard, store, vault};
+use crate::{store, vault};
 use anyhow::{Result, bail};
+use pazz_broker::Approval;
 use pazz_core::policy;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::process::{Command, Stdio};
@@ -95,41 +96,6 @@ pub fn scoped(cx: &Ctx, path: String) -> Result<String> {
     Ok(path)
 }
 
-pub fn describe(cx: &Ctx, path: &str) -> String {
-    let m = store::read_meta(cx, path);
-    let mut out = String::new();
-    if !m.keywords.is_empty() {
-        out += &format!("  [{}]", pazz_core::clean(&m.keywords.join(", ")));
-    }
-    if !m.description.is_empty() {
-        out += &format!("  {}", pazz_core::clean(&m.description));
-    }
-    if !m.hosts.is_empty() {
-        out += &format!("  (sent to {})", pazz_core::clean(&m.hosts.join(", ")));
-    }
-    if !m.reach.is_empty() {
-        out += &format!("  (reaches {})", pazz_core::clean(&m.reach.join(", ")));
-    }
-    if !m.expires.is_empty() {
-        out += &format!("  (expires {})", pazz_core::clean(&m.expires));
-    }
-    if !m.exposed.is_empty() {
-        out += &format!("  (EXPOSED: {})", pazz_core::clean(&m.exposed));
-    }
-    out
-}
-
-/// Metadata is plaintext in git: never let a secret slip into it.
-pub fn check_meta(keywords: &[String], description: Option<&str>, value: Option<&str>) -> Result<()> {
-    for t in keywords.iter().map(String::as_str).chain(description) {
-        let leaks_value = value.is_some_and(|v| v.len() >= 4 && t.contains(v));
-        if leaks_value || guard::looks_secret(t) {
-            bail!("keywords and descriptions are stored in plaintext; that text looks like a secret");
-        }
-    }
-    Ok(())
-}
-
 pub fn apply_meta(
     cx: &Ctx,
     path: &str,
@@ -140,7 +106,7 @@ pub fn apply_meta(
     if keywords.is_empty() && description.is_none() {
         return Ok(());
     }
-    check_meta(keywords, description.as_deref(), value)?;
+    pazz_core::check_meta(keywords, description.as_deref(), value)?;
     let mut m = store::try_read_meta(cx, path)?;
     for k in pazz_core::split_keywords(keywords) {
         if !m.keywords.contains(&k) {
@@ -175,7 +141,7 @@ pub fn tag(
         bail!("{} is not a date (YYYY-MM-DD)", pazz_core::clean(d));
     }
     if let Some(w) = &exposed {
-        check_meta(&[], Some(w), None)?;
+        pazz_core::check_meta(&[], Some(w), None)?;
     }
     // who may set hosts and reach is the command table's (`tag --host`, `tag --reach`)
     for h in hosts {
@@ -195,7 +161,7 @@ pub fn tag(
         }
     }
     if !remove {
-        check_meta(keywords, description.as_deref(), None)?;
+        pazz_core::check_meta(keywords, description.as_deref(), None)?;
     }
     let changed = remove
         || expires.is_some()
@@ -352,30 +318,15 @@ pub fn edit(cx: &Ctx, name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn random_value(len: usize, no_symbols: bool) -> Zeroizing<String> {
-    use rand::RngExt;
-    let alpha: &[u8] = if no_symbols {
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-    } else {
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{};:,.<>?"
-    };
-    let mut rng = rand::rng();
-    Zeroizing::new(
-        (0..len)
-            .map(|_| alpha[rng.random_range(0..alpha.len())] as char)
-            .collect::<String>(),
-    )
-}
-
 /// Asks the person at this machine for a value in a native dialog. The dialog belongs to pazz, which
 /// runs outside the agent's sandbox, so the value goes from the person to the vault without passing
 /// through the agent. Errors when there is no desktop to show it on.
 pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<String>> {
     let msg = format!(
         "A coding agent asks you for a secret.\n\nName: {}{}\n\nWhat you type is stored under that name, and the agent's commands can use it. Never enter your pazz passphrase or any password you wouldn't give the agent. Cancel if you didn't expect this.",
-        dialog_text(path, 120),
+        pazz_core::dialog_text(path, 120),
         description
-            .map(|d| format!("\nThe agent says it's for: {}", dialog_text(d, 120)))
+            .map(|d| format!("\nThe agent says it's for: {}", pazz_core::dialog_text(d, 120)))
             .unwrap_or_default()
     );
     let unavailable = || {
@@ -435,39 +386,8 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
     Ok(value)
 }
 
-/// Text an agent influenced, made safe to show in a dialog: no control characters, line or
-/// paragraph separators, or invisible formatting (bidi overrides, zero-width), and at most `max`
-/// characters, so it can't rearrange or push away what pazz itself says.
-pub fn dialog_text(s: &str, max: usize) -> String {
-    let invisible = |c: char| {
-        matches!(c,
-            '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
-    };
-    let mut out: String = s
-        .chars()
-        .map(|c| if c.is_control() || invisible(c) { ' ' } else { c })
-        .take(max)
-        .collect();
-    if s.chars().count() > max {
-        out.push('…');
-    }
-    out
-}
-
-pub enum Approval {
-    Deny,
-    Once,
-    Session,
-    /// the dialog timed out: the person may be away, which is not a "no"
-    NoAnswer,
-}
-
 /// How long an approval dialog waits; long enough to come back to the desk.
 pub const DIALOG_SECS: u32 = 300;
-
-/// What the agent is told when a dialog times out, so it neither reads it as a "no" nor gives up.
-pub const NO_ANSWER: &str = "no answer: the dialog closed unanswered after 5 minutes; ask again when the user is back";
 
 /// Asks the person to approve a release, in a dialog outside the agent's reach. Anything but a clear
 /// yes (no desktop, closed, timed out) releases nothing.
@@ -627,7 +547,7 @@ $script:answer
 /// so they are checked before the dialog and never compared with the value: an answer that depended
 /// on the value would let the agent test guesses of it.
 fn request_into(cx: &Ctx, t: &str, keywords: &[String], description: Option<String>) -> Result<()> {
-    check_meta(keywords, description.as_deref(), None)?;
+    pazz_core::check_meta(keywords, description.as_deref(), None)?;
     let v = ask_human(t, description.as_deref())?;
     store_requested(cx, t, &v, keywords, description)
 }
@@ -667,7 +587,7 @@ pub fn store_value(
     description: Option<String>,
     verb: &str,
 ) -> Result<()> {
-    check_meta(keywords, description.as_deref(), Some(value))?;
+    pazz_core::check_meta(keywords, description.as_deref(), Some(value))?;
     store::write(cx, t, value.as_bytes())?;
     store::rotated(cx, t)?;
     apply_meta(cx, t, keywords, description, Some(value))?;
@@ -700,7 +620,7 @@ pub fn generate(
     if exists && !force && !in_place && !confirm(&format!("{t} exists, overwrite?"))? {
         bail!("not overwritten (use -f)");
     }
-    let pw = random_value(len, no_symbols);
+    let pw = pazz_core::random_value(len, no_symbols);
     let content = if in_place && exists {
         let old = store::read(cx, &t)?;
         let old = Zeroizing::new(String::from_utf8_lossy(&old).to_string());
@@ -709,7 +629,7 @@ pub fn generate(
     } else {
         Zeroizing::new(pw.to_string())
     };
-    check_meta(keywords, description.as_deref(), Some(&pw))?;
+    pazz_core::check_meta(keywords, description.as_deref(), Some(&pw))?;
     store::write(cx, &t, content.as_bytes())?;
     store::rotated(cx, &t)?;
     apply_meta(cx, &t, keywords, description, Some(&pw))?;

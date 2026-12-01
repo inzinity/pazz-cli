@@ -1323,6 +1323,7 @@ dependencies = [
  "interprocess",
  "libc",
  "memchr",
+ "pazz-broker",
  "pazz-core",
  "pazz-pg",
  "pazz-proxy",
@@ -1342,11 +1343,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pazz-broker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "pazz-core",
+ "pazz-pg",
+ "pazz-proxy",
+ "serde_json",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "pazz-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "rand 0.10.4",
  "serde",
  "serde_json",
  "zeroize",

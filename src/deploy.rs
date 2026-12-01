@@ -374,10 +374,6 @@ pub fn run(cmd: &[String]) -> Result<()> {
     std::process::exit(runner::exec(cmd, &secrets, &[], true)?)
 }
 
-/// Held to read while a request is answered, to write while a refresh moves the checkout, so no
-/// request sees half of one state and half of another.
-pub static CHECKOUT: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
 /// Fetches the vault repo and moves the checkout to it, but only to a state whose manifest the
 /// token's signers signed and that is no older than the one served now: whoever can push can't
 /// serve a running deployment an earlier state (a value since rotated).
@@ -425,7 +421,7 @@ fn refresh_checkout(cx: &Ctx) -> Result<()> {
         );
     }
     warn_expiry(cx, &new);
-    let _moving = CHECKOUT.write().unwrap_or_else(|e| e.into_inner());
+    let _moving = pazz_broker::CHECKOUT.write().unwrap_or_else(|e| e.into_inner());
     git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
     pazz_store_age::manifest::invalidate(&cx.age);
     eprintln!("[pazz deploy] serving the vault repo as it is now");
@@ -458,12 +454,12 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
     let uids = if users.is_empty() {
         vec![unsafe { libc::getuid() }]
     } else {
-        users.iter().map(|u| broker::uid_of(u)).collect::<Result<_>>()?
+        users.iter().map(|u| pazz_broker::uid_of(u)).collect::<Result<_>>()?
     };
-    let policy = broker::Policy {
+    let policy = pazz_broker::Policy {
         uids,
         allow: Vec::new(),
-        confirm: broker::Confirm::Off,
+        confirm: pazz_broker::Confirm::Off,
         approved: Default::default(),
         quiet_until: Default::default(),
         include_parents: false,
@@ -473,13 +469,16 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
         held: None,
         session: None,
         map: Vec::new(),
-        fixed: Some((t.folder.clone(), cx.vault.clone())),
+        fixed: Some(t.folder.clone()),
         homes: Vec::new(),
         vault: None,
         placeholders: Some(Default::default()),
+        host: broker::Cli {
+            deployment: Some(cx.vault.clone()),
+        },
     };
     let dir = socket.parent().context("bad socket path")?;
-    broker::secure_dir(dir)?;
+    pazz_broker::secure_dir(dir)?;
     // replace a stale socket, never anything else someone put at that path
     if let Ok(m) = std::fs::symlink_metadata(socket) {
         use std::os::unix::fs::FileTypeExt;
@@ -499,6 +498,6 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
         socket.display(),
         policy.uids
     );
-    broker::serve_connections(&listener, &policy, "deploy");
+    pazz_broker::serve_connections(&listener, &policy, "deploy");
     Ok(())
 }

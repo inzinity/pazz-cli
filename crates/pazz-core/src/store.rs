@@ -217,6 +217,18 @@ impl<'a, S: Store> Guarded<'a, S> {
         found.with_context(|| format!("{} not found", clean(name)))
     }
 
+    /// A listed entry's value as text, without trailing newlines; none when the store gives no
+    /// value for it.
+    pub fn text(&self, name: &str) -> Result<Option<Zeroizing<String>>> {
+        if !self.readable(name)? {
+            return Ok(None);
+        }
+        let v = self.get(name)?;
+        Ok(Some(Zeroizing::new(
+            String::from_utf8_lossy(&v).trim_end_matches('\n').to_string(),
+        )))
+    }
+
     /// The entry's metadata; none when the store keeps none.
     pub fn meta(&self, name: &str) -> Result<Meta> {
         if !self.caps()?.meta {

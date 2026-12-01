@@ -112,48 +112,28 @@ impl Vault for FakeVault {
     fn guarded(&self) -> Guarded<'_, Box<dyn Store + '_>> {
         Guarded::new(Box::new(Mem(self.entries.clone())), self.caller, &self.cache)
     }
-    fn is_protected(&self, env: &str) -> bool {
-        env == "prod"
-    }
-    fn check_shared_write(&self, _: &str) -> Result<()> {
-        Ok(())
+    fn protected(&self) -> Result<Vec<String>> {
+        Ok(vec!["prod".into()])
     }
     fn scope_entries(&self, scope: &str, _: &str) -> Result<Vec<(String, String)>> {
         self.folder_entries(scope)
     }
     fn folder_entries(&self, folder: &str) -> Result<Vec<(String, String)>> {
         Ok(self
-            .names(folder)
-            .into_iter()
+            .entries
+            .lock()
+            .unwrap()
+            .keys()
             .filter_map(|p| {
-                let leaf = p[folder.len() + 1..].to_string();
-                (!leaf.contains('/')).then(|| (pazz_core::env_name(&leaf), p))
+                let leaf = p.strip_prefix(&format!("{folder}/"))?;
+                (!leaf.contains('/')).then(|| (pazz_core::env_name(leaf), p.clone()))
             })
             .collect())
-    }
-    fn names(&self, prefix: &str) -> Vec<String> {
-        let m = self.entries.lock().unwrap();
-        m.keys()
-            .filter(|k| k.starts_with(&format!("{prefix}/")))
-            .cloned()
-            .collect()
     }
     fn exists(&self, path: &str) -> bool {
         self.entries.lock().unwrap().contains_key(path)
     }
-    fn value(&self, path: &str) -> Result<Option<Zeroizing<String>>> {
-        Ok(self
-            .entries
-            .lock()
-            .unwrap()
-            .get(path)
-            .map(|v| Zeroizing::new(v.clone())))
-    }
-    fn store_value(&self, path: &str, value: &str, _: &[String], _: Option<String>, _: &str) -> Result<()> {
-        self.entries.lock().unwrap().insert(path.into(), value.into());
-        Ok(())
-    }
-    fn store_requested(&self, path: &str, value: &str, _: &[String], _: Option<String>) -> Result<()> {
+    fn write(&self, path: &str, value: &str, _: &[String], _: Option<String>, _: &str) -> Result<()> {
         self.entries.lock().unwrap().insert(path.into(), value.into());
         Ok(())
     }

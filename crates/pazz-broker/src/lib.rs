@@ -483,11 +483,12 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
     // may gain new entries the user approves one by one, so credentials can get into it, but nothing
     // in it is replaced or removed: that would let an agent quietly redirect production. Checked
     // against this request's vault: the start-up check knew only the vault resolved there, if any
+    let protected = cx.protected()?;
     let protected_env = match cx.env() {
         Some(e) => pazz_core::policy::check_env(
             policy.caller(),
             e,
-            cx.is_protected(e),
+            protected.iter().any(|p| p == e),
             Some((&policy.envs, &policy.opened)),
         )
         .map_err(|e| Code::Refused.on(e))?
@@ -546,7 +547,16 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                     .map_err(|e| Code::Refused.on(e))?;
             }
             // decided before anything is decrypted
-            if !approved(cx, policy, who, &scope, &req.argv, &names, &paths)? {
+            if !approved(
+                cx,
+                policy,
+                who,
+                &scope,
+                &req.argv,
+                &names,
+                &paths,
+                protected_env.is_some(),
+            )? {
                 refuse!(Declined, "the user declined");
             }
             cx.guarded().prefetch(&paths)?;
@@ -584,7 +594,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "ls" => Ok(Resp {
             ok: true,
-            names: cx.names(&scope),
+            names: listed(cx, &scope),
             ..Default::default()
         }),
         // what this session may use, and what exists here that it may not
@@ -594,15 +604,14 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 cx.env().unwrap_or("shared values only (choose one with --env)")
             )];
             for e in &policy.envs {
-                let note = if cx.is_protected(e) {
+                let note = if protected.contains(e) {
                     " (run, and add new entries; each approved)"
                 } else {
                     ""
                 };
                 names.push(format!("allowed  {e}{note}"));
             }
-            let present: std::collections::BTreeSet<String> = cx
-                .names(&scope)
+            let present: std::collections::BTreeSet<String> = listed(cx, &scope)
                 .iter()
                 .filter_map(|p| pazz_core::env_of(p).map(String::from))
                 .collect();
@@ -617,8 +626,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "find" => Ok(Resp {
             ok: true,
-            names: cx
-                .names(&scope)
+            names: listed(cx, &scope)
                 .into_iter()
                 .filter(|s| read_meta(cx, s).matches(s, &req.name))
                 .map(|s| format!("{}{}", pazz_core::clean(&s), read_meta(cx, &s).describe()))
@@ -629,7 +637,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             let p = existing(cx, &scope, &req.name)?;
             let leaf = p.rsplit('/').next().unwrap_or(&p).to_string();
             let mut names = vec![format!("{}{}", pazz_core::clean(&p), read_meta(cx, &p).describe())];
-            for o in cx.names(&scope) {
+            for o in listed(cx, &scope) {
                 if o != p && o.ends_with(&format!("/{leaf}")) && strip_env(&o) == strip_env(&p) {
                     names.push(format!("  also: {}", pazz_core::clean(&o)));
                 }
@@ -642,7 +650,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "request" => {
             let t = target(cx.env(), &scope, &req.name)?;
-            cx.check_shared_write(&t).map_err(|e| Code::Refused.on(e))?;
+            pazz_core::envs::check_shared_write(&t, &protected, || cx.guarded().names())
+                .map_err(|e| Code::Refused.on(e))?;
             if cx.exists(&t) && !req.force {
                 refuse!(
                     Exists,
@@ -667,7 +676,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             if protected_env.is_some() {
                 still_free(cx, &scope, &req.name, &t)?;
             }
-            cx.store_requested(&t, &v, &req.keywords, req.description.clone())?;
+            cx.write(&t, &v, &req.keywords, req.description.clone(), "add")?;
             eprintln!("[pazz broker] {who} request {}: stored", pazz_core::clean(&t));
             Ok(Resp {
                 ok: true,
@@ -713,7 +722,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "generate" | "insert" => {
             let t = target(cx.env(), &scope, &req.name)?;
-            cx.check_shared_write(&t).map_err(|e| Code::Refused.on(e))?;
+            pazz_core::envs::check_shared_write(&t, &protected, || cx.guarded().names())
+                .map_err(|e| Code::Refused.on(e))?;
             if cx.exists(&t) && !req.force {
                 refuse!(Exists, "{} exists (use -f to overwrite)", pazz_core::clean(&t));
             }
@@ -736,7 +746,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 }
                 still_free(cx, &scope, &req.name, &t)?;
             }
-            cx.store_value(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
+            pazz_core::check_meta(&req.keywords, req.description.as_deref(), Some(&value))?;
+            cx.write(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
             eprintln!("[pazz broker] {who} {} {}", req.op, pazz_core::clean(&t));
             Ok(Resp {
                 ok: true,
@@ -755,7 +766,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "rm" => {
             let p = existing(cx, &scope, &req.name)?;
-            cx.check_shared_write(&p).map_err(|e| Code::Refused.on(e))?;
+            pazz_core::envs::check_shared_write(&p, &protected, || cx.guarded().names())
+                .map_err(|e| Code::Refused.on(e))?;
             cx.remove(&p)?;
             eprintln!("[pazz broker] {who} rm {}", pazz_core::clean(&p));
             Ok(Resp {
@@ -778,6 +790,33 @@ fn check_version(req: &Req) -> Result<()> {
             pazz_core::VERSION
         ),
     }
+}
+
+/// Entries under `prefix`. A store that can't be listed lists nothing: whoever must know, such as
+/// a release, reads the store itself and fails.
+fn listed(cx: &impl Vault, prefix: &str) -> Vec<String> {
+    match cx.guarded().names() {
+        Ok(v) => v
+            .into_iter()
+            .filter(|p| prefix.is_empty() || p.starts_with(&format!("{prefix}/")))
+            .collect(),
+        Err(e) => {
+            eprintln!("[pazz broker] {e:#}");
+            Vec::new()
+        }
+    }
+}
+
+/// A value, or none for an entry the store lists but holds nothing readable.
+fn value(cx: &impl Vault, path: &str) -> Result<Option<Zeroizing<String>>> {
+    let v = cx.guarded().text(path)?;
+    if v.is_none() {
+        eprintln!(
+            "[pazz broker] {} is listed in the store but has no value pazz can read (it reads the field `value`, or the only field); skipped",
+            pazz_core::clean(path)
+        );
+    }
+    Ok(v)
 }
 
 /// For display: metadata a store failed to give reads as empty.
@@ -836,8 +875,7 @@ fn answer_fixed<H: Host>(cx: &H::Vault, who: &str, req: &Req, folder: &str, poli
         }),
         "ls" => Ok(Resp {
             ok: true,
-            names: cx
-                .names(folder)
+            names: listed(cx, folder)
                 .into_iter()
                 .filter(|s| !s[folder.len() + 1..].contains('/'))
                 .collect(),
@@ -868,7 +906,7 @@ fn release<H: Host>(
         let hosts = cx.guarded().meta(p)?.hosts;
         // in a Claude session its own proxy holds tagged API keys; only databases come from here
         if (policy.no_hosted || policy.held.is_some()) && !hosts.is_empty() {
-            match cx.value(p)? {
+            match value(cx, p)? {
                 Some(v) if pazz_pg::is_url(&v) => {}
                 _ if policy.held.as_ref().is_some_and(|h| !h.contains(p)) => refuse!(
                     Refused,
@@ -897,7 +935,7 @@ fn release<H: Host>(
                         pazz_core::clean(p)
                     );
                 };
-                if let Some(v) = cx.value(p)? {
+                if let Some(v) = value(cx, p)? {
                     let relay = *RELAYS
                         .iter()
                         .find(|r| r.claims(&v))
@@ -912,7 +950,7 @@ fn release<H: Host>(
                     issue.push((k.clone(), v, host.clone(), relay));
                 }
             }
-            _ => env.extend(cx.value(p)?.map(|v| (k.clone(), v))),
+            _ => env.extend(value(cx, p)?.map(|v| (k.clone(), v))),
         }
     }
     // asked for by name, a secret Claude Code holds is reported, not silently left out
@@ -1048,8 +1086,10 @@ fn set_quiet<H>(policy: &Policy<H>) {
     *policy.quiet_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(60));
 }
 
-/// `paths` are what would be released (their names shown as `names`).
+/// `paths` are what would be released (their names shown as `names`); `protected`: from an opened
+/// protected environment, so never for the session.
 #[cfg_attr(not(unix), allow(unused_variables))]
+#[allow(clippy::too_many_arguments)]
 fn approved<H: Host>(
     cx: &H::Vault,
     policy: &Policy<H>,
@@ -1058,8 +1098,8 @@ fn approved<H: Host>(
     argv: &[String],
     names: &[&str],
     paths: &[&str],
+    protected: bool,
 ) -> Result<bool> {
-    let protected = policy.confirm != Confirm::Off && cx.env().is_some_and(|e| cx.is_protected(e));
     approve(policy, paths, protected, |session_ok| match policy.confirm {
         Confirm::Off => Ok(Approval::Once),
         #[cfg(unix)]

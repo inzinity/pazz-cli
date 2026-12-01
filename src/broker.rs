@@ -79,12 +79,8 @@ impl pazz_broker::Vault for Ctx {
         store::guarded(self)
     }
 
-    fn is_protected(&self, env: &str) -> bool {
-        envs::is_protected(Some(self), env)
-    }
-
-    fn check_shared_write(&self, path: &str) -> Result<()> {
-        envs::check_shared_write(self, path)
+    fn protected(&self) -> Result<Vec<String>> {
+        Ok(envs::protected(&vault::load()?, Some(self)))
     }
 
     fn scope_entries(&self, scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
@@ -95,19 +91,11 @@ impl pazz_broker::Vault for Ctx {
         runner::folder_entries(self, folder)
     }
 
-    fn names(&self, prefix: &str) -> Vec<String> {
-        store::all_secrets(self, prefix)
-    }
-
     fn exists(&self, path: &str) -> bool {
         store::exists(self, path)
     }
 
-    fn value(&self, path: &str) -> Result<Option<Zeroizing<String>>> {
-        runner::value_if_readable(self, path)
-    }
-
-    fn store_value(
+    fn write(
         &self,
         path: &str,
         value: &str,
@@ -115,11 +103,7 @@ impl pazz_broker::Vault for Ctx {
         description: Option<String>,
         verb: &str,
     ) -> Result<()> {
-        ops::store_value(self, path, value, keywords, description, verb)
-    }
-
-    fn store_requested(&self, path: &str, value: &str, keywords: &[String], description: Option<String>) -> Result<()> {
-        ops::store_requested(self, path, value, keywords, description)
+        ops::write_value(self, path, value, keywords, description, verb)
     }
 
     fn tag(&self, path: &str, keywords: &[String], description: Option<String>) -> Result<()> {

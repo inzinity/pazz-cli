@@ -244,12 +244,18 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 );
                 let caps = crate::store::guarded(cx).caps()?;
                 let n = crate::store::guarded(cx).names()?.len();
+                let third_party = (b.command != "vault").then(|| b.command.clone());
                 vault::register(&name, vault::VaultCfg { path: None, backend })?;
                 eprintln!(
                     "registered {name}: {n} secrets in its store, {}{}; bind a directory with `pazz bind {name} <dir>`",
                     if caps.write { "read-write" } else { "read-only" },
                     if caps.meta { ", with metadata" } else { "" }
                 );
+                if let Some(helper) = third_party {
+                    eprintln!(
+                        "note: {helper} sees every value and the metadata of {name}; it runs only while its sha256 matches the pin"
+                    );
+                }
             } else {
                 vault::register(&name, vault::VaultCfg { path, backend: None })?;
                 eprintln!("registered {name}; create it with `pazz init --vault {name}`");

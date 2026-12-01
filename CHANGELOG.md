@@ -105,6 +105,7 @@ Nothing to do by hand. An existing vault keeps working as it is, and moves to fo
 - Backend helper for [Himitsu](https://github.com/sirsjg/himitsu) (`contrib/backends/pazz-backend-himitsu`): pazz scopes map to Himitsu projects, `@env` levels to its environments, tags to the secret's notes; checked by `scripts/e2e-himitsu.sh` against a stand-in for its API and run against a real Himitsu server; it waits out Himitsu's per-key rate limit rather than failing.
 - A store failing or garbling `meta-get` stops a tag, copy or exposure note instead of writing back empty metadata that strips a secret's hosts; an agent can't create a name differing only in case from a stored one, and the Himitsu helper refuses `@<base env>` names, so neither can overwrite an existing value.
 - A backend helper is pinned by its sha256 when `pazz vault add` registers it, and isn't run once the file changes: after reviewing an upgrade, `pazz vault pin NAME` trusts the new file. A vault added before this has no pin and is refused until `pazz vault pin NAME`. A helper whose `hello` names a `kind` other than `store` is refused.
+- `pazz vault add` says that a backend helper sees every value and the metadata of its vault.
 - Hosts and reach hosts a store gives are checked as `pazz tag` checks them, so whoever can write its metadata can't send a key to `*`. The built-in Vault/OpenBao client keeps reach hosts (`pazz_reach`), which a tag used to drop.
 
 ### Containers and deployments

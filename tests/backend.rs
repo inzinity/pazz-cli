@@ -32,7 +32,7 @@ fn team() -> Env {
         ],
         None,
     );
-    assert!(r.ok, "{}", r.err);
+    assert!(r.ok && r.err.contains("sees every value"), "{}", r.err);
     let proj = e.dir("proj");
     e.ok(&["bind", "team", proj.to_str().unwrap()], None);
     e

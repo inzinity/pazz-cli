@@ -1096,18 +1096,11 @@ fn set_quiet(policy: &Policy) {
 /// `paths` are what would be released (their names shown as `names`).
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&str], paths: &[&str]) -> Result<bool> {
-    match policy.confirm {
-        Confirm::Off => Ok(true),
+    approve(policy, paths, |session_ok| match policy.confirm {
+        Confirm::Off => Ok(ops::Approval::Once),
         #[cfg(unix)]
-        Confirm::Terminal => outside_answer(|| ask(who, scope, argv, names)),
+        Confirm::Terminal => outside_answer(|| ask(who, scope, argv, names, session_ok)),
         Confirm::Dialog => {
-            {
-                let ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
-                if paths.iter().all(|p| ok.iter().any(|a| a == p)) {
-                    return Ok(true);
-                }
-            }
-            check_quiet(policy)?;
             // names first: they're what's at stake; the command is only what the agent says
             let msg = format!(
                 "An agent session asks for these secrets:\n  {}\n\nEnvironment: {}\nScope: {}\n\nIt says they are for (not verified):\n  {}\n\nAllowing releases the values to the agent's process.",
@@ -1119,23 +1112,38 @@ fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&
                     160
                 ),
             );
-            // a protected environment's secrets are approved one release at a time
-            let protected = crate::envs::current().is_some_and(|e| crate::envs::is_protected(&e));
-            Ok(match outside_answer(|| ops::ask_approval(&msg, !protected)) {
-                ops::Approval::Session => {
-                    let mut ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
-                    ok.extend(paths.iter().map(|p| p.to_string()));
-                    true
-                }
-                ops::Approval::Once => true,
-                ops::Approval::Deny => {
-                    set_quiet(policy);
-                    false
-                }
-                ops::Approval::NoAnswer => bail!(ops::NO_ANSWER),
-            })
+            Ok(outside_answer(|| ops::ask_approval(&msg, session_ok)))
+        }
+    })
+}
+
+/// The rules every way of asking shares: entries allowed for the session pass, no asking again
+/// soon after a "no", and never for the session in a protected environment.
+fn approve(policy: &Policy, paths: &[&str], ask: impl FnOnce(bool) -> Result<ops::Approval>) -> Result<bool> {
+    if policy.confirm == Confirm::Off {
+        return Ok(true);
+    }
+    {
+        let ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
+        if paths.iter().all(|p| ok.iter().any(|a| a == p)) {
+            return Ok(true);
         }
     }
+    check_quiet(policy)?;
+    let protected = crate::envs::current().is_some_and(|e| crate::envs::is_protected(&e));
+    Ok(match ask(!protected)? {
+        ops::Approval::Session => {
+            let mut ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
+            ok.extend(paths.iter().map(|p| p.to_string()));
+            true
+        }
+        ops::Approval::Once => true,
+        ops::Approval::Deny => {
+            set_quiet(policy);
+            false
+        }
+        ops::Approval::NoAnswer => bail!(ops::NO_ANSWER),
+    })
 }
 
 /// An agent adding the new entry `path` to protected environment `env`, opened to this session:
@@ -1213,18 +1221,23 @@ fn ask_write(who: &str, env: &str, path: &str) -> Result<bool> {
 }
 
 #[cfg(unix)]
-fn ask(who: &str, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
+fn ask(who: &str, scope: &str, argv: &[String], names: &[&str], session_ok: bool) -> Result<ops::Approval> {
     let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     write!(
         tty,
-        "[pazz broker] {who} wants {} for scope {scope:?} env {:?} to run {:?}. Allow? [y/N] ",
+        "[pazz broker] {who} wants {} for scope {scope:?} env {:?} to run {:?}. Allow? [y/N{}] ",
         names.join(", "),
         crate::envs::current().unwrap_or_else(|| "none".into()),
-        argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>()
+        argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>(),
+        if session_ok { ", a = for this session" } else { "" }
     )?;
     let mut l = String::new();
     BufReader::new(tty).read_line(&mut l)?;
-    Ok(l.trim().eq_ignore_ascii_case("y"))
+    Ok(match l.trim() {
+        a if a.eq_ignore_ascii_case("y") => ops::Approval::Once,
+        a if session_ok && a.eq_ignore_ascii_case("a") => ops::Approval::Session,
+        _ => ops::Approval::Deny,
+    })
 }
 
 /// EPERM, not ENOENT or ECONNREFUSED: the broker is there and the caller's sandbox refuses the socket.
@@ -1372,6 +1385,41 @@ mod tests {
         }
         let path = std::env::join_paths([proj.join(".venv/bin"), PathBuf::from("rel"), sys.clone()]).unwrap();
         assert_eq!(trusted_path(&path, &[proj]), vec![sys]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_approvals_keep_the_quiet_period_and_the_session_list() {
+        let p = Policy {
+            uids: Vec::new(),
+            allow: Vec::new(),
+            confirm: Confirm::Terminal,
+            approved: Default::default(),
+            quiet_until: Default::default(),
+            include_parents: false,
+            envs: Vec::new(),
+            no_hosted: false,
+            held: None,
+            session: None,
+            map: Vec::new(),
+            fixed: None,
+            homes: Vec::new(),
+            vault: None,
+            placeholders: None,
+        };
+        let never = |_| -> Result<ops::Approval> { panic!("asked again") };
+        assert!(!approve(&p, &["a"], |_| Ok(ops::Approval::Deny)).unwrap());
+        let e = approve(&p, &["a"], never).unwrap_err();
+        assert!(e.to_string().contains("declined a moment ago"), "{e}");
+        *p.quiet_until.lock().unwrap() = None;
+        assert!(
+            approve(&p, &["a"], |session_ok| {
+                assert!(session_ok);
+                Ok(ops::Approval::Session)
+            })
+            .unwrap()
+        );
+        assert!(approve(&p, &["a"], never).unwrap());
     }
 }
 

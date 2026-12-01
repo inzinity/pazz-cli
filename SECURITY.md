@@ -201,7 +201,7 @@ What the manifest guarantees:
   - The broker never prompts for passphrases.
   - Requests are capped at 64 KiB, with a 5-second total deadline and a write timeout. Replies are capped at 1 MiB, as through a container's pipe: a larger one is refused with an error (and its placeholders revoked), and clients read no more than that.
   - Every release is logged with the secret names and the command line it was for, never a stored value. A value someone types into a command line does appear there, as it would in shell history.
-  - `--confirm` requires approval on the broker's terminal.
+  - `--confirm` requires approval on the broker's terminal, with the dialog's rules: `a` allows those exact entries for the session (never in a protected environment), and after a no nothing is asked for a minute.
 
 ### Leak guards inside agent sessions (best effort)
 - **Reveal gate.** These commands refuse to run inside an agent session: `show`, `edit`, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.

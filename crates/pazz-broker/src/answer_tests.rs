@@ -403,3 +403,18 @@ fn a_deployment_is_read_only() {
     let r = answer("test", req(&p, "env"), &p).unwrap();
     assert_eq!(r.env[0].0, "API_KEY");
 }
+
+#[test]
+fn every_release_from_a_protected_environment_is_asked_even_of_entries_allowed_for_the_session() {
+    let (_t, p) = broker(Confirm::Dialog, &["prod"]);
+    *p.host.answers.lock().unwrap() = vec![Approval::Session];
+    answer("test", req(&p, "env"), &p).unwrap();
+    // prod runs inherit the shared `api-key` allowed above, and are asked all the same
+    *p.host.answers.lock().unwrap() = vec![Approval::Once];
+    let prod = Req {
+        env: Some("prod".into()),
+        ..req(&p, "env")
+    };
+    answer("test", prod, &p).unwrap();
+    assert!(p.host.answers.lock().unwrap().is_empty(), "not asked");
+}

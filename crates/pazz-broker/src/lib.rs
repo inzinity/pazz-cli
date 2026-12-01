@@ -1132,7 +1132,9 @@ fn approve<H>(
     if policy.confirm == Confirm::Off {
         return Ok(true);
     }
-    {
+    // a protected environment's runs inherit shared entries, which may have been allowed for the
+    // session elsewhere: they are asked all the same
+    if !protected {
         let ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
         if paths.iter().all(|p| ok.iter().any(|a| a == p)) {
             return Ok(true);

@@ -270,6 +270,12 @@ srv.serve_forever()
             .spawn()
             .unwrap(),
     );
-    wait_for(|| port.exists());
+    // Python can take well over wait_for's 10 s to start when the conformance suite starts
+    // dozens of stubs at once on a loaded CI runner.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while !port.exists() {
+        assert!(std::time::Instant::now() < deadline, "the KV stub did not start");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     (stub, fs::read_to_string(port).unwrap())
 }

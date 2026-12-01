@@ -1,0 +1,24 @@
+[package]
+name = "pazz-sandbox-container"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["Stefan Zvonar"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/inzinity/pazz-cli"
+publish = false
+description = "Containers as pazz's boundary: the engine, a dev container's mounts, the relay over the exec pipe and Windows' agent container"
+
+[dependencies]
+pazz-broker = { path = "../pazz-broker" }
+pazz-core = { path = "../pazz-core" }
+anyhow = "1.0.104"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+zeroize = { version = "1.9.1", features = ["serde"] }
+
+# Windows' agent container: its home volume's name, and the image's build context
+[target.'cfg(not(unix))'.dependencies]
+sha2 = "0.11.1"
+tempfile = "3.27.0"
+walkdir = "2.5.0"

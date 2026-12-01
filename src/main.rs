@@ -99,7 +99,7 @@ fn run() -> Result<()> {
     // the relay runs inside a container, and deployments run on machines, without a vault config
     #[cfg(unix)]
     match &cli.cmd {
-        Some(Cmd::Relay { socket }) => return container::relay(socket.clone()),
+        Some(Cmd::Relay { socket }) => return pazz_sandbox_container::relay(socket.clone()),
         Some(Cmd::Deploy {
             cmd:
                 DeployCmd::Serve {
@@ -641,7 +641,7 @@ fn run() -> Result<()> {
             args,
         }) => agent_container::run(
             cx(),
-            agent_container::Tool::Claude,
+            &pazz_agent_claude::Claude,
             &allow_env,
             &allow_protected,
             confirm,
@@ -655,7 +655,7 @@ fn run() -> Result<()> {
             args,
         }) => agent_container::run(
             cx(),
-            agent_container::Tool::Codex,
+            &pazz_agent_codex::Codex,
             &allow_env,
             &allow_protected,
             confirm,

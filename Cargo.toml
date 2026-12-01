@@ -25,6 +25,7 @@ pazz-broker = { path = "crates/pazz-broker" }
 pazz-core = { path = "crates/pazz-core" }
 pazz-pg = { path = "crates/pazz-pg" }
 pazz-proxy = { path = "crates/pazz-proxy" }
+pazz-sandbox-container = { path = "crates/pazz-sandbox-container" }
 pazz-store-age = { path = "crates/pazz-store-age" }
 pazz-store-helper = { path = "crates/pazz-store-helper" }
 age ={ version = "0.12.1", features = ["armor"] }

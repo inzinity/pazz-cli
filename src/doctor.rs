@@ -217,7 +217,7 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
         let engines: Vec<(&str, bool)> = ["podman", "docker"]
             .into_iter()
             .filter(|e| version(e).is_some())
-            .map(|e| (e, crate::container::serving(e)))
+            .map(|e| (e, pazz_sandbox_container::serving(e)))
             .collect();
         match engines.iter().find(|(_, up)| *up) {
             Some((e, _)) => r.ok(&format!(

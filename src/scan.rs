@@ -112,7 +112,7 @@ pub fn scan(cx: &Ctx, o: Opts) -> Result<()> {
     let mut list: Vec<(PathBuf, bool)> = paths.iter().flat_map(|p| files(p)).map(|f| (f, false)).collect();
     if o.agents {
         let home = dirs::home_dir().unwrap_or_default();
-        for d in [".claude/projects", ".codex/sessions"] {
+        for d in crate::agents::ALL.iter().flat_map(|a| a.transcript_dirs()) {
             if home.join(d).is_dir() {
                 list.extend(walk(&home.join(d)).into_iter().map(|f| (f, true)));
             }

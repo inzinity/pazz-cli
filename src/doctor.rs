@@ -172,7 +172,7 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
     #[cfg(unix)]
     match version("claude") {
         Some(ver) => {
-            if crate::launch::claude_version_ok().unwrap_or(false) {
+            if pazz_agent_claude::masking_ok().unwrap_or(false) {
                 r.ok(&format!("Claude Code {ver}: `pazz claude` with host masking"));
             } else {
                 r.warn(&format!(

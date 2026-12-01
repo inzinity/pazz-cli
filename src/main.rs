@@ -2,6 +2,7 @@ mod admin;
 mod agent;
 #[cfg(not(unix))]
 mod agent_container;
+mod agents;
 #[cfg(unix)]
 mod autosync;
 mod broker;
@@ -250,8 +251,8 @@ fn run() -> Result<()> {
                 dotenv::import_via(&sock, &default_env_file(files), force, dry_run)
             }
             // inside a container (or for an agent account): no sandbox to set up, the boundary is here
-            Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
-            Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
+            Some(Cmd::Claude { args, .. }) => launch::run_brokered(&pazz_agent_claude::Claude, &sock, &args),
+            Some(Cmd::Codex { args, .. }) => launch::run_brokered(&pazz_agent_codex::Codex, &sock, &args),
             _ => Err(refused()),
         };
     }
@@ -609,14 +610,28 @@ fn run() -> Result<()> {
             allow_protected,
             confirm,
             args,
-        }) => launch::run(cx(), launch::Kind::Claude, &allow_env, &allow_protected, confirm, &args),
+        }) => launch::run(
+            cx(),
+            &pazz_agent_claude::Claude,
+            &allow_env,
+            &allow_protected,
+            confirm,
+            &args,
+        ),
         #[cfg(unix)]
         Some(Cmd::Codex {
             allow_env,
             allow_protected,
             confirm,
             args,
-        }) => launch::run(cx(), launch::Kind::Codex, &allow_env, &allow_protected, confirm, &args),
+        }) => launch::run(
+            cx(),
+            &pazz_agent_codex::Codex,
+            &allow_env,
+            &allow_protected,
+            confirm,
+            &args,
+        ),
         // Windows has no sandbox for an agent: it runs in a container that mounts only the project
         #[cfg(not(unix))]
         Some(Cmd::Claude {

@@ -71,7 +71,8 @@ pub const SIGNERS: &str = ".pazz-signers";
 pub const PROTECTED: &str = ".pazz-protected";
 
 /// Secrets are small; refuse anything big a hostile remote might plant to exhaust memory.
-const MAX_SECRET_FILE: u64 = 1 << 20;
+pub const MAX_SECRET_FILE: u64 = 1 << 20;
+pub const MAX_META_FILE: u64 = 64 << 10;
 
 pub fn file(g: &AgeGit, path: &str) -> PathBuf {
     store_dir(g).join(format!("{path}.age"))
@@ -83,7 +84,7 @@ pub fn meta_file(g: &AgeGit, path: &str) -> PathBuf {
 
 fn meta_bytes(g: &AgeGit, path: &str) -> Result<Vec<u8>> {
     match fs::symlink_metadata(meta_file(g, path)) {
-        Ok(_) => read_capped(g, &meta_file(g, path), 64 << 10),
+        Ok(_) => read_capped(g, &meta_file(g, path), MAX_META_FILE),
         Err(_) => Ok(Vec::new()),
     }
 }
@@ -193,7 +194,7 @@ pub fn remove_many(g: &AgeGit, paths: &[String]) -> Result<()> {
 pub fn reseal_from_disk(g: &AgeGit) -> Result<()> {
     let cur = manifest::load_for_reseal(g).unwrap_or_default();
     let mut m = manifest::Manifest {
-        clock: manifest::merge_clocks(&cur.clock, &manifest::acked(g)),
+        clock: manifest::merge_clocks(&cur.clock, &manifest::acked(g)?),
         vault: cur.vault,
         window: cur.window,
         ..Default::default()

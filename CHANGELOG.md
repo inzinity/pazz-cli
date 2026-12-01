@@ -27,6 +27,12 @@ Nothing to do by hand, and sidecars, containers and agents can be upgraded in an
 - Equal version clocks with different entries (two machines sharing a `device.id`) merge as concurrent edits instead of failing as tampering; a deployment's refresh refuses them (P7).
 - Signed states expire after the vault's window (14 days by default; `pazz trust window`). Deployments refuse to start from an expired state (`pazz deploy serve --allow-expired` for an emergency, by a person, logged); a running sidecar keeps serving and refuses a newer expired state. Any sync that can sign re-signs a state past half its window, so autosync keeps the vault fresh; `status`, `doctor`, `sync` and sidecars warn under 3 days left (P11).
 - Deployment tokens are `pazzdeploy2_` with the vault id and, for a vault in format 2, a refusal of format 1 states; `pazzdeploy1_` tokens are still accepted (P9).
+- Sync refuses a remote that deletes a signed trust file (such as the wrapped key `.identity.age`) instead of signing the deletion.
+- A deployment's refresh keeps the last good checkout when the fetched files don't match the fetched manifest, instead of moving to them and refusing every request.
+- A damaged `manifest.acked` or `vault.id` is an error with how to recover, instead of silently resetting rollback and vault-id protection; a missing one is still first use.
+- `pazz history --restore` checks the size of the old files before reading them, like every other read of remote-controlled files.
+- Adding the merge-driver lines to `.gitattributes` re-signs a format 2 manifest along with the pin, so the vault stays loadable.
+- Sealing refuses a device clock at its maximum instead of wrapping to 0.
 - Test vectors for the signing key, a manifest signature and the trust digest (with the collision the old digest allowed) in `tests/vectors/`, and a vault made by the previous release in `tests/fixtures/format1/`.
 - Signed metadata that doesn't parse is an error, not empty metadata: read as empty, a host-tagged secret went to agents as its value instead of a placeholder, and a tag wrote it back without its hosts.
 - `pazz run` loads a setting kept with `pazz set --force`, instead of refusing it as it did, which made `--force` pointless; the exact name and value are remembered on this machine. Host names such as `s08ae.syd6.example.net` no longer read as random tokens.

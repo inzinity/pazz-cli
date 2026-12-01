@@ -554,6 +554,17 @@ fn git_bytes(cx: &Ctx, args: &[&str]) -> Result<Vec<u8>> {
     Ok(o.stdout)
 }
 
+/// A file at a revision, if it has one; size-checked before reading, as the remote controls it.
+fn git_blob(cx: &Ctx, spec: &str, cap: u64) -> Result<Option<Vec<u8>>> {
+    let Ok(size) = git_out(cx, &["cat-file", "-s", spec]) else {
+        return Ok(None);
+    };
+    if size.trim().parse::<u64>().unwrap_or(u64::MAX) > cap {
+        bail!("{} is too large", pazz_core::clean(spec));
+    }
+    git_bytes(cx, &["show", spec]).map(Some)
+}
+
 fn entry_path(cx: &Ctx, name: &str) -> Result<String> {
     crate::ops::scoped(cx, store::resolve_any(cx, name).or_else(|_| store::target(cx, name))?)
 }
@@ -592,8 +603,9 @@ pub fn restore(cx: &Ctx, name: &str, rev: &str) -> Result<()> {
         bail!("not a commit: {}", pazz_core::clean(rev));
     }
     let p = entry_path(cx, name)?;
-    let ct = git_bytes(cx, &["show", &format!("{rev}:{p}.age")]).context("that commit has no such secret")?;
-    let meta = git_bytes(cx, &["show", &format!("{rev}:{p}.meta")]).unwrap_or_default();
+    let ct = git_blob(cx, &format!("{rev}:{p}.age"), pazz_store_age::MAX_SECRET_FILE)?
+        .context("that commit has no such secret")?;
+    let meta = git_blob(cx, &format!("{rev}:{p}.meta"), pazz_store_age::MAX_META_FILE)?.unwrap_or_default();
     let m = manifest_at(cx, rev)?.context("that commit has no signed manifest")?;
     if m.entries.get(&p) != Some(&manifest::entry_hash(&ct, &meta)) {
         bail!(

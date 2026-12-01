@@ -104,7 +104,8 @@ Frozen as documented in `docs/backends.md#writing-a-helper`. Existing helpers MU
 | Rule | Value |
 |---|---|
 | Invocation | absolute path from config; `args` from config; never resolved on `PATH` at call time |
-| Environment | `PAZZ_BACKEND_PROTOCOL=1` added; otherwise the invoking user's environment, with the broker's served directories removed from `PATH` (`src/broker.rs:209`) |
+| Environment | the invoking user's environment, with the broker's served directories removed from `PATH` (`src/broker.rs:209`), minus every `PAZZ_*` variable and every agent marker (`AI_AGENT` and each adapter's `session_markers`), plus `PAZZ_BACKEND_PROTOCOL=1`. *Fixed: the helper used to inherit them, so it could tell an agent from a person (1.4). Not an allow-list: signing in is the helper's job and may use any variable (`OP_*`, a cloud's workload identity)* |
+| Working directory | the user's home directory, whatever pazz's own. *Fixed: it used to be the caller's (1.4)* |
 | Windows non-`.exe` | `%SystemRoot%\py.exe` or per-user launcher by absolute path, never `PATH` |
 | Requests per process | exactly one |
 | stdin | one JSON object + `\n`, then closed |
@@ -113,7 +114,7 @@ Frozen as documented in `docs/backends.md#writing-a-helper`. Existing helpers MU
 | Deadline | 120 s, then the whole group is killed |
 | Leftover children | 2 s grace after exit, then group killed |
 | Pin | the helper file's sha256 must match `sha256` in config before each run (6.2) |
-| Failure | non-zero exit, or stdout not JSON, or required field missing |
+| Failure | non-zero exit, or stdout not JSON, or required field missing; a `private_paths` entry that is neither absolute nor `~/…` (*fixed*: it used to be dropped silently, leaving that path readable in sessions) |
 
 **Messages** (JSON Schema-ish; `?` = optional, unknown fields MUST be ignored by both sides):
 
@@ -146,7 +147,7 @@ Versioning:
 | A store plugin MUST NOT be given | Why |
 |---|---|
 | the age identity, unlock socket, other vaults' config | not its vault |
-| caller identity, agent/human flag, cwd, argv, scope, environment allow-list, protected-env list | policy is core's; a store that knows "this is an agent" could be built to treat it differently |
+| caller identity, agent/human flag, cwd, argv, scope, environment allow-list, protected-env list | policy is core's; a store that knows "this is an agent" could be built to treat it differently. *Fixed: a helper used to inherit the caller's agent markers, `PAZZ_*` variables and working directory (1.3)* |
 | values of other vaults or other names than requested | |
 
 | A store plugin MUST NOT be able to | Enforced by |
@@ -231,7 +232,7 @@ pub trait Sandbox {
 ### 2.3 MUST / MUST NOT
 
 - A sandbox MUST deny read and write of every `plan.deny` path, deny write of `plan.readonly` and the socket directory, and allow exactly one pazz socket.
-- A sandbox MUST be configured to fail if it can't start (`failIfUnavailable: true`, `allowUnsandboxedCommands: false` `src/launch.rs:636-637`); an impl that can't guarantee this MUST NOT be selectable.
+- A sandbox MUST be configured to fail if it can't start (`failIfUnavailable: true`, `allowUnsandboxedCommands: false` `src/launch.rs:636-637`); an impl that can't guarantee this MUST NOT be selectable. *Open: codex-native can't; Codex 0.159 has no counterpart to `failIfUnavailable`, so it relies on Codex's own behaviour when its sandbox can't start (threat-model Q11, SECURITY.md known limitations).*
 - A sandbox MUST NOT receive values, except `held` values for `native_credentials` (they go into the agent's own process, outside its command sandbox, `src/launch.rs:1018-1022`).
 - A sandbox MUST NOT decide scope, environments, approvals or which secrets are held; it gets the `Plan`.
 - Project files MUST NOT widen a sandbox without a terminal prompt (`check_project`).

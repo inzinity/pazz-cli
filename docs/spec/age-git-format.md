@@ -1,6 +1,6 @@
 # pazz git vault format (age-git), draft for freeze
 
-Status: DRAFT. Describes format 1 as implemented at `ddf0de0` (main), and format 2 (proposals P1–P4, P7, P9, P11 of §17) as implemented on branch `feat/format-v2`. Section 16 lists weaknesses and which format 2 closes; section 17 records the proposals, those implemented and those still open. Citations are `file:line` at `ddf0de0` unless they name a format 2 function.
+Status: DRAFT. Describes format 1 as implemented at `ddf0de0` (main), and format 2 (proposals P1–P4, P7, P9, P11 of §17) as implemented on `main` (PR #50). Section 16 lists weaknesses and which format 2 closes; section 17 records the proposals, those implemented and those still open. Citations are `file:line` at `ddf0de0` unless they name a format 2 function.
 
 Key words MUST, MUST NOT, SHOULD, MAY are as in RFC 2119. "pazz" means the reference implementation. A **reader** decrypts entries. A **verifier** checks a checkout against signatures, the trust pin and rollback state. A **writer** changes the vault and re-signs it.
 

@@ -352,8 +352,9 @@ pub fn prefetch_meta(paths: &[String]) -> Result<()> {
         let m = &v["meta"][p.as_str()];
         // no entry means no metadata; anything else must parse, or a tagged secret reads as untagged
         if !m.is_null() {
-            serde_json::from_value::<Meta>(m.clone())
+            let meta = serde_json::from_value::<Meta>(m.clone())
                 .with_context(|| format!("the store's metadata for {} is malformed", crate::guard::clean(p)))?;
+            crate::store::check_hosts(&meta)?;
         }
         got.push((p.clone(), m.clone()));
     }
@@ -615,7 +616,7 @@ mod vault_kv {
         }
     }
 
-    const META: [&str; 5] = ["keywords", "description", "hosts", "expires", "exposed"];
+    const META: [&str; 6] = ["keywords", "description", "hosts", "reach", "expires", "exposed"];
 
     pub fn handle(args: &[String], req: &Value) -> Result<Value> {
         let op = req["op"].as_str().unwrap_or("");
@@ -691,6 +692,7 @@ mod vault_kv {
                             "keywords": list("keywords"),
                             "description": field("description"),
                             "hosts": list("hosts"),
+                            "reach": list("reach"),
                             "expires": field("expires"),
                             "exposed": field("exposed"),
                         }),

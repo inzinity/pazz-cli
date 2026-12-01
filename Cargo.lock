@@ -1323,13 +1323,15 @@ dependencies = [
  "interprocess",
  "libc",
  "memchr",
+ "pazz-agent-claude",
+ "pazz-agent-codex",
  "pazz-broker",
  "pazz-core",
  "pazz-pg",
  "pazz-proxy",
+ "pazz-sandbox-container",
  "pazz-store-age",
  "pazz-store-helper",
- "rand 0.10.4",
  "rcgen",
  "rpassword",
  "serde",
@@ -1340,6 +1342,28 @@ dependencies = [
  "toml_edit",
  "walkdir",
  "zeroize",
+]
+
+[[package]]
+name = "pazz-agent-claude"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "pazz-core",
+ "rand 0.10.4",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-agent-codex"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "pazz-core",
+ "toml 1.2.2+spec-1.1.0",
 ]
 
 [[package]]
@@ -1398,6 +1422,21 @@ dependencies = [
  "serde_json",
  "tempfile",
  "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-sandbox-container"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pazz-broker",
+ "pazz-core",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "walkdir",
  "zeroize",
 ]
 

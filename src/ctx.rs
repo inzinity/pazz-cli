@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 /// Who runs this process, decided once at its start. A broker's requests carry their own caller.
 pub fn caller() -> Caller {
     static CALLER: OnceLock<Caller> = OnceLock::new();
-    *CALLER.get_or_init(Caller::direct)
+    *CALLER.get_or_init(|| Caller::direct(&crate::agents::markers()))
 }
 
 pub struct Ctx {

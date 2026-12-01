@@ -1,0 +1,6 @@
+-c
+developer_instructions="## Secrets\nUse `pazz run`; \"quoted\" and a \\ backslash.\n"
+-c
+hooks.PreToolUse=[{matcher="*", hooks=[{type="command", command="'/usr/local/bin/pazz' hook"}]}]
+-c
+hooks.UserPromptSubmit=[{hooks=[{type="command", command="'/usr/local/bin/pazz' hook"}]}]

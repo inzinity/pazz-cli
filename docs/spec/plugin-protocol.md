@@ -224,6 +224,8 @@ pub trait Sandbox {
 }
 ```
 
+*Done (step 10): `crates/pazz-core/src/agent.rs` (`Plan`, `Held`, `Launch`, `NativeCredentials`, `Finding`, `Sandbox`), implemented by `pazz_agent_claude::Claude` (`claude-native`) and `pazz_agent_codex::Codex` (`codex-native`); `launch::run` builds the plan. Differences from the draft: `Plan` has no `deny_env` (the root removes a store's private variables from the returned command, as before), `env` is the default environment only (`PAZZ_BROKER` comes from `broker_socket`, `PAZZ_AGENT` is set by the root on every launch), `allowed_domains` is an `Option` (`None` leaves the network alone) and `config_file` says where the root writes the config the sandbox returns, with private permissions; `launch` returns `Launch { command, config }` and the root's `Session` removes the file, so there is no `Cleanup`. `check_project` reports `Finding`s (opens, allows these paths, runs, widens) to a callback in file order and the root refuses or asks (`launch::check_config`), so no sandbox decides. `supports`/`available` were left out (one sandbox per agent, picked by platform in `main`); `takes_grants` (only Claude Code's renders grants) and `note` (Claude Code's Linux socket warning) were added. The container sandbox (`crates/pazz-sandbox-container`) does not implement `Sandbox`: it never takes a plan, as it mounts only the project and runs `pazz <agent>` inside, which ends in `run_brokered`; its own check (the project must not hold home, the config or a store) stays in the root (`agent_container::check_project`).*
+
 ### 2.3 MUST / MUST NOT
 
 - A sandbox MUST deny read and write of every `plan.deny` path, deny write of `plan.readonly` and the socket directory, and allow exactly one pazz socket.
@@ -337,6 +339,8 @@ pub trait Agent {
 ```
 
 Instructions and hook wiring are rendered by the agent's native sandbox (`launch`), because the format is the sandbox's config file. The container sandbox runs `pazz <agent>` inside, which ends in `run_brokered`.
+
+*Done (step 10): `pazz_core::agent::Agent`, implemented by `pazz_agent_claude::Claude` and `pazz_agent_codex::Codex`; `src/agents.rs` lists them. Differences from the draft: `check_args` became `refused_flags` and `refused_value` (what the agent's flags mean), and the core's `pazz_core::agent::check_args` parses the args and refuses; `after_exit` became `pin` (a new conversation gets an id so the resume names it), `one_shot`, `resume_args` and `saved`, as the root's resume after new grants needs them too; `product` names the agent in messages, `version` reads `--version` (default method, checked against `NativeCredentials::min_version`), and `brokered` renders the hook, instructions and pre-approved commands where the boundary is someone else's (`launch::run_brokered`). Markers: the core keeps only `GENERIC_MARKERS` (`AI_AGENT`, `PAZZ_AGENT`); `Caller::direct` and the hook's `unset` check take the union with every adapter's `session_markers` (`agents::markers`). `pazz scan --agents` reads `transcript_dirs` (A4).*
 
 ### 4.3 MUST / MUST NOT
 
@@ -503,9 +507,9 @@ Covered today by `tests/broker.rs`, `tests/launch.rs:347,946,1452`, `scripts/e2e
 | `pazz-proxy` | `Relay` trait, `Registry`, pools, HTTP/TLS client, gateway relay (`Http`), `pazz run` local port | core |
 | `pazz-pg` | Postgres relay | core, proxy (`Relay`, `Registry`, `tcp_connect`) |
 | `pazz-broker` | server, peer checks, `answer`, `release`, approvals, audit log. *Done (step 9): stores, the user's config and dialogs come through `Host`/`Vault`, implemented by the bin; the relays are linked in (one list, as in step 7), not injected; `pazz broker`'s start-up and the client stay in the bin, see 8.3* | core, proxy, pg |
-| `pazz-agent-claude` | `Agent` + `claude-native` `Sandbox` (settings JSON, native credentials) | core |
-| `pazz-agent-codex` | `Agent` + `codex-native` `Sandbox` | core |
-| `pazz-sandbox-container` | engine pick, agent container, `pazz container`, `pazz relay` | core, broker |
+| `pazz-agent-claude` | `Agent` + `claude-native` `Sandbox` (settings JSON, native credentials). *Done (step 10)* | core |
+| `pazz-agent-codex` | `Agent` + `codex-native` `Sandbox`. *Done (step 10)* | core |
+| `pazz-sandbox-container` | engine pick, agent container, `pazz container`, `pazz relay`. *Done (step 10): the engine, finding a dev container and its mounts, the exec pipe (`serve`), `pazz relay`, and Windows' agent container (image, mounts, run, removal); `pazz container`'s start-up (unlocking, its `Policy`, the summary, background serving) and the agent container's project check stay in the bin* | core, broker |
 | `pazz` (bin) | CLI, commands, wiring/selection, launch orchestration, deploy, project tools | all |
 
 Claude/Codex sandbox and agent stay in one crate each: both render into one config (settings JSON / `-c` list). A separate `pazz-sandbox-claude` would split one file across crates.
@@ -523,16 +527,16 @@ Claude/Codex sandbox and agent stay in one crate each: both render into one conf
 | `backend.rs` | *done:* store-helper; agent write rules → core (step 5) | Store | `refuse` stays in bin (`store::refuse`) |
 | `vault.rs` | core (config types, bind, scope), bin (load/save) | — | `CURRENT` global removed (step 4) |
 | `envs.rs`, `session.rs`, `grants.rs` | core | — | |
-| `guard.rs` | core (rules, `clean`, `check_text`, `hook`), agent crates (`AGENT_ENV` entries) | Agent | `AGENT_DOC` stays core: one text |
+| `guard.rs` | core (rules, `clean`, `check_text`, `hook`), agent crates (`AGENT_ENV` entries) | Agent | `AGENT_DOC` stays core: one text. *Done (step 10) for the markers: `AGENT_ENV` is gone, each adapter has its own (`session_markers`), the core the generic ones; the rules and hook are still in the bin, the text reaches the sandbox through `Plan::instructions`* |
 | `runner.rs` | core (masking, scope entries), bin (`exec`) | — | env injection is not a seam |
 | `proxy/mod.rs` | *done:* proxy (`Relay`, `Registry`, pools, `Http`); `Placeholder` was already core | Relay | `Registry::issue` lost its `pg::is_url` call: relay `extra()` |
 | `proxy/gateway.rs`, `local.rs`, `http.rs` | *done:* proxy | Relay | |
 | `pg.rs` | *done:* pg | Relay | |
 | `broker.rs` | *done:* broker; `Req`/`Resp` → core; `client*` → bin | Host | the bin keeps `broker::Cli` (the `Host`, and `Vault` for `Ctx`), `pazz broker`'s start-up (flags to `Policy`, the session watchdog that locks the vault) and `worktree_homes` |
 | `peer.rs` | *done:* broker | — | the unlock agent uses `pazz_broker::peer::sandboxed` |
-| `launch.rs` | bin (orchestration, `Plan`, broker start, `Session`); `claude_settings`, `check_claude_settings`, `CLAUDE_MASKING`, resume → agent-claude; `codex_args`, `check_codex_config` → agent-codex | Sandbox, Agent | |
-| `agent_container.rs`, `container.rs` | sandbox-container | Sandbox | |
-| `scan.rs` | bin, dirs from `Agent::transcript_dirs` | Agent | |
+| `launch.rs` | bin (orchestration, `Plan`, broker start, `Session`); `claude_settings`, `check_claude_settings`, `CLAUDE_MASKING`, resume → agent-claude; `codex_args`, `check_codex_config` → agent-codex | Sandbox, Agent | *Done (step 10): `launch.rs` keeps the plan, the broker start, `Session`, the refusals (`check_config`) and the resume loop; the settings, `MASKING`, conversation pinning and the settings-file walk are in `pazz-agent-claude`, the `-c` overrides and the `.codex/config.toml` walk in `pazz-agent-codex`* |
+| `agent_container.rs`, `container.rs` | sandbox-container | Sandbox | *Done (step 10), see 8.1* |
+| `scan.rs` | bin, dirs from `Agent::transcript_dirs` | Agent | *Done (step 10)* |
 | `deploy.rs` | bin | Host | age-only; sidecar = broker fixed mode; its checkout lock is `pazz_broker::CHECKOUT`, its token check `Host::still_serving` |
 | `cli.rs`, `main.rs`, `ops.rs`, `admin.rs`, `doctor.rs`, `dotenv.rs`, `settings.rs`, `needs.rs`, `push.rs` | bin | — | |
 
@@ -551,7 +555,7 @@ Each step is one PR; `scripts/ci.sh` and the e2e scripts touching that area stay
 | 7 | *Done: `crates/pazz-proxy` and `crates/pazz-pg`, the `Relay` trait (3.2), broker dispatch by `op()`; R6 now has unit tests on `Registry::issue_all`. Two crates, not one (open question 8).* Extract `pazz-proxy`, then `pazz-pg`; introduce `Relay`; broker dispatch by `op()` | R*, `e2e-postgres.sh` |
 | 8 | *Done: `crates/pazz-store-helper` (the protocol v1 runner with its process rules and the built-in Vault/OpenBao client, as `Helper`) and `crates/pazz-store-age` (crypto, manifest, trust, the vault's git, `AgeGit` as a `Store`). `AgeGit` owns the manifest cache and vault lock that were on the context; it gets its key through a `Keys` trait the bin implements (local key, unlock agent, passphrase), so the crate never prompts. Sync, history and trust stay functions on `AgeGit`, not the trait. The unlock agent and autosync stay in the bin (8.2). `pazz-store-helper` depends on `pazz-proxy` for its HTTP client (open question 8). `fast-kdf` is forwarded to `pazz-store-age`; the bin keeps its own `release_builds_use_the_full_work_factor` test against the store it links.* Extract `pazz-store-helper`, then `pazz-store-age` | S*, `e2e-backend.sh`, `e2e-sync.sh`, `interop.rs` |
 | 9 | *Done: `crates/pazz-broker` holds `Policy`, `answer` (and the deployment's `answer_fixed`), `release`, approvals with the quiet period and session allow-list, the socket server (`serve_connections`, request framing, peer uid, session binding, `peer.rs`), tunnel dispatch to the relays and the request log. It depends on core, proxy and pg only; what it needs from the bin is two traits: `Host` (open a request's vault, a directory's scope, the deployment still valid, `pazz.toml` reviewed, the value and approval dialogs, grants) and `Vault` (one request's reads and writes, as the CLI does them). The bin implements both (`broker::Cli`, `Ctx`). Pure helpers both sides use moved to core (`env_name`, `select`, `dialog_text`, `random_value`, `check_meta`, `Meta::warnings`/`describe`/`matches`). `pazz broker`'s start-up, the client, `pazz container`/`pazz relay` and the deployment sidecar stay in the bin: they are transports and launchers that call into the crate. No protocol change.* Extract `pazz-broker` | `tests/broker.rs`, `tests/audit.rs` |
-| 10 | `Agent` + `Sandbox` traits in `launch.rs`; then `pazz-agent-claude`, `pazz-agent-codex`, `pazz-sandbox-container` | X*, A*, `e2e-agents.sh`, `e2e-container.sh/.ps1` |
+| 10 | *Done: `pazz_core::agent` (`Agent`, `Sandbox`, `Plan`, `Finding`, `check_args`), `crates/pazz-agent-claude` and `crates/pazz-agent-codex` (each the adapter and its native sandbox, as 8.1 says: one config per agent), `crates/pazz-sandbox-container` (engine, mounts, exec pipe, relay, Windows' agent container). Policy stays in core and bin: what goes into the plan, refusing flags and project settings, asking. Golden files in each agent crate pin the rendered Claude Code settings and Codex overrides byte for byte against what the bin produced before the move. Differences from the traits drafted in 2.2 and 4.2 are noted there.* `Agent` + `Sandbox` traits in `launch.rs`; then `pazz-agent-claude`, `pazz-agent-codex`, `pazz-sandbox-container` | X*, A*, `e2e-agents.sh`, `e2e-container.sh/.ps1` |
 | 11 | Helper `sha256` pinning; `hello.kind` accepted | S20, docs/backends.md update |
 
 Steps 7–9 are independent of 10 once 6 lands.
@@ -583,7 +587,7 @@ Steps 7–9 are independent of 10 once 6 lands.
 3. ~~Linux + Claude Code only warns~~ Decided (2026-12-01): keep the warning. Nothing is released less safely; the broker is just unreachable, and refusing would push users to plain `claude`. "Refuse rather than degrade" applies when a protection would be lost, not when a feature is.
 4. **Hash pinning vs interpreters.** Pinning `pazz-backend-1password` doesn't pin `python3` or `op`. Pin the resolved interpreter path too, or accept and document? Also: should brew/contrib upgrades re-prompt every time (friction) — maybe ship known hashes for T1 helpers in the release?
 5. **Persistent helpers.** Himitsu's 120 req/min limit and 1Password's per-process prompts may push for a long-lived helper per broker. If adopted: `hello.persistent:true`, newline-delimited requests, same limits per request. Wait for a measured problem?
-6. **Where does `AGENT_DOC` live** once `Agent` exists — one core text (current) or per-agent? Today the text is identical for both.
+6. **Where does `AGENT_DOC` live** once `Agent` exists — one core text (current) or per-agent? Today the text is identical for both. *Step 10 kept one text: the bin passes it in `Plan::instructions` and to `Agent::brokered`.*
 7. **`Caps.history`**: agents may overwrite in a git vault but not in a store. Is "has history" the right predicate, or should overwrite be refused for agents everywhere for uniformity?
 8. *Decided (step 7): two crates. `pazz-pg` uses only `tcp_connect`, `Registry`, `Pool` and `Relay` from `pazz-proxy`; everything else in it (startup parsing, SCRAM, its own TLS policy per `sslmode`) is its own, so one crate would join two protocols that share nothing else. The local port's first-byte sniff names the `pg` op, which is wire, not code.* **Crate count.** `pazz-proxy` + `pazz-pg` could be one `pazz-relay` crate; `pazz-store-helper` pulls `pazz-proxy` only for the HTTP client used by vault-kv. Split HTTP client into core-free `pazz-http`, or accept the edge?
 9. ~~**Global state (step 4)**: before or after the workspace move?~~ Done before it: `ctx::Ctx`.

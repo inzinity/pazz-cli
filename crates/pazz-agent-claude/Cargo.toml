@@ -1,0 +1,20 @@
+[package]
+name = "pazz-agent-claude"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["Stefan Zvonar"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/inzinity/pazz-cli"
+publish = false
+description = "Claude Code for pazz: its flags, transcripts and resume, and its sandbox settings rendered from pazz's plan"
+
+[dependencies]
+pazz-core = { path = "../pazz-core" }
+anyhow = "1.0.104"
+dirs = "7.0.0"
+rand = "0.10.3"
+serde_json = "1.0.154"
+
+[dev-dependencies]
+zeroize = "1.9.1"

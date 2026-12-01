@@ -3,15 +3,9 @@
 use anyhow::{Result, bail};
 use std::io::IsTerminal;
 
-/// Variables coding agents set in the processes they start.
-pub const AGENT_ENV: &[&str] = &[
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "AI_AGENT",
-    "CODEX_SANDBOX",
-    "CODEX_SANDBOX_NETWORK_DISABLED",
-    "PAZZ_AGENT",
-];
+/// Variables that mark an agent whatever it is; each agent adapter adds its own
+/// (`Agent::session_markers`).
+pub const GENERIC_MARKERS: &[&str] = &["AI_AGENT", "PAZZ_AGENT"];
 
 /// Who a command or a broker request is for (core-policy §2, "Caller class"). Decided once: at
 /// the start of a command from its environment, or by the broker from how it was started.
@@ -33,8 +27,8 @@ pub enum Caller {
 impl Caller {
     /// A direct caller: the person, or an agent its markers give away. Markers are best effort (an
     /// agent can unset them), so they only ever narrow what a direct caller may do.
-    pub fn direct() -> Caller {
-        let marked = AGENT_ENV
+    pub fn direct(markers: &[&str]) -> Caller {
+        let marked = markers
             .iter()
             .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0"));
         if marked { Caller::PlainAgent } else { Caller::Human }

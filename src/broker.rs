@@ -280,21 +280,22 @@ fn connect_hint(e: &std::io::Error) -> &'static str {
 }
 
 #[cfg(unix)]
-pub(crate) fn call(sock: &Path, req: &Req) -> Result<Resp> {
+pub(crate) fn call(sock: &Path, req: Req) -> Result<Resp> {
     Ok(call_open(sock, req)?.0)
 }
 
 /// A request whose connection stays open: the broker revokes the placeholders it answered with
 /// when this end closes.
 #[cfg(unix)]
-fn call_open(sock: &Path, req: &Req) -> Result<(Resp, UnixStream)> {
+fn call_open(sock: &Path, mut req: Req) -> Result<(Resp, UnixStream)> {
     use anyhow::{Context, bail};
     use pazz_broker::MAX_RESPONSE;
     let mut s = UnixStream::connect(sock).map_err(|e| {
         let hint = connect_hint(&e);
         anyhow::Error::new(e).context(format!("cannot reach the pazz broker at {}{hint}", sock.display()))
     })?;
-    let mut line = Zeroizing::new(serde_json::to_string(req)?);
+    req.version = Some(pazz_core::VERSION);
+    let mut line = Zeroizing::new(serde_json::to_string(&req)?);
     line.push('\n');
     // a broker that refuses us answers with the reason and closes without reading the request,
     // so a failed write still leaves that reason to read
@@ -312,7 +313,9 @@ fn call_open(sock: &Path, req: &Req) -> Result<(Resp, UnixStream)> {
         }
     };
     if !r.ok {
-        bail!("broker: {}", r.err);
+        // a broker before v1 sends no code
+        let code = r.code.unwrap_or(pazz_core::Code::Internal);
+        return Err(pazz_core::Coded(code, format!("broker: {}", r.err)).into());
     }
     Ok((r, s))
 }
@@ -323,7 +326,7 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
     let req_only_empty = only.is_empty();
     let (r, held) = call_open(
         sock,
-        &Req {
+        Req {
             op: "env".into(),
             cwd: std::env::current_dir()?,
             argv: cmd.to_vec(),
@@ -378,7 +381,7 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
 pub fn client(sock: &Path, mut req: Req) -> Result<()> {
     req.cwd = std::env::current_dir()?;
     req.env = req.env.filter(|e| e != "none");
-    for n in call(sock, &req)?.names {
+    for n in call(sock, req)?.names {
         println!("{}", pazz_core::clean(&n));
     }
     Ok(())

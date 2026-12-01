@@ -418,6 +418,30 @@ fn a_container_cannot_probe_host_paths() {
     );
 }
 
+#[test]
+fn the_relay_carries_the_protocol_version_and_error_codes() {
+    let e = seeded();
+    let h = serve(&e, None);
+    use std::io::{BufRead, BufReader, Write};
+    let ask = |line: &str| {
+        let mut s = std::os::unix::net::UnixStream::connect(&h.sock).unwrap();
+        s.write_all(format!("{line}\n").as_bytes()).unwrap();
+        let mut out = String::new();
+        BufReader::new(s).read_line(&mut out).unwrap();
+        out
+    };
+    let ws = e.dir("ws/app").display().to_string();
+    let r = ask(r#"{"op":"hello","version":1}"#);
+    assert!(r.contains(r#""ok":true,"version":1"#), "{r}");
+    let r = ask(&format!(r#"{{"op":"ls","version":2,"cwd":"{ws}"}}"#));
+    assert!(r.contains(r#""code":"unsupported_version""#), "{r}");
+    let r = ask(&format!(r#"{{"op":"info","version":1,"cwd":"{ws}","name":"missing"}}"#));
+    assert!(r.contains(r#""code":"not_found""#), "{r}");
+    // refused by the relay itself, before the host sees it
+    let r = ask("not json");
+    assert!(r.contains(r#""code":"bad_request""#), "{r}");
+}
+
 /// A one-off engine: `ps` lists `ids`, the container mounts `source` at ws/app, `exec` runs `exec`.
 fn odd_engine(e: &Env, ids: &str, source: &Path, exec: &str) -> PathBuf {
     let p = e.dir("enginebin/odd-engine");

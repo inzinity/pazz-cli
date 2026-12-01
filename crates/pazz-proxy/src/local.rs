@@ -197,6 +197,7 @@ pub(super) fn open_broker(sock: &Path, op: &str) -> Result<UnixStream> {
     let mut b = UnixStream::connect(sock)?;
     let req = pazz_core::Req {
         op: op.into(),
+        version: Some(pazz_core::VERSION),
         cwd: std::env::current_dir()?,
         ..Default::default()
     };

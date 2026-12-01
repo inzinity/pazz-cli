@@ -215,7 +215,7 @@ pub fn import_via(sock: &Path, files: &[std::path::PathBuf], force: bool, dry: b
         for (k, v) in pairs {
             let r = crate::broker::call(
                 sock,
-                &pazz_core::Req {
+                pazz_core::Req {
                     op: "insert".into(),
                     cwd: std::env::current_dir()?,
                     name: secret_name(&k),
@@ -228,7 +228,7 @@ pub fn import_via(sock: &Path, files: &[std::path::PathBuf], force: bool, dry: b
             match r {
                 Ok(r) => done.extend(r.names.iter().map(|n| n.trim_start_matches("stored ").to_string())),
                 // like a local import: keep what's there, carry on with the rest
-                Err(e) if !force && format!("{e:#}").contains("exists") => skipped.push(secret_name(&k)),
+                Err(e) if !force && pazz_core::Code::of(&e) == pazz_core::Code::Exists => skipped.push(secret_name(&k)),
                 Err(e) => return Err(e),
             }
         }

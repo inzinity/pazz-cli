@@ -9,6 +9,7 @@ use crate::cli::{AllowCmd, Lifetime};
 use crate::ops;
 use crate::vault::{self, Config, Grant};
 use anyhow::{Result, bail};
+use pazz_core::{Code, Coded};
 use std::path::{Path, PathBuf};
 
 pub const HOST: &str = "host";
@@ -259,8 +260,8 @@ pub fn request(project: &Path, words: &[String], why: Option<&str>) -> Result<St
         expiry(None),
     );
     match ops::ask_choice(&msg, "Allow for this project", None) {
-        pazz_broker::Approval::Deny => bail!("the user declined"),
-        pazz_broker::Approval::NoAnswer => bail!(pazz_broker::NO_ANSWER),
+        pazz_broker::Approval::Deny => Err(Coded(Code::Declined, "the user declined".into()).into()),
+        pazz_broker::Approval::NoAnswer => Err(Coded(Code::NoAnswer, pazz_broker::NO_ANSWER.into()).into()),
         _ => {
             // read again: the dialog can stay open for minutes, and the config may have changed
             let mut cfg = load()?;

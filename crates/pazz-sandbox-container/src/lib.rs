@@ -15,6 +15,7 @@ pub mod agent;
 
 use anyhow::{Context, Result, bail};
 use pazz_broker::{Host, Policy};
+use pazz_core::Code;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -240,11 +241,7 @@ pub fn serve<H: Host>(
     who: &str,
     policy: &Policy<H>,
 ) -> Result<()> {
-    let failed = |err: String| pazz_core::Resp {
-        ok: false,
-        err,
-        ..Default::default()
-    };
+    let failed = |code, err: String| pazz_core::Resp::failed(&pazz_core::Coded(code, err).into());
     loop {
         let mut line = zeroize::Zeroizing::new(Vec::new());
         // any read failure ends the session the same way, so the vault is still locked again
@@ -259,20 +256,24 @@ pub fn serve<H: Host>(
                 ask.id,
                 serde_json::from_slice::<Ask<pazz_core::Req>>(&line)
                     .context("bad request")
+                    .map_err(|e| Code::BadRequest.on(e))
                     .and_then(|ask| pazz_broker::answer(who, ask.req, policy))
-                    .unwrap_or_else(|e| failed(format!("{e:#}"))),
+                    .unwrap_or_else(|e| pazz_core::Resp::failed(&e)),
             ),
-            Err(_) => (0, failed("bad request".into())),
+            Err(_) => (0, failed(Code::BadRequest, "bad request".into())),
         };
         let mut out = zeroize::Zeroizing::new(serde_json::to_string(&Reply { id, resp })?);
         // the relay reads at most MAX_FRAME; many large values must not end the session
         if out.len() as u64 >= MAX_FRAME {
             out = zeroize::Zeroizing::new(serde_json::to_string(&Reply {
                 id,
-                resp: failed(format!(
-                    "reply too large for the container pipe ({} bytes, limit {MAX_FRAME}); ask for fewer secrets (`pazz run --only`)",
-                    out.len()
-                )),
+                resp: failed(
+                    Code::TooLarge,
+                    format!(
+                        "reply too large for the container pipe ({} bytes, limit {MAX_FRAME}); ask for fewer secrets (`pazz run --only`)",
+                        out.len()
+                    ),
+                ),
             })?);
         }
         out.push('\n');
@@ -334,14 +335,16 @@ pub fn relay(socket: Option<PathBuf>) -> Result<()> {
                     }
                 };
                 let Some(reply) = reply else {
-                    let _ = conn.write_all(b"{\"ok\":false,\"err\":\"the host stopped serving this container\"}\n");
+                    let _ = conn.write_all(
+                        b"{\"ok\":false,\"code\":\"internal\",\"err\":\"the host stopped serving this container\"}\n",
+                    );
                     break;
                 };
                 zeroize::Zeroizing::new(serde_json::to_string(&reply.resp)?)
             }
-            Err(e) => zeroize::Zeroizing::new(serde_json::to_string(
-                &serde_json::json!({"ok": false, "err": format!("{e:#}")}),
-            )?),
+            Err(e) => zeroize::Zeroizing::new(serde_json::to_string(&pazz_core::Resp::failed(
+                &Code::BadRequest.on(e),
+            ))?),
         };
         let _ = conn.write_all(answer.as_bytes()).and_then(|_| conn.write_all(b"\n"));
     }

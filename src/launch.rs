@@ -358,7 +358,7 @@ fn git_paths(project: &Path) -> Vec<PathBuf> {
 pub fn run_brokered(agent: &dyn Agent, sock: &Path, args: &[String]) -> Result<()> {
     crate::broker::call(
         sock,
-        &pazz_core::Req {
+        pazz_core::Req {
             op: "ls".into(),
             cwd: std::env::current_dir()?,
             ..Default::default()

@@ -148,7 +148,7 @@ fn run() -> Result<()> {
             Some(Cmd::Needs) => needs::report(
                 &broker::call(
                     &sock,
-                    &pazz_core::Req {
+                    pazz_core::Req {
                         cwd: std::env::current_dir()?,
                         env: cli.environment.clone().filter(|e| e != "none"),
                         ..req("names")

@@ -1,6 +1,6 @@
 # Conformance coverage
 
-Maps the conformance items of the plugin protocol spec (§7.2: store S, sandbox X, relay R, agent A) to the tests that pin today's behaviour, so the split into core plus plugins can be checked against them. New tests are in `conformance_{store,sandbox,relay,agent}.rs`; the rest already existed.
+Maps the conformance items of the plugin protocol spec (§7.2: store S, sandbox X, relay R, agent A) and of broker protocol v1 ([broker-protocol.md §1.12](../docs/spec/broker-protocol.md#112-conformance): broker B) to the tests that pin today's behaviour, so the split into core plus plugins can be checked against them. New tests are in `conformance_{store,sandbox,relay,agent,broker}.rs`; the rest already existed.
 
 Store items marked *each store* run once per store (`<test>::{age_git,dir,one_password,himitsu,vault_kv}`): age-git, the dir helper, the 1Password helper against `scripts/op-stub.py`, the Himitsu helper against `scripts/himitsu-stub.py`, and the built-in Vault client against the KV stub in `tests/common`. *core* items check how pazz treats a helper's answers, through `mangled` (the dir helper behind a wrapper that alters its answers).
 
@@ -74,3 +74,16 @@ Real upstreams: `scripts/e2e-postgres.sh`, `scripts/e2e-backend.sh`.
 | A3 | `a3_brokered_sessions_get_the_hook_and_the_instructions` (behind `pazz broker`/`pazz container` too, with no file written into the project); `launch.rs::claude_runs_sandboxed_with_a_private_broker_and_masked_hosted_secrets`, `codex_gets_the_prompt_guard_and_refuses_bypassing_hook_trust`; real agents: e2e-agents.sh |
 | A4 | `a4_scan_reads_codex_transcripts_too`; `features.rs::scan_marks_values_found_in_agent_transcripts_as_exposed` (Claude Code); the adapters' dirs: unit test `agents::tests::the_adapters_mark_what_pazz_has_always_recognised` |
 | A5 | `a5_every_marker_refuses_every_revealing_command`; `guards.rs::agent_session_cannot_show_grep_or_edit`, `agent_markers_are_all_recognised`, `no_mask_is_refused_for_agents`, `generate_in_agent_session_stores_but_never_prints`, `reveal_override_is_ignored_inside_agent_sessions`; the adapters' markers: unit test `agents::tests::the_adapters_mark_what_pazz_has_always_recognised` |
+
+## Broker
+
+Raw request lines on a running `pazz broker`, as a third-party client sends them; through a container's relay, `container.rs::the_relay_carries_the_protocol_version_and_error_codes`. Each decision's code, and each caller's policy (session, deployment, protected environments, approvals), against a fake host: unit tests `pazz-broker` `answer_tests::*`; the wire's own rules (codes through error context, unknown and missing codes read as `internal`, a success unchanged from v0): `pazz-core` `wire::tests`.
+
+| # | Tests |
+|---|---|
+| B1 | `b1_hello_answers_the_version` (with and without `version`) |
+| B2 | `b2_another_major_version_is_refused_on_every_op` (tunnel ops too); `answer_tests::another_major_version_is_refused_before_anything_is_decided` |
+| B3 | `b3_a_client_from_before_v1_is_answered_as_before`; `answer_tests::hello_answers_the_version_to_every_caller_and_clients_before_v1_are_answered` |
+| B4 | `b4_unknown_request_fields_are_ignored` |
+| B5 | `b5_every_failure_carries_a_code_from_the_closed_set` (including a refused uid, answered before its request is read); `answer_tests::refusals_carry_their_codes`, `approvals_answer_declined_or_no_answer_and_decide_before_any_value_is_read`, `a_protected_environment_gains_only_approved_new_entries`, `a_deployment_is_read_only` |
+| B6 | `b6_pazz_branches_on_the_code_not_the_text` (`import` keeps an existing name on `exists`) |

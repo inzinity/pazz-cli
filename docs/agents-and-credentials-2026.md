@@ -96,7 +96,7 @@ The guardrails come first: making what exists solid, reviewed and audited before
 
 Done:
 1. **Review the specs.** The draft specs in [spec/](spec/README.md) describe the threat model, the core's policy, the broker protocol, the plugin seams and the vault format.
-2. **Fix what the spec review found.** Each spec marks its findings fixed where they are: [refactor targets](spec/core-policy.md#refactor-targets), [vault format weaknesses](spec/age-git-format.md#16-weaknesses-and-ambiguities) (vault format 2), [broker protocol changes](spec/broker-protocol.md#22-refactor-list-minimal-in-order). Conformance tests pin today's behaviour for the split.
+2. **Fix what the spec review found.** Each spec marks its findings fixed where they are: [refactor targets](spec/core-policy.md#refactor-targets), [vault format weaknesses](spec/age-git-format.md#16-weaknesses-and-ambiguities) (vault format 2), [broker protocol changes](spec/broker-protocol.md#32-refactor-list-minimal-in-order). Conformance tests pin today's behaviour for the split.
 
 Next, in order:
 1. **Split the core into a Rust workspace,** in the [step order](spec/plugin-protocol.md#83-step-order) of the plugin protocol: one pull request per step, no behaviour change unless marked.

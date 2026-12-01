@@ -14,6 +14,8 @@
 //! container (through `pazz container`'s relay) and a deployment's sidecar. What the broker needs
 //! from the program around it (the stores, the user's config, the person's dialogs) comes through
 //! `Host`.
+#[cfg(all(test, unix))]
+mod answer_tests;
 mod host;
 #[cfg(unix)]
 pub mod peer;
@@ -21,7 +23,7 @@ pub mod peer;
 pub use host::{Approval, Host, NO_ANSWER, Vault};
 
 use anyhow::{Context, Result, bail};
-use pazz_core::{Caller, Meta, Placeholder, Req, Resp};
+use pazz_core::{Caller, Code, Coded, Meta, Placeholder, Req, Resp};
 use pazz_proxy::Relay;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
@@ -30,6 +32,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+
+/// Fails the request with its wire code.
+macro_rules! refuse {
+    ($code:ident, $($msg:tt)+) => {
+        return Err(Coded(Code::$code, format!($($msg)+)).into())
+    };
+}
 
 #[cfg(unix)]
 pub fn default_socket() -> PathBuf {
@@ -275,28 +284,29 @@ fn handle<H: Host>(mut conn: UnixStream, policy: &Policy<H>) -> Result<()> {
         });
     let result = if !in_session {
         eprintln!("[pazz broker] refused uid {uid}: not part of this agent session");
-        Err(anyhow::anyhow!(
-            "this broker serves another agent session; a process detached from it (`( cmd &)`, `nohup`, `setsid`) is refused too, so start a long-running command with the tool's own background mode"
-        ))
+        Err(Coded(
+            Code::Refused,
+            "this broker serves another agent session; a process detached from it (`( cmd &)`, `nohup`, `setsid`) is refused too, so start a long-running command with the tool's own background mode".into(),
+        ).into())
     } else if policy.uids.is_empty() || policy.uids.contains(&uid) {
         match read_request(&mut conn, Instant::now() + Duration::from_secs(5), MAX_REQUEST)
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
+            .map_err(|e| Code::BadRequest.on(e))
         {
             Ok(req) => match RELAYS.iter().find(|r| r.op() == req.op) {
-                Some(relay) => return proxy(conn, policy, *relay, owner),
+                Some(relay) => match check_version(&req) {
+                    Ok(()) => return proxy(conn, policy, *relay, owner),
+                    Err(e) => Err(e),
+                },
                 None => answer(&format!("uid {uid}"), req, policy),
             },
             Err(e) => Err(e),
         }
     } else {
         eprintln!("[pazz broker] refused uid {uid}: not allowed");
-        Err(anyhow::anyhow!("uid {uid} is not allowed by this broker"))
+        Err(Coded(Code::Refused, format!("uid {uid} is not allowed by this broker")).into())
     };
-    let resp = result.unwrap_or_else(|e| Resp {
-        ok: false,
-        err: format!("{e:#}"),
-        ..Default::default()
-    });
+    let resp = result.unwrap_or_else(|e| Resp::failed(&e));
     let mut tokens: Vec<String> = resp.placeholders.iter().map(|p| p.token.clone()).collect();
     let mut out = Zeroizing::new(serde_json::to_string(&resp)?);
     if out.len() >= MAX_RESPONSE {
@@ -304,14 +314,16 @@ fn handle<H: Host>(mut conn: UnixStream, policy: &Policy<H>) -> Result<()> {
             reg.revoke(&tokens);
         }
         tokens.clear();
-        out = Zeroizing::new(serde_json::to_string(&Resp {
-            ok: false,
-            err: format!(
-                "reply too large ({} bytes, limit {MAX_RESPONSE}); ask for fewer secrets (`pazz run --only`)",
-                out.len()
-            ),
-            ..Default::default()
-        })?);
+        out = Zeroizing::new(serde_json::to_string(&Resp::failed(
+            &Coded(
+                Code::TooLarge,
+                format!(
+                    "reply too large ({} bytes, limit {MAX_RESPONSE}); ask for fewer secrets (`pazz run --only`)",
+                    out.len()
+                ),
+            )
+            .into(),
+        ))?);
     }
     out.push('\n');
     if let Some(reg) = &policy.placeholders {
@@ -360,17 +372,17 @@ fn proxy<H: Host>(
     relay: &'static dyn Relay,
     owner: pazz_proxy::Owner,
 ) -> Result<()> {
-    let refuse = |conn: &mut UnixStream, why: &str| -> Result<()> {
-        let r = Resp {
-            ok: false,
-            err: why.into(),
-            ..Default::default()
-        };
+    let refuse = |conn: &mut UnixStream, code: Code, why: String| -> Result<()> {
+        let r = Resp::failed(&Coded(code, why).into());
         conn.write_all((serde_json::to_string(&r)? + "\n").as_bytes())?;
         Ok(())
     };
     let Some(reg) = policy.placeholders.clone() else {
-        return refuse(&mut conn, "this broker issues no placeholders");
+        return refuse(
+            &mut conn,
+            Code::Unsupported,
+            "this broker issues no placeholders".into(),
+        );
     };
     // an expired or rolled-back deployment stops here as it does for `run`
     if policy.fixed.is_some()
@@ -379,10 +391,10 @@ fn proxy<H: Host>(
             .open(Caller::Deployment, None, Path::new(""), None)
             .and_then(|cx| policy.host.still_serving(&cx))
     {
-        return refuse(&mut conn, &format!("{e:#}"));
+        return refuse(&mut conn, Code::Refused, format!("{e:#}"));
     }
     let Some(slot) = pazz_proxy::Slot::take(relay.pool()) else {
-        return refuse(&mut conn, "too many requests in flight; try again");
+        return refuse(&mut conn, Code::Busy, "too many requests in flight; try again".into());
     };
     conn.write_all(b"{\"ok\":true}\n")?;
     std::thread::spawn(move || {
@@ -397,6 +409,14 @@ fn proxy<H: Host>(
 /// Decides one request. `who` names the caller in the log. Shared by the local socket and the
 /// container relay, so both enforce exactly the same rules.
 pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> {
+    check_version(&req)?;
+    if req.op == "hello" {
+        return Ok(Resp {
+            ok: true,
+            version: Some(pazz_core::VERSION),
+            ..Default::default()
+        });
+    }
     // a new context for every request: the vault may have changed since the last one (written by
     // you, pulled by a sync, rotated or newly tagged in another store)
     #[cfg(unix)]
@@ -411,22 +431,26 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
     }
     // what a broker takes is the policy table's
     if !pazz_core::policy::by_op(&req.op).is_some_and(|c| pazz_core::policy::allows(policy.caller(), c)) {
-        bail!("unsupported request");
+        refuse!(Unsupported, "unsupported request");
     }
     let requested = if policy.map.is_empty() {
         req.cwd.clone()
     } else {
-        map_path(&req.cwd, &policy.map)?
+        map_path(&req.cwd, &policy.map).map_err(|e| Code::Refused.on(e))?
     };
     // resolve the path exactly once; everything after works on this string and never resolves the
     // path again, so swapping a directory for a symlink mid-request changes nothing
     // a container learns nothing about the host's directories: whether a path is missing or
     // outside the project, it gets the same answer
-    let outside = || {
-        anyhow::anyhow!(
-            "{} is not inside the project this host serves",
-            pazz_core::clean(&req.cwd.display().to_string())
+    let outside = || -> anyhow::Error {
+        Coded(
+            Code::Refused,
+            format!(
+                "{} is not inside the project this host serves",
+                pazz_core::clean(&req.cwd.display().to_string())
+            ),
         )
+        .into()
     };
     let cwd = match requested.canonicalize() {
         Ok(c) => c,
@@ -434,14 +458,14 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             eprintln!("[pazz broker] refused {who}: {}: {e}", requested.display());
             return Err(outside());
         }
-        Err(e) => return Err(e).context("directory not accessible to the broker"),
+        Err(e) => refuse!(Refused, "directory not accessible to the broker: {e}"),
     };
     let Some(root) = policy.allow.iter().find(|a| cwd.starts_with(a)) else {
         eprintln!("[pazz broker] refused {who}: {} is not allowed", cwd.display());
         if !policy.map.is_empty() {
             return Err(outside());
         }
-        bail!("{} is not a directory this broker serves", cwd.display());
+        refuse!(Refused, "{} is not a directory this broker serves", cwd.display());
     };
     // a served worktree counts as its main project, as settled when the broker started
     let project_of = |p: &Path| match policy.homes.iter().find(|(wt, _)| p.starts_with(wt)) {
@@ -465,7 +489,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             e,
             cx.is_protected(e),
             Some((&policy.envs, &policy.opened)),
-        )?
+        )
+        .map_err(|e| Code::Refused.on(e))?
         .then(|| e.to_string()),
         None => None,
     };
@@ -473,27 +498,31 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         && (matches!(req.op.as_str(), "generate" | "tag" | "rm")
             || (matches!(req.op.as_str(), "insert" | "request") && req.force))
     {
-        bail!(
+        refuse!(
+            Refused,
             "{e} is protected: this session may run with it and add new entries the user approves, not change existing ones"
         );
     }
     // every operation stays inside the served directory's scope, in the requested environment
     let served = policy.host.scope_of(&project_of(root));
     if served.is_empty() {
-        bail!(
+        refuse!(
+            Refused,
             "{} maps to the whole vault (it is $HOME, or outside $HOME without a scope name); run `pazz scope set <name>` there first",
             root.display()
         );
     }
     let scope = policy.host.scope_of(&project_of(&cwd));
     if pazz_core::env_of(&scope).is_some() {
-        bail!(
+        refuse!(
+            Refused,
             "scope {} contains an @environment level; work from the project directory and choose the environment with --env",
             pazz_core::clean(&scope)
         );
     }
     if scope != served && !scope.starts_with(&format!("{served}/")) {
-        bail!(
+        refuse!(
+            Refused,
             "scope {} is outside the served scope {}",
             pazz_core::clean(&scope),
             pazz_core::clean(&served)
@@ -505,17 +534,20 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             let all = cx.scope_entries(&scope, floor)?;
             cx.guarded()
                 .prefetch_meta(&all.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
-            let entries = pazz_core::select(all, &req.only)?;
+            let entries = pazz_core::select(all, &req.only).map_err(|e| Code::NotFound.on(e))?;
             let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
             let paths: Vec<&str> = entries.iter().map(|(_, p)| p.as_str()).collect();
             // where tagged keys are placeholders, a setting can't send them elsewhere; untagged ones
             // the command could send anywhere itself
             if policy.placeholders.is_none() {
-                policy.host.settings_reviewed(&cwd, cx.env())?;
+                policy
+                    .host
+                    .settings_reviewed(&cwd, cx.env())
+                    .map_err(|e| Code::Refused.on(e))?;
             }
             // decided before anything is decrypted
             if !approved(cx, policy, who, &scope, &req.argv, &names, &paths)? {
-                bail!("the user declined");
+                refuse!(Declined, "the user declined");
             }
             cx.guarded().prefetch(&paths)?;
             let notes: Vec<String> = entries.iter().flat_map(|(k, p)| read_meta(cx, p).warnings(k)).collect();
@@ -610,16 +642,21 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "request" => {
             let t = target(cx.env(), &scope, &req.name)?;
-            cx.check_shared_write(&t)?;
+            cx.check_shared_write(&t).map_err(|e| Code::Refused.on(e))?;
             if cx.exists(&t) && !req.force {
-                bail!("{} exists (use -f to ask for a new value)", pazz_core::clean(&t));
+                refuse!(
+                    Exists,
+                    "{} exists (use -f to ask for a new value)",
+                    pazz_core::clean(&t)
+                );
             }
             if protected_env.is_some() {
                 still_free(cx, &scope, &req.name, &t)?;
             }
             check_quiet(policy)?;
             eprintln!("[pazz broker] {who} asks the user for {}", pazz_core::clean(&t));
-            pazz_core::check_meta(&req.keywords, req.description.as_deref(), None)?;
+            pazz_core::check_meta(&req.keywords, req.description.as_deref(), None)
+                .map_err(|e| Code::BadRequest.on(e))?;
             let v = match dialog(cx, || policy.host.ask_value(&t, req.description.as_deref())) {
                 Ok(v) => v,
                 Err(e) => {
@@ -646,10 +683,13 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             #[cfg(not(unix))]
             let in_session = false;
             if policy.held.is_none() || !in_session || !policy.map.is_empty() {
-                bail!("`request-access` works only inside `pazz claude`");
+                refuse!(Unsupported, "`request-access` works only inside `pazz claude`");
             }
             // a malformed ask is the agent's mistake, not the user's "no": it doesn't silence asking
-            policy.host.check_grants(&req.argv)?;
+            policy
+                .host
+                .check_grants(&req.argv)
+                .map_err(|e| Code::BadRequest.on(e))?;
             check_quiet(policy)?;
             eprintln!(
                 "[pazz broker] {who} asks for access: {:?}",
@@ -662,7 +702,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             });
             let msg = match granted {
                 Ok(m) => m,
-                Err(e) if e.to_string() == NO_ANSWER => return Err(e),
+                Err(e) if Code::of(&e) == Code::NoAnswer => return Err(e),
                 Err(e) => {
                     set_quiet(policy);
                     return Err(e);
@@ -676,23 +716,26 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "generate" | "insert" => {
             let t = target(cx.env(), &scope, &req.name)?;
-            cx.check_shared_write(&t)?;
+            cx.check_shared_write(&t).map_err(|e| Code::Refused.on(e))?;
             if cx.exists(&t) && !req.force {
-                bail!("{} exists (use -f to overwrite)", pazz_core::clean(&t));
+                refuse!(Exists, "{} exists (use -f to overwrite)", pazz_core::clean(&t));
             }
             let value = if req.op == "generate" {
                 let len = req.length.unwrap_or(25);
                 if !(1..=1024).contains(&len) {
-                    bail!("length must be between 1 and 1024");
+                    refuse!(BadRequest, "length must be between 1 and 1024");
                 }
                 pazz_core::random_value(len, req.no_symbols)
             } else {
-                req.value.clone().context("no value given")?
+                let Some(v) = req.value.clone() else {
+                    refuse!(BadRequest, "no value given");
+                };
+                v
             };
             if let Some(e) = &protected_env {
                 still_free(cx, &scope, &req.name, &t)?;
                 if !approved_write(cx, policy, who, e, &t)? {
-                    bail!("the user declined");
+                    refuse!(Declined, "the user declined");
                 }
                 still_free(cx, &scope, &req.name, &t)?;
             }
@@ -715,7 +758,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "rm" => {
             let p = existing(cx, &scope, &req.name)?;
-            cx.check_shared_write(&p)?;
+            cx.check_shared_write(&p).map_err(|e| Code::Refused.on(e))?;
             cx.remove(&p)?;
             eprintln!("[pazz broker] {who} rm {}", pazz_core::clean(&p));
             Ok(Resp {
@@ -723,7 +766,20 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 ..Default::default()
             })
         }
-        _ => bail!("unsupported request"),
+        _ => refuse!(Unsupported, "unsupported request"),
+    }
+}
+
+/// Refuses a client speaking another major version: what it sends may mean something else here.
+/// A client from before v1 sends none and is answered as v1, which only added to v0.
+fn check_version(req: &Req) -> Result<()> {
+    match req.version {
+        None | Some(pazz_core::VERSION) => Ok(()),
+        Some(v) => refuse!(
+            UnsupportedVersion,
+            "this pazz broker speaks broker protocol {}, the client {v}; use a pazz of the same major version on both sides",
+            pazz_core::VERSION
+        ),
     }
 }
 
@@ -742,22 +798,26 @@ pub static CHECKOUT: std::sync::RwLock<()> = std::sync::RwLock::new(());
 #[cfg(unix)]
 fn answer_fixed<H: Host>(cx: &H::Vault, who: &str, req: &Req, folder: &str, policy: &Policy<H>) -> Result<Resp> {
     let _checkout = CHECKOUT.read().unwrap_or_else(|e| e.into_inner());
-    policy.host.still_serving(cx)?;
+    policy.host.still_serving(cx).map_err(|e| Code::Refused.on(e))?;
     if req.env.is_some() {
-        bail!(
+        refuse!(
+            Refused,
             "this deployment serves exactly one folder ({}); --env doesn't apply",
             pazz_core::clean(folder)
         );
     }
     if !pazz_core::policy::by_op(&req.op).is_some_and(|c| pazz_core::policy::allows(policy.caller(), c)) {
         if matches!(req.op.as_str(), "find" | "info") {
-            bail!("a deployment can only run with and list its secrets");
+            refuse!(Unsupported, "a deployment can only run with and list its secrets");
         }
-        bail!("a deployment is read-only; change secrets from a machine that holds the vault");
+        refuse!(
+            Unsupported,
+            "a deployment is read-only; change secrets from a machine that holds the vault"
+        );
     }
     match req.op.as_str() {
         "env" => {
-            let entries = pazz_core::select(cx.folder_entries(folder)?, &req.only)?;
+            let entries = pazz_core::select(cx.folder_entries(folder)?, &req.only).map_err(|e| Code::NotFound.on(e))?;
             eprintln!(
                 "[pazz deploy] {who} folder {folder:?} run {:?}: released {}",
                 log_argv(&req.argv),
@@ -786,7 +846,7 @@ fn answer_fixed<H: Host>(cx: &H::Vault, who: &str, req: &Req, folder: &str, poli
                 .collect(),
             ..Default::default()
         }),
-        _ => bail!("unsupported request"),
+        _ => refuse!(Unsupported, "unsupported request"),
     }
 }
 
@@ -813,7 +873,8 @@ fn release<H: Host>(
         if (policy.no_hosted || policy.held.is_some()) && !hosts.is_empty() {
             match cx.value(p)? {
                 Some(v) if pazz_pg::is_url(&v) => {}
-                _ if policy.held.as_ref().is_some_and(|h| !h.contains(p)) => bail!(
+                _ if policy.held.as_ref().is_some_and(|h| !h.contains(p)) => refuse!(
+                    Refused,
                     "{} is tagged with a host, and Claude Code holds only the host-tagged secrets of this project's own scope and the session's environment; start `pazz claude` with that environment, or from that directory",
                     pazz_core::clean(p)
                 ),
@@ -825,14 +886,16 @@ fn release<H: Host>(
         }
         match &policy.placeholders {
             // AWS signs each request with its keys: only Claude Code's proxy re-signs them so far
-            Some(_) if !hosts.is_empty() && k.starts_with("AWS_") => bail!(
+            Some(_) if !hosts.is_empty() && k.starts_with("AWS_") => refuse!(
+                Refused,
                 "{k} is tagged with a host, and AWS keys can only be placeholders in `pazz claude` sessions, whose proxy re-signs requests; untag it (`pazz tag -r {} --host …`) to use it here",
                 pazz_core::clean(p)
             ),
             Some(_) if !hosts.is_empty() => {
                 // the proxy connects to one named host; a wildcard can't be dialled
                 let Some(host) = hosts.iter().find(|h| !h.contains('*')) else {
-                    bail!(
+                    refuse!(
+                        Refused,
                         "{} is tagged only with wildcard hosts; tag it with the exact host its requests go to",
                         pazz_core::clean(p)
                     );
@@ -843,7 +906,8 @@ fn release<H: Host>(
                         .find(|r| r.claims(&v))
                         .context("no relay carries this value")?;
                     if relay.value_host(&v)?.is_some_and(|h| h != *host) {
-                        bail!(
+                        refuse!(
+                            Refused,
                             "{} connects to another host than the one it is tagged with",
                             pazz_core::clean(p)
                         );
@@ -859,7 +923,8 @@ fn release<H: Host>(
         .iter()
         .find(|w| only.iter().any(|o| pazz_core::env_name(o) == **w))
     {
-        bail!(
+        refuse!(
+            NotFound,
             "no secret {} here: Claude Code holds it as a placeholder; use ${} directly in this session",
             pazz_core::clean(w),
             pazz_core::clean(w)
@@ -932,7 +997,10 @@ fn strip_env(p: &str) -> String {
 fn target(env: Option<&str>, scope: &str, name: &str) -> Result<String> {
     let name = name.trim_end_matches('/');
     if name.is_empty() || name.starts_with('/') || name.split('/').any(|c| c.starts_with('@')) {
-        bail!("give a name relative to this directory; choose the environment with --env");
+        refuse!(
+            BadRequest,
+            "give a name relative to this directory; choose the environment with --env"
+        );
     }
     let mut parts: Vec<String> = scope.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
     if let Some(e) = env {
@@ -940,7 +1008,7 @@ fn target(env: Option<&str>, scope: &str, name: &str) -> Result<String> {
     }
     parts.push(name.to_string());
     let t = parts.join("/");
-    pazz_core::check_name(&t)?;
+    pazz_core::check_name(&t).map_err(|e| Code::BadRequest.on(e))?;
     Ok(t)
 }
 
@@ -956,7 +1024,11 @@ fn existing(cx: &impl Vault, scope: &str, name: &str) -> Result<String> {
             return Ok(shared);
         }
     }
-    bail!("{} not found in this directory's scope", pazz_core::clean(name))
+    refuse!(
+        NotFound,
+        "{} not found in this directory's scope",
+        pazz_core::clean(name)
+    )
 }
 
 /// Refuses a new dialog while the person's last "no" is recent.
@@ -967,7 +1039,10 @@ fn check_quiet<H>(policy: &Policy<H>) -> Result<()> {
         .unwrap_or_else(|e| e.into_inner())
         .is_some_and(|t| Instant::now() < t)
     {
-        bail!("the user declined a moment ago; wait a minute before asking again");
+        refuse!(
+            Declined,
+            "the user declined a moment ago; wait a minute before asking again"
+        );
     }
     Ok(())
 }
@@ -1038,7 +1113,7 @@ fn approve<H>(
             set_quiet(policy);
             false
         }
-        Approval::NoAnswer => bail!(NO_ANSWER),
+        Approval::NoAnswer => refuse!(NoAnswer, "{NO_ANSWER}"),
     })
 }
 
@@ -1073,7 +1148,7 @@ fn approved_write<H: Host>(cx: &H::Vault, policy: &Policy<H>, who: &str, env: &s
             set_quiet(policy);
             Ok(false)
         }
-        Approval::NoAnswer => bail!(NO_ANSWER),
+        Approval::NoAnswer => refuse!(NoAnswer, "{NO_ANSWER}"),
     }
 }
 
@@ -1083,7 +1158,7 @@ fn approved_write<H: Host>(cx: &H::Vault, policy: &Policy<H>, who: &str, env: &s
 /// until then. Checked before the dialog and again after: other requests run while it is open.
 fn still_free(cx: &impl Vault, scope: &str, name: &str, path: &str) -> Result<()> {
     if cx.exists(path) || cx.guarded().taken(path)? {
-        bail!("{} exists; nothing replaced", pazz_core::clean(path));
+        refuse!(Exists, "{} exists; nothing replaced", pazz_core::clean(path));
     }
     let (sub, leaf) = name.trim_end_matches('/').rsplit_once('/').unwrap_or(("", name));
     let at = [scope, sub]
@@ -1094,7 +1169,8 @@ fn still_free(cx: &impl Vault, scope: &str, name: &str, path: &str) -> Result<()
         .join("/");
     let var = pazz_core::env_name(leaf);
     if let Some((_, used)) = cx.scope_entries(&at, "")?.into_iter().find(|(k, _)| *k == var) {
-        bail!(
+        refuse!(
+            Refused,
             "{} would override {var}, which runs here already use from {}; nothing replaced",
             pazz_core::clean(path),
             pazz_core::clean(&used)

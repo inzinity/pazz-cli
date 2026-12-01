@@ -39,7 +39,7 @@ Drafts for review, describing the code today and the target core/plugin structur
 |---|---|
 | [Threat model](spec/threat-model.md) | Assets, actors, trust boundaries, controls, invariants. |
 | [Core policy](spec/core-policy.md) | Every decision the core owns, per operation and caller. |
-| [Broker protocol](spec/broker-protocol.md) | The broker's wire protocol, and the proposed pazz broker protocol v1. |
+| [Broker protocol](spec/broker-protocol.md) | pazz broker protocol v1: the broker's wire protocol. |
 | [Plugin protocol](spec/plugin-protocol.md) | Stores, sandboxes, injectors and agents as plugins; the step order. |
 | [Git vault format](spec/age-git-format.md) | The age-git vault on disk, exactly. |
 

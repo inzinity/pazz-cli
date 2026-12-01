@@ -368,7 +368,7 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
         .map_err(|_| unavailable())?;
     let value = Zeroizing::new(String::from_utf8(out.stdout).unwrap_or_default());
     if !out.status.success() {
-        bail!("the user cancelled");
+        return Err(pazz_core::Coded(pazz_core::Code::Declined, "the user cancelled".into()).into());
     }
     let value = Zeroizing::new(value.trim_end_matches('\n').to_string());
     if value.is_empty() {

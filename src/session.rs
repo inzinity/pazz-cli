@@ -1,5 +1,6 @@
 //! What an agent session or a container may be served, shared by `pazz claude`, `pazz codex` and
 //! `pazz container`.
+use crate::ctx::Ctx;
 use crate::{envs, store, vault};
 use anyhow::{Result, bail};
 use std::path::Path;
@@ -31,10 +32,10 @@ pub(crate) fn project_scope(project: &Path) -> Result<String> {
 }
 
 /// `--allow-protected`: environments that are protected, opened for one session or container.
-pub(crate) fn check_protected(names: &[String]) -> Result<()> {
+pub(crate) fn check_protected(cx: &Ctx, names: &[String]) -> Result<()> {
     for e in names {
         envs::validate(e)?;
-        if !envs::is_protected(e) {
+        if !envs::is_protected(Some(cx), e) {
             bail!("{e} isn't protected; use --allow-env {e}");
         }
     }
@@ -42,8 +43,8 @@ pub(crate) fn check_protected(names: &[String]) -> Result<()> {
 }
 
 /// Every environment in this vault the agent may use: the ones asked for, or all unprotected ones.
-pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
-    let protected = envs::protected(&vault::load()?);
+pub(crate) fn allowed_envs(cx: &Ctx, explicit: &[String]) -> Result<Vec<String>> {
+    let protected = envs::protected(&vault::load()?, Some(cx));
     if !explicit.is_empty() {
         for e in explicit {
             envs::validate(e)?;
@@ -54,7 +55,7 @@ pub(crate) fn allowed_envs(explicit: &[String]) -> Result<Vec<String>> {
         return Ok(explicit.to_vec());
     }
     let mut out: Vec<String> = Vec::new();
-    for p in store::all_secrets("") {
+    for p in store::all_secrets(cx, "") {
         if let Some(e) = envs::of_path(&p)
             && !protected.iter().any(|x| x == e)
             && !out.iter().any(|x| x == e)

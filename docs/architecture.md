@@ -75,7 +75,7 @@ flowchart LR
 |---|---|---|
 | CLI | `main.rs`, `cli.rs`, `ops.rs`, `admin.rs` | every command |
 | Store | `store/` (`mod`, `names`, `trust`, `meta`, `git`), `manifest.rs` | paths, names, metadata, the signed manifest, the trust pin; routes a backend vault's reads and writes to its backend |
-| Backends | `backend.rs` | vaults in another store: the JSON helper protocol, a per-process cache, the built-in HashiCorp Vault / OpenBao KV v2 client |
+| Backends | `backend.rs` | vaults in another store: the JSON helper protocol, a cache per command or broker request, the built-in HashiCorp Vault / OpenBao KV v2 client |
 | Crypto | `crypto.rs` | age encryption, the passphrase-wrapped key, the Ed25519 signing key |
 | Unlock agent | `agent.rs` | holds the decrypted key for a TTL; decrypts and signs over a unix socket; refuses sandboxed callers |
 | Runner | `runner.rs` | `pazz run`: secrets as environment variables, output masked as it streams |

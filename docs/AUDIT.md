@@ -37,14 +37,14 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the broker's socket, the 
 | `store/meta.rs` | keywords, descriptions, hosts and dates next to each secret | credentials in plaintext metadata |
 | `store/git.rs` | the vault's git repo: setup, commits, identity | external program invocation |
 | `agent.rs` | `pazz unlock` daemon holding the identity; decrypt/sign over a unix socket | socket perms, process hardening |
-| `broker.rs` | one request protocol for agent sessions, separate OS users, dev containers (path map) and deployments (one folder, read-only); approval dialogs | peer uid and session check, scope confinement, cwd canonicalisation |
+| `broker.rs` | one request protocol for agent sessions, separate OS users, dev containers (path map) and deployments (one folder, read-only); approval dialogs; each request in its own context, answered concurrently | peer uid and session check, scope confinement, cwd canonicalisation |
 | `launch.rs` | `pazz claude` / `pazz codex`: sandbox settings, per-session broker, masked credentials, refusal of unsafe flags and settings | what the sandbox denies, socket allowance, cleanup |
 | `container.rs` | `pazz container` (host, also native Windows) and `pazz relay` (container): exec-pipe transport, mount mapping, lifecycle | path mapping, untrusted frames, cleanup; on Windows, the key held in-process instead of an unlock agent |
 | `agent_container.rs` | Windows `pazz claude` / `pazz codex`: builds the agent image, starts a container that mounts only the project, serves it, runs the agent | the container's mounts (the project and its own home volume only), image provenance (same commit as the host), cleanup |
 | `session.rs` | what a session or container may be served: project scope, allowed and protected environments | no whole-vault or `@env` scope, protected environments refused |
 | `deploy.rs` | machine keys for one folder, token format, pinned signers, sidecar and CI runner | key scope, trust pinning, revocation, vault binding, starting from an expired state |
 | `peer.rs` | who is on the other end of a socket: sandboxed or not (audit token / namespaces), process ancestry | sandbox detection, session binding |
-| `backend.rs` | vaults in another store: helper protocol, per-process cache, built-in Vault/OpenBao KV v2 client | name validation of listed paths, helper invocation, plain-http restriction, cache across vaults |
+| `backend.rs` | vaults in another store: helper protocol, the cache a command or request keeps (`Ctx`), built-in Vault/OpenBao KV v2 client | name validation of listed paths, helper invocation, plain-http restriction |
 | `proxy/mod.rs` | placeholders: token registry, the command's environment | token checks, revocation |
 | `proxy/local.rs` | `pazz run`'s loopback port tunnelled to the broker: base URLs and an HTTPS proxy with a per-run CA | the per-run CA, who may use the port |
 | `proxy/gateway.rs` | the broker's side: request checks, token swap, TLS to the tagged host, echo masking | header injection, host pinning, request smuggling |
@@ -53,6 +53,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the broker's socket, the 
 | `runner.rs` | `pazz run`: env injection, env-name denylist, output masking | injection, masking |
 | `guard.rs` | agent-session detection, reveal gate, PreToolUse hook, `AGENTS.md` text | best-effort controls |
 | `vault.rs` | config, directory to vault bindings, scope aliases | vault selection |
+| `ctx.rs` | what one command or one broker request works on: its vault, environment, what it read from the store, its vault lock; built in `main` and per request in `broker::answer`, passed down, nothing process-wide | one request's vault, environment or cached values reaching another |
 | `envs.rs` | environments, protected environments, shared values a protected one inherits | agent reach into prod |
 | `dotenv.rs` | `pazz import` parser | errors never echo values |
 | `scan.rs` | `pazz scan`: stored values in files, staged changes, transcripts | git in untrusted repos, human-only |

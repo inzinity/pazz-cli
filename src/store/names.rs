@@ -42,10 +42,14 @@ pub(super) fn join(a: &str, b: &str) -> String {
 
 /// Write target: `/x` is store-absolute, anything else is relative to the scope (inside the selected
 /// environment, unless the name already names one).
-pub fn target(name: &str) -> Result<String> {
+pub fn target(cx: &Ctx, name: &str) -> Result<String> {
+    target_in_env(name, cx.env.as_deref())
+}
+
+fn target_in_env(name: &str, env: Option<&str>) -> Result<String> {
     let n = if let Some(abs) = name.strip_prefix('/') {
         abs.to_string()
-    } else if let Some(e) = crate::envs::current()
+    } else if let Some(e) = env
         && crate::envs::of_path(name).is_none()
     {
         join(&join(&scope_prefix(), &format!("@{e}")), name)
@@ -63,46 +67,46 @@ pub fn target(name: &str) -> Result<String> {
 
 /// A directory name: with an environment selected, the folder itself unless only its `@env`
 /// level exists (`ls sub`, `rm -r sub` mean the folder, not `sub/@dev`).
-pub fn target_dir(name: &str) -> Result<String> {
-    let t = target(name)?;
-    if exists(&t) || is_dir(&t) {
+pub fn target_dir(cx: &Ctx, name: &str) -> Result<String> {
+    let t = target(cx, name)?;
+    if exists(cx, &t) || is_dir(cx, &t) {
         return Ok(t);
     }
     let plain = target_without_env(name)?;
-    Ok(if exists(&plain) || is_dir(&plain) { plain } else { t })
+    Ok(if exists(cx, &plain) || is_dir(cx, &plain) {
+        plain
+    } else {
+        t
+    })
 }
 
 /// Like `target`, but never puts the entry under the directory's default environment: for folders
 /// (`deploy add --path`, `init -p`), where an environment must be explicit.
 pub fn target_without_env(name: &str) -> Result<String> {
-    let saved = crate::envs::current();
-    crate::envs::set(None);
-    let t = target(name);
-    crate::envs::set(saved);
-    t
+    target_in_env(name, None)
 }
 
 /// Read lookup: nearest scope wins, falling back through parent scopes to the store root.
-pub fn resolve(name: &str) -> Result<String> {
+pub fn resolve(cx: &Ctx, name: &str) -> Result<String> {
     if name.starts_with('/') {
-        let t = target(name)?;
-        return if exists(&t) {
+        let t = target(cx, name)?;
+        return if exists(cx, &t) {
             Ok(t)
         } else {
             Err(anyhow!("{name} not found"))
         };
     }
     let mut prefix = scope_prefix();
-    let env = crate::envs::current().filter(|_| crate::envs::of_path(name).is_none());
+    let env = cx.env.as_deref().filter(|_| crate::envs::of_path(name).is_none());
     loop {
         if let Some(e) = &env {
             let cand = target_in(&join(&prefix, &format!("@{e}")), name)?;
-            if exists(&cand) {
+            if exists(cx, &cand) {
                 return Ok(cand);
             }
         }
         let cand = target_in(&prefix, name)?;
-        if exists(&cand) {
+        if exists(cx, &cand) {
             return Ok(cand);
         }
         if prefix.is_empty() {
@@ -169,14 +173,14 @@ pub(super) fn visible_depth(path: &str) -> Option<usize> {
 }
 
 /// Exact name (walking up scopes) first, then keyword lookup among visible secrets.
-pub fn resolve_any(query: &str) -> Result<String> {
-    if let Ok(p) = resolve(query) {
+pub fn resolve_any(cx: &Ctx, query: &str) -> Result<String> {
+    if let Ok(p) = resolve(cx, query) {
         return Ok(p);
     }
     let q = query.to_lowercase();
-    let mut hits: Vec<(usize, String)> = all_secrets("")
+    let mut hits: Vec<(usize, String)> = all_secrets(cx, "")
         .into_iter()
-        .filter(|p| read_meta(p).keywords.contains(&q))
+        .filter(|p| read_meta(cx, p).keywords.contains(&q))
         .filter_map(|p| visible_depth(&p).map(|d| (d, p)))
         .collect();
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));

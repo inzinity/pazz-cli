@@ -386,7 +386,7 @@ fn login(up: &mut dyn Stream, u: &Url, params: &[(String, String)]) -> Result<()
             let text = cstrings(&b)
                 .into_iter()
                 .find_map(|f| f.strip_prefix('M').map(String::from));
-            bail!("{}: {}", u.host, crate::guard::clean(&text.unwrap_or_default()));
+            bail!("{}: {}", u.host, pazz_core::clean(&text.unwrap_or_default()));
         }
         if t != b'R' || b.len() < 4 {
             bail!("unexpected message during login");

@@ -90,6 +90,8 @@ pub trait Store: Send + Sync {
 
 Core wraps every `Store` in `Guarded<S>` which owns: the cache and its per-request invalidation, name validation, "only what was asked for", case-collision check, agent write limits (no replace/delete when `!caps.history`), `write`/`meta` capability errors, and re-validation of `Meta.hosts`/`reach` with the `pazz tag` rules (`src/ops.rs:150`) (**fix**, see 10).
 
+*Done (step 5): `crates/pazz-core/src/store.rs` as above, except that `Caps.private_paths` stays the helper's strings (`backend::private` expands `~`), `history` is never read from a helper's answer, and `Guarded` keeps answers only for stores without history: pazz's own vault is read from disk each time, since a sync or re-sign changes it outside the trait. The write limits key on the caller the context carries, so they hold for brokered callers too.*
+
 Git-only operations (`sync`, `history`, `trust`, `deploy`, `fingerprint`) stay inherent methods of `AgeGit`. The trait MUST NOT grow them: only one implementation has them. The CLI matches on the concrete type, replacing `backend::refuse` (`src/backend.rs:468`).
 
 ### 1.3 Out-of-process: store protocol v1
@@ -538,10 +540,10 @@ Each step is one PR; `scripts/ci.sh` and the e2e scripts touching that area stay
 |---|---|---|
 | 1 | *Done (PR #39).* **fix** vault-kv drops `reach` (S9); **fix** re-validate store hosts/reach on read (S19) | new tests |
 | 2 | *Done (PR #46).* Add conformance suites as parametrised tests over today's code (dir helper, op/himitsu stubs, vault-kv via `e2e-backend.sh`, age-git) | all pass except known gaps |
-| 3 | Workspace skeleton: root `[workspace]`, move crate to `crates/pazz` unchanged | CI green; coordinate with concurrent branches (large move) |
+| 3 | *Done in part with steps 5 and 6: the root `Cargo.toml` is a workspace with members `crates/*`; the root package stays where it is (moving it to `crates/pazz` is left for when concurrent branches allow).* Workspace skeleton: root `[workspace]`, move crate to `crates/pazz` unchanged | CI green; coordinate with concurrent branches (large move) |
 | 4 | *Done.* Replace ambient globals on the store path (`vault::current()`, backend `CACHE`, `envs::set`) with an explicit context: `ctx::Ctx` (vault, environment, backend and manifest cache, vault lock), built per command in `main` and per request in `broker::answer`; the broker's `ANSWER` lock is gone | full suite |
-| 5 | `Store` trait in-tree; `AgeGit`, `Helper`, `VaultKv` impls; `Guarded` takes agent write rules from `backend.rs:400-446` | S*, `tests/backend.rs`, `tests/vaults.rs`, `tests/rollback.rs` |
-| 6 | Extract `pazz-core` (names, meta, envs, session, grants, guard rules, masking, `Registry`, wire types, traits) | full suite |
+| 5 | *Done: `pazz_core::Store` and `Guarded` (names, only what was asked for, metadata hosts, capabilities, the per-request cache, agent write limits by caller); impls `store::AgeGit` and `backend::Helper`, which also covers the built-in Vault/OpenBao client (it speaks the same requests in-process, so no separate `VaultKv`). The broker's repeated write checks are gone (RT12).* `Store` trait in-tree; `AgeGit`, `Helper`, `VaultKv` impls; `Guarded` takes agent write rules from `backend.rs:400-446` | S*, `tests/backend.rs`, `tests/vaults.rs`, `tests/rollback.rs` |
+| 6 | *Done in part: `crates/pazz-core` holds names, meta, masking, wire types (`Req`, `Resp`, `Placeholder`), the `Store` trait and `Guarded`, and the policy (`Caller`, the command table, the gate, the protected-environment check, reach, run floor). Still in the root crate: envs and session (they read the user config), grants, guard's text rules and hook, `Registry`.* Extract `pazz-core` (names, meta, envs, session, grants, guard rules, masking, `Registry`, wire types, traits) | full suite |
 | 7 | Extract `pazz-proxy`, then `pazz-pg`; introduce `Relay`; broker dispatch by `op()` | R*, `e2e-postgres.sh` |
 | 8 | Extract `pazz-store-helper`, then `pazz-store-age` | S*, `e2e-backend.sh`, `e2e-sync.sh`, `interop.rs` |
 | 9 | Extract `pazz-broker` | `tests/broker.rs`, `tests/audit.rs` |

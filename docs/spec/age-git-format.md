@@ -346,7 +346,7 @@ The token is a bearer secret and is not signed or MACed. It is read from `PAZZ_D
 3. Refuse if `today > until`.
 4. If the token has `vault` or `requires_expiry`, refuse a format 1 manifest (a downgrade: an old state, or one sealed by a writer on an earlier release). If it has `vault`, refuse a manifest whose `vault` differs.
 5. Repeat steps 2–4 before every response of a long-running sidecar. The highest clock used is persisted to the deployment's local `manifest.acked`, which rollback-checks later starts on the same storage.
-6. At **start** only (`deploy run`, `deploy serve`): refuse if `now ≥ expires`. `deploy serve --allow-expired` starts anyway, with a logged warning; it is refused in an agent session (`guard::require_human`), and `deploy run` has no such option. Log a warning if under 3 days are left.
+6. At **start** only (`deploy run`, `deploy serve`): refuse if `now ≥ expires`. `deploy serve --allow-expired` starts anyway, with a logged warning; it is refused in an agent session (the command table's `deploy serve --allow-expired` row, `pazz_core::policy`), and `deploy run` has no such option. Log a warning if under 3 days are left.
 7. Refresh: fetch `origin HEAD` and verify `FETCH_HEAD`'s manifest with the pinned signers. If its clock and entries equal the current ones, do nothing (warn, at most hourly, if under 3 days are left). If the clocks are equal but the entries differ, or it doesn't cover the current clock, refuse. Apply step 4, and refuse it if `now ≥ expires`; then `reset --hard`. A running sidecar thus keeps serving the last state it verified, even past its expiry, and never moves to an expired one.
 
 Deployments are read-only and hold no signing key.

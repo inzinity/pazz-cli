@@ -5,11 +5,10 @@
 //! sandbox. No TLS is intercepted: clients reach the API through its base URL.
 // Windows builds only what a container host passes on: placeholder types and the registry
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
-use crate::broker;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Serialize};
+use pazz_core::Placeholder;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -80,17 +79,6 @@ impl Drop for Slot {
     fn drop(&mut self) {
         self.0.used.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
-}
-
-/// What the command gets for one host-tagged secret.
-#[derive(Serialize, Deserialize, Clone)]
-pub struct Placeholder {
-    pub var: String,
-    pub token: String,
-    pub host: String,
-    /// A Postgres URL: the database the local URL names; the session goes through the broker
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pg_database: Option<String>,
 }
 
 /// Who a token was issued to: the uid and, where the kernel names it, the pid of the `pazz run`

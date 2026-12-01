@@ -27,7 +27,7 @@ jobs:
           # a release is cut only from what was reviewed and merged
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }
       - run: sudo apt-get update && sudo apt-get install -y age expect
-      - run: cargo test --locked --features fast-kdf
+      - run: cargo test --workspace --locked --features fast-kdf
       - uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
 
   # no attestation permissions here: third-party build scripts and proc macros run in this job and

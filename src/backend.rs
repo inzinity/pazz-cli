@@ -14,8 +14,8 @@
 //!
 //! A helper fails with a non-zero exit and a message on stderr.
 use crate::ctx::Ctx;
-use crate::store::Meta;
 use anyhow::{Context, Result, bail};
+use pazz_core::{Caps, Meta, Name, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -29,40 +29,6 @@ pub struct Backend {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
-}
-
-#[derive(Deserialize, Default, Clone)]
-pub struct Caps {
-    #[serde(default)]
-    pub write: bool,
-    #[serde(default)]
-    pub meta: bool,
-    /// Files and directories holding the store's credentials or data, which an agent's sandbox
-    /// must not reach (a token file, a local cache)
-    #[serde(default)]
-    pub private_paths: Vec<String>,
-    /// Environment variables holding the store's credentials, kept from agents
-    #[serde(default)]
-    pub private_env: Vec<String>,
-}
-
-/// What one command or request has learnt from its vault's store (`Ctx`): its names, values and
-/// metadata. A broker builds a new context for each request, so a rotated or newly tagged secret
-/// is never answered from memory.
-#[derive(Default)]
-pub(crate) struct Cache {
-    caps: Option<Caps>,
-    paths: Option<Vec<String>>,
-    values: BTreeMap<String, Zeroizing<String>>,
-    meta: BTreeMap<String, Value>,
-}
-
-fn with_cache<T>(cx: &Ctx, f: impl FnOnce(&mut Cache) -> T) -> T {
-    f(&mut cx.backend.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
-fn backend(cx: &Ctx) -> Result<&Backend> {
-    cx.vault.backend.as_ref().context("not a backend vault")
 }
 
 /// A helper program, by absolute path: never looked up on a PATH an agent may have written to.
@@ -86,10 +52,6 @@ pub fn resolve_command(cmd: &str) -> Result<String> {
         .with_context(|| format!("backend helper {}", f.display()))?
         .display()
         .to_string())
-}
-
-fn call(cx: &Ctx, req: Value) -> Result<Value> {
-    call_with(backend(cx)?, req)
 }
 
 /// The helper and everything it starts, so all of it can be stopped together.
@@ -254,7 +216,7 @@ fn call_with(b: &Backend, req: Value) -> Result<Value> {
         eprintln!(
             "[pazz] backend helper {}: {}",
             b.command,
-            crate::guard::clean(err.trim().lines().last().unwrap_or("failed"))
+            pazz_core::clean(err.trim().lines().last().unwrap_or("failed"))
         );
         bail!("the vault's backend helper failed (its message is in pazz's output or the broker log)");
     }
@@ -267,15 +229,6 @@ fn hello(b: &Backend) -> Result<Caps> {
         bail!("the backend speaks protocol {}, pazz speaks 1", v["version"]);
     }
     Ok(serde_json::from_value(v)?)
-}
-
-pub fn caps(cx: &Ctx) -> Result<Caps> {
-    if let Some(c) = with_cache(cx, |c| c.caps.clone()) {
-        return Ok(c);
-    }
-    let c = hello(backend(cx)?)?;
-    with_cache(cx, |cache| cache.caps = Some(c.clone()));
-    Ok(c)
 }
 
 /// What a sandbox must keep from agents for this backend: its credential and data paths (with
@@ -295,158 +248,74 @@ pub fn private(b: &Backend) -> Result<(Vec<std::path::PathBuf>, Vec<String>)> {
     Ok((paths, c.private_env))
 }
 
-/// Every name in the store, validated as pazz names so a store can't hand pazz a path to misuse.
-pub fn paths(cx: &Ctx) -> Result<Vec<String>> {
-    if let Some(p) = with_cache(cx, |c| c.paths.clone()) {
-        return Ok(p);
-    }
-    let v = call(cx, json!({"op": "list"}))?;
-    let mut out: Vec<String> = v["paths"]
-        .as_array()
-        .context("backend list: no paths")?
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|p| crate::store::check_name(p).is_ok())
-        .map(String::from)
-        .collect();
-    out.sort();
-    out.dedup();
-    with_cache(cx, |c| c.paths = Some(out.clone()));
-    Ok(out)
-}
+/// A vault kept in another store, as a `Store`: a helper program or the built-in Vault/OpenBao
+/// client, which speak the same requests. It answers; `Guarded` checks what it says.
+pub struct Helper<'a>(pub &'a Backend);
 
-/// Fetches these values, and their metadata, in one request each; later reads come from memory.
-pub fn prefetch(cx: &Ctx, paths: &[String]) -> Result<()> {
-    prefetch_meta(cx, paths)?;
-    prefetch_values(cx, paths)
-}
+impl Store for Helper<'_> {
+    fn caps(&self) -> Result<Caps> {
+        hello(self.0)
+    }
 
-/// Metadata decides whether a secret is a placeholder: failing to read it must stop a release,
-/// never make a host-tagged secret look untagged.
-pub fn prefetch_meta(cx: &Ctx, paths: &[String]) -> Result<()> {
-    if !caps(cx)?.meta {
-        return Ok(());
+    fn list(&self) -> Result<Vec<String>> {
+        let v = call_with(self.0, json!({"op": "list"}))?;
+        Ok(v["paths"]
+            .as_array()
+            .context("backend list: no paths")?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect())
     }
-    let missing: Vec<&String> = with_cache(cx, |c| paths.iter().filter(|p| !c.meta.contains_key(*p)).collect());
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let v = call(cx, json!({"op": "meta-get", "paths": missing}))?;
-    let mut got = Vec::new();
-    for p in missing {
-        let m = &v["meta"][p.as_str()];
-        // no entry means no metadata; anything else must parse, or a tagged secret reads as untagged
-        if !m.is_null() {
-            let meta = serde_json::from_value::<Meta>(m.clone())
-                .with_context(|| format!("the store's metadata for {} is malformed", crate::guard::clean(p)))?;
-            crate::store::check_hosts(&meta)?;
-        }
-        got.push((p.clone(), m.clone()));
-    }
-    with_cache(cx, |c| c.meta.extend(got));
-    Ok(())
-}
 
-fn prefetch_values(cx: &Ctx, paths: &[String]) -> Result<()> {
-    let missing: Vec<String> = with_cache(cx, |c| {
-        paths.iter().filter(|p| !c.values.contains_key(*p)).cloned().collect()
-    });
-    if missing.is_empty() {
-        return Ok(());
+    fn get(&self, names: &[Name]) -> Result<BTreeMap<Name, Zeroizing<Vec<u8>>>> {
+        let paths: Vec<&str> = names.iter().map(Name::as_str).collect();
+        let v = call_with(self.0, json!({"op": "get", "paths": paths}))?;
+        let values = v["values"].as_object().context("backend get: no values")?;
+        Ok(names
+            .iter()
+            .filter_map(|n| {
+                let s = values.get(n.as_str()).and_then(Value::as_str)?;
+                Some((n.clone(), Zeroizing::new(s.as_bytes().to_vec())))
+            })
+            .collect())
     }
-    let v = call(cx, json!({"op": "get", "paths": missing}))?;
-    let values = v["values"].as_object().context("backend get: no values")?;
-    with_cache(cx, |c| {
-        // only what was asked for
-        for p in &missing {
-            if let Some(s) = values.get(p).and_then(Value::as_str) {
-                c.values.insert(p.clone(), Zeroizing::new(s.to_string()));
+
+    fn put(&self, name: &Name, value: &[u8]) -> Result<()> {
+        let value = Zeroizing::new(String::from_utf8(value.to_vec()).context("backend values must be text")?);
+        call_with(
+            self.0,
+            json!({"op": "put", "path": name.as_str(), "value": value.as_str()}),
+        )?;
+        Ok(())
+    }
+
+    fn delete(&self, name: &Name) -> Result<()> {
+        call_with(self.0, json!({"op": "delete", "path": name.as_str()}))?;
+        Ok(())
+    }
+
+    /// No entry means no metadata; anything else must parse, or a tagged secret reads as untagged.
+    fn meta_get(&self, names: &[Name]) -> Result<BTreeMap<Name, Meta>> {
+        let paths: Vec<&str> = names.iter().map(Name::as_str).collect();
+        let v = call_with(self.0, json!({"op": "meta-get", "paths": paths}))?;
+        let mut out = BTreeMap::new();
+        for n in names {
+            let m = &v["meta"][n.as_str()];
+            if !m.is_null() {
+                let meta = serde_json::from_value::<Meta>(m.clone()).with_context(|| {
+                    format!("the store's metadata for {} is malformed", pazz_core::clean(n.as_str()))
+                })?;
+                out.insert(n.clone(), meta);
             }
         }
-    });
-    Ok(())
-}
-
-/// Whether the store gave a value for this listed entry.
-pub fn readable(cx: &Ctx, path: &str) -> Result<bool> {
-    prefetch_values(cx, &[path.to_string()])?;
-    Ok(with_cache(cx, |c| c.values.contains_key(path)))
-}
-
-pub fn get(cx: &Ctx, path: &str) -> Result<Zeroizing<String>> {
-    prefetch_values(cx, &[path.to_string()])?;
-    with_cache(cx, |c| c.values.get(path).cloned()).with_context(|| format!("{} not found", crate::guard::clean(path)))
-}
-
-fn writable(cx: &Ctx) -> Result<()> {
-    if !caps(cx)?.write {
-        bail!("this vault's backend is read-only; change values in the store itself");
+        Ok(out)
     }
-    Ok(())
-}
 
-pub fn put(cx: &Ctx, path: &str, value: &[u8]) -> Result<()> {
-    writable(cx)?;
-    // the store may keep no earlier version to go back to
-    if crate::guard::agent_session() && taken(cx, path)? {
-        bail!(
-            "replacing a value in {}'s store is for you, not an agent",
-            cx.vault.name
-        );
+    fn meta_put(&self, name: &Name, meta: &Meta) -> Result<()> {
+        call_with(self.0, json!({"op": "meta-put", "path": name.as_str(), "meta": meta}))?;
+        Ok(())
     }
-    let value = Zeroizing::new(String::from_utf8(value.to_vec()).context("backend values must be text")?);
-    call(cx, json!({"op": "put", "path": path, "value": value.as_str()}))?;
-    with_cache(cx, |c| {
-        c.values.insert(path.to_string(), value.clone());
-        if let Some(p) = c.paths.as_mut()
-            && !p.iter().any(|x| x == path)
-        {
-            p.push(path.to_string());
-            p.sort();
-        }
-    });
-    Ok(())
-}
-
-/// Removes an entry from the store. Agents never can: the store may keep no history to undo it.
-pub fn delete(cx: &Ctx, path: &str) -> Result<()> {
-    if crate::guard::agent_session() {
-        bail!("removing from {}'s store is for you, not an agent", cx.vault.name);
-    }
-    writable(cx)?;
-    call(cx, json!({"op": "delete", "path": path}))?;
-    with_cache(cx, |c| {
-        c.values.remove(path);
-        c.meta.remove(path);
-        if let Some(p) = c.paths.as_mut() {
-            p.retain(|x| x != path);
-        }
-    });
-    Ok(())
-}
-
-/// Whether writing `path` could replace something already stored. Case-insensitive: a store (a
-/// directory on macOS, a server matching names loosely) may treat `DB-URL` and `db-url` as one.
-pub fn taken(cx: &Ctx, path: &str) -> Result<bool> {
-    Ok(paths(cx)?.iter().any(|p| p.eq_ignore_ascii_case(path)))
-}
-
-pub fn meta_get(cx: &Ctx, path: &str) -> Result<Meta> {
-    prefetch_meta(cx, &[path.to_string()])?;
-    Ok(match with_cache(cx, |c| c.meta.get(path).cloned()) {
-        Some(v) if !v.is_null() => serde_json::from_value(v)?,
-        _ => Meta::default(),
-    })
-}
-
-pub fn meta_put(cx: &Ctx, path: &str, meta: &Meta) -> Result<()> {
-    writable(cx)?;
-    if !caps(cx)?.meta {
-        bail!("this vault's backend keeps no keywords, descriptions or hosts");
-    }
-    call(cx, json!({"op": "meta-put", "path": path, "meta": meta}))?;
-    with_cache(cx, |c| c.meta.insert(path.to_string(), json!(meta)));
-    Ok(())
 }
 
 /// Commands that work on the git repo itself have nothing to do in a backend vault.
@@ -571,7 +440,7 @@ mod vault_kv {
                 bail!(
                     "{} answered {status}: {}",
                     self.addr,
-                    crate::guard::clean(&why.unwrap_or_default())
+                    pazz_core::clean(&why.unwrap_or_default())
                 );
             }
             Ok((status, v))

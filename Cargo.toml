@@ -15,8 +15,12 @@ keywords = ["password-manager", "secrets", "age", "ai-agents", "cli"]
 categories = ["command-line-utilities", "cryptography", "authentication"]
 description = "Guardrails between AI coding agents and your secrets: agents use credentials without seeing them, no .env files, over a git-synced age vault or the store you already use"
 
+[workspace]
+members = ["crates/*"]
+
 [dependencies]
-age = { version = "0.12.1", features = ["armor"] }
+pazz-core = { path = "crates/pazz-core" }
+age ={ version = "0.12.1", features = ["armor"] }
 anyhow = "1.0.104"
 base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive", "env"] }

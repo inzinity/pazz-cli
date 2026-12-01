@@ -199,3 +199,77 @@ pub fn wait_for(mut f: impl FnMut() -> bool) {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
+
+/// A server process, stopped with the test.
+pub struct Stub(pub std::process::Child);
+
+impl Drop for Stub {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A HashiCorp Vault KV v2 stand-in on loopback for the built-in client; its state is `<home>/kv.json`.
+/// Returns it with its port.
+pub fn kv_stub(e: &Env) -> (Stub, String) {
+    let script = r#"
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+state = sys.argv[1]
+def load():
+    return json.load(open(state)) if os.path.exists(state) else {}
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, body):
+        b = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def route(self):
+        parts = self.path.split("/", 4) + [""]
+        return parts[3], parts[4].rstrip("/")
+    def do_GET(self):
+        kind, p = self.route()
+        s = load()
+        if p not in s:
+            return self.send(404, {"errors": []})
+        if kind == "data":
+            return self.send(200, {"data": {"data": {"value": s[p]["value"]}}})
+        self.send(200, {"data": {"custom_metadata": s[p].get("cm")}})
+    def do_LIST(self):
+        keys = sorted(load())
+        self.send(200, {"data": {"keys": keys}}) if keys else self.send(404, {"errors": []})
+    def do_POST(self):
+        kind, p = self.route()
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        s = load()
+        if kind == "data":
+            s.setdefault(p, {})["value"] = body["data"]["value"]
+        else:
+            s.setdefault(p, {})["cm"] = body["custom_metadata"]
+        json.dump(s, open(state, "w"))
+        self.send(200, {})
+    def do_DELETE(self):
+        s = load()
+        s.pop(self.route()[1], None)
+        json.dump(s, open(state, "w"))
+        self.send(200, {})
+srv = HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[2] + ".tmp", "w").write(str(srv.server_port))
+os.rename(sys.argv[2] + ".tmp", sys.argv[2])
+srv.serve_forever()
+"#;
+    let port = e.home.join("kv.port");
+    let stub = Stub(
+        std::process::Command::new("python3")
+            .args(["-c", script])
+            .arg(e.home.join("kv.json"))
+            .arg(&port)
+            .spawn()
+            .unwrap(),
+    );
+    wait_for(|| port.exists());
+    (stub, fs::read_to_string(port).unwrap())
+}

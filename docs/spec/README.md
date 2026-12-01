@@ -38,7 +38,7 @@ Next:
    7. extract the proxy and Postgres relays (done: `pazz-proxy`, `pazz-pg` and the `Relay` trait);
    8. extract the store crates (done: `pazz-store-helper`, `pazz-store-age`; the unlock agent and autosync stay in the root package);
    9. extract the broker;
-   10. `Agent` and `Sandbox` traits, then the agent and container crates;
+   10. `Agent` and `Sandbox` traits, then the agent and container crates (done: `pazz_core::agent`, `pazz-agent-claude`, `pazz-agent-codex`, `pazz-sandbox-container`);
    11. hash pinning for helpers.
 5. Public launch.
 6. An independent audit of the core and the first-party plugins ([AUDIT.md](../AUDIT.md)).

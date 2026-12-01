@@ -7,6 +7,7 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 No release yet. What exists now:
 
 ### Vault
+- Signed metadata that doesn't parse is an error, not empty metadata: read as empty, a host-tagged secret went to agents as its value instead of a placeholder, and a tag wrote it back without its hosts.
 - `pazz run` loads a setting kept with `pazz set --force`, instead of refusing it as it did, which made `--force` pointless; the exact name and value are remembered on this machine. Host names such as `s08ae.syd6.example.net` no longer read as random tokens.
 - Secrets as age files in a git repo you own, readable with the reference `age` tool (`tests/interop.rs`); the key is wrapped with your passphrase (scrypt work factor 18).
 - Signed manifest (Ed25519, key derived from the age identity) with per-device version clocks: unsigned or altered entries are never used, and rollback and deletion are detected. `pazz trust verify` checks disk against it.
@@ -76,6 +77,7 @@ No release yet. What exists now:
 - `pazz vault add NAME --backend vault|HELPER`: a vault whose values live in HashiCorp Vault or OpenBao (built-in KV v2 client) or any store reached by a helper speaking pazz's JSON protocol (`docs/backends.md`, reference helper in `contrib/backends`). Scopes, environments, protected environments, the sandbox and broker, placeholders and approvals work unchanged; the store owns values, versions, access and audit.
 - Backend helper for [Himitsu](https://github.com/sirsjg/himitsu) (`contrib/backends/pazz-backend-himitsu`): pazz scopes map to Himitsu projects, `@env` levels to its environments, tags to the secret's notes; checked by `scripts/e2e-himitsu.sh` against a stand-in for its API and run against a real Himitsu server; it waits out Himitsu's per-key rate limit rather than failing.
 - A store failing or garbling `meta-get` stops a tag, copy or exposure note instead of writing back empty metadata that strips a secret's hosts; an agent can't create a name differing only in case from a stored one, and the Himitsu helper refuses `@<base env>` names, so neither can overwrite an existing value.
+- Hosts and reach hosts a store gives are checked as `pazz tag` checks them, so whoever can write its metadata can't send a key to `*`. The built-in Vault/OpenBao client keeps reach hosts (`pazz_reach`), which a tag used to drop.
 
 ### Containers and deployments
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.

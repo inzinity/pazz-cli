@@ -118,7 +118,8 @@ pub fn read_meta(path: &str) -> Meta {
 }
 
 /// Metadata only counts if the entry's signature covers it; tampered metadata reads as empty. A
-/// store that fails to answer is an error: an empty answer written back would strip its hosts.
+/// store that fails to answer, or signed metadata that doesn't parse, is an error: read as empty it
+/// would release a host-tagged secret as a value, and written back it would strip its hosts.
 pub fn try_read_meta(path: &str) -> Result<Meta> {
     if on_backend() {
         return crate::backend::meta_get(path);
@@ -126,10 +127,23 @@ pub fn try_read_meta(path: &str) -> Result<Meta> {
     if verify_entry(path).is_err() {
         return Ok(Meta::default());
     }
-    Ok(meta_bytes(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default())
+    let b = meta_bytes(path)?;
+    if b.is_empty() {
+        return Ok(Meta::default());
+    }
+    let m = serde_json::from_slice(&b)
+        .with_context(|| format!("the metadata of {} is malformed", crate::guard::clean(path)))?;
+    check_hosts(&m)?;
+    Ok(m)
+}
+
+/// Whoever wrote the metadata (another signer, a store's own tools) gets no wider hosts than
+/// `pazz tag --host/--reach` accepts.
+pub fn check_hosts(m: &Meta) -> Result<()> {
+    for h in m.hosts.iter().chain(&m.reach) {
+        crate::ops::check_host(h)?;
+    }
+    Ok(())
 }
 
 pub fn write_meta(path: &str, meta: &Meta) -> Result<()> {

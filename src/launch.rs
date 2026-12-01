@@ -140,7 +140,7 @@ fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
     let entries = runner::scope_entries(scope, scope)?;
     store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     for (var, path) in entries {
-        let meta = store::read_meta(&path);
+        let meta = store::try_read_meta(&path)?;
         let (hosts, reach) = (meta.hosts, meta.reach);
         if hosts.is_empty() {
             continue;

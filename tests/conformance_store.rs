@@ -474,8 +474,8 @@ fn s18_agents_cannot_delete_move_or_overwrite(s: &Store) {
     for args in [&["rm", "-f", "a"][..], &["mv", "b", "b2"], &["insert", "-f", "c"]] {
         let r = s.agent(args, Some("new"));
         if s.kind == Kind::AgeGit {
-            // pins current behaviour, see core-policy.md RT12 and plugin-protocol.md open question
-            // 7: git history can undo it, so agents may change entries in their scope
+            // pins current behaviour, see plugin-protocol.md open question 7: git history can undo
+            // it, so agents may change entries in their scope (`Guarded` keys the rule on history)
             assert!(r.ok, "{args:?}: {}", r.err);
         } else {
             assert!(

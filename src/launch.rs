@@ -332,7 +332,7 @@ fn check_project_code(project: &Path, home: &Path) -> Result<()> {
                 found.extend(
                     env.keys()
                         .filter(|k| !guard::env_allowed(k))
-                        .map(|k| format!("env {}", guard::clean(k))),
+                        .map(|k| format!("env {}", pazz_core::clean(k))),
                 );
             }
             if !found.is_empty()
@@ -521,7 +521,7 @@ fn start_broker(
     let _ = child.kill();
     let last = std::fs::read_to_string(log)
         .ok()
-        .and_then(|l| l.lines().last().map(guard::clean))
+        .and_then(|l| l.lines().last().map(pazz_core::clean))
         .unwrap_or_default();
     bail!("the pazz broker did not start: {last} (log: {})", log.display())
 }
@@ -713,7 +713,7 @@ fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str
         "permissions.pazz.network.enabled=true".to_string(),
         format!("shell_environment_policy.set={{{}}}", set.join(", ")),
         "shell_environment_policy.ignore_default_excludes=false".to_string(),
-        format!("developer_instructions={}", toml_str(guard::AGENT_DOC)),
+        format!("developer_instructions={}", toml_str(&guard::agent_doc())),
         format!(
             "hooks.PreToolUse=[{{matcher=\"*\", hooks=[{{type=\"command\", command={}}}]}}]",
             toml_str(&hook_command())
@@ -735,7 +735,7 @@ fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str
 pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
     crate::broker::call(
         sock,
-        &crate::broker::Req {
+        &pazz_core::Req {
             op: "ls".into(),
             cwd: std::env::current_dir()?,
             ..Default::default()
@@ -783,7 +783,7 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
             store::write_private(&settings, &serde_json::to_vec_pretty(&s)?)?;
             let mut c = Command::new("claude");
             c.arg("--settings").arg(&settings);
-            c.arg("--append-system-prompt").arg(guard::AGENT_DOC);
+            c.arg("--append-system-prompt").arg(guard::agent_doc());
             c.args(&args);
             c
         }
@@ -795,7 +795,7 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
             c.args(sub);
             c.args([
                 "-c".to_string(),
-                format!("developer_instructions={}", toml_str(guard::AGENT_DOC)),
+                format!("developer_instructions={}", toml_str(&guard::agent_doc())),
                 "-c".to_string(),
                 format!(
                     "hooks.PreToolUse=[{{matcher=\"*\", hooks=[{{type=\"command\", command={}}}]}}]",
@@ -926,7 +926,6 @@ pub fn run(
     confirm: bool,
     args: &[String],
 ) -> Result<()> {
-    guard::require_human(kind.name())?;
     check_args(kind, args)?;
     if let Some(p) = windows_program(kind.name()) {
         bail!(
@@ -1031,7 +1030,7 @@ pub fn run(
                 let mut c = Command::new("claude");
                 c.arg("--settings").arg(&settings);
                 // the instructions come with the session, not from the project's CLAUDE.md
-                c.arg("--append-system-prompt").arg(guard::AGENT_DOC);
+                c.arg("--append-system-prompt").arg(guard::agent_doc());
                 c.env("PAZZ_BROKER", &sock);
                 if let Some(e) = &env {
                     c.env("PAZZ_ENV", e);
@@ -1080,7 +1079,7 @@ pub fn run(
         } else {
             format!("worktree of {}, ", home_relative(&main))
         },
-        guard::clean(&scope),
+        pazz_core::clean(&scope),
         cx.vault.name
     );
     eprintln!("  agent can     find, use, create, store, tag and remove this project's secrets; never shown a value");

@@ -68,6 +68,7 @@ Add tests to the file that matches the area you changed:
 | `pazz container`, relay | `tests/container.rs` (and `scripts/e2e-container.sh` with a real engine; `scripts/e2e-container.ps1` on native Windows) |
 | import, request, scan, prompt guard, needs, expiry and exposure, doctor, history | `tests/features.rs` |
 | Security regressions | `tests/audit.rs` |
+| Policy core: callers, the command table, protected environments, the store guard | unit tests in `crates/pazz-core` (a new command needs a row in `pazz_core::policy::COMMANDS` and in `Cmd::policy_name`) |
 | Compatibility with the reference `age` tool | `tests/interop.rs` |
 
 ## Guidelines

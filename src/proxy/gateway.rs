@@ -407,7 +407,7 @@ pub(super) struct EchoMask {
 
 impl EchoMask {
     pub(super) fn new(value: &str) -> Self {
-        let mut needles = crate::runner::mask_needles(std::iter::once(value));
+        let mut needles = pazz_core::mask_needles(std::iter::once(value));
         // inside longer base64 text the value's encoding depends on where it starts: the part
         // fully determined by the value, for each of the three alignments
         let v = value.as_bytes();

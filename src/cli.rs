@@ -427,6 +427,116 @@ pub enum Cmd {
     AgentServe { ttl: u64, vault: String },
 }
 
+impl Cmd {
+    /// The command's row in the policy table (`pazz_core::policy::COMMANDS`): the flag that
+    /// changes who may use it, where one does.
+    pub fn policy_name(&self) -> &'static str {
+        match self {
+            Cmd::Init { .. } => "init",
+            Cmd::Unlock { .. } => "unlock",
+            Cmd::Lock { .. } => "lock",
+            Cmd::Status => "status",
+            Cmd::Needs => "needs",
+            Cmd::Set { value, force: true, .. } if crate::settings::looks_secret(value) => "set --force",
+            Cmd::Set { .. } => "set",
+            Cmd::Unset { .. } => "unset",
+            Cmd::Settings => "settings",
+            Cmd::Doctor => "doctor",
+            Cmd::Vault { cmd } => match cmd {
+                VaultCmd::Add { .. } => "vault add",
+                VaultCmd::Ls => "vault ls",
+                VaultCmd::Rm { .. } => "vault rm",
+            },
+            Cmd::Bind { .. } => "bind",
+            Cmd::Unbind { .. } => "unbind",
+            Cmd::Which { .. } => "which",
+            Cmd::Env { cmd } => match cmd {
+                EnvCmd::Set { .. } => "env set",
+                EnvCmd::Unset { .. } => "env unset",
+                EnvCmd::Ls => "env ls",
+                EnvCmd::Protect { .. } => "env protect",
+                EnvCmd::Unprotect { .. } => "env unprotect",
+            },
+            Cmd::Allow { cmd } => match cmd {
+                AllowCmd::Host { .. } => "allow host",
+                AllowCmd::TlsCompat { .. } => "allow tls-compat",
+                AllowCmd::LocalPorts { .. } => "allow local-ports",
+                AllowCmd::Rm { .. } => "allow rm",
+                AllowCmd::Ls => "allow ls",
+            },
+            Cmd::RequestAccess { .. } => "request-access",
+            Cmd::Scope { cmd } => match cmd {
+                ScopeCmd::Set { .. } => "scope set",
+                ScopeCmd::Unset { .. } => "scope unset",
+                ScopeCmd::Ls => "scope ls",
+            },
+            Cmd::Ls { .. } => "ls",
+            Cmd::Show { .. } => "show",
+            Cmd::Find { .. } => "find",
+            Cmd::Insert { .. } => "insert",
+            Cmd::Import { .. } => "import",
+            Cmd::Push {
+                cmd: PushCmd::Github { .. },
+            } => "push github",
+            Cmd::Request { .. } => "request",
+            Cmd::Scan { .. } => "scan",
+            Cmd::History { restore: Some(_), .. } => "history --restore",
+            Cmd::History { .. } => "history",
+            Cmd::Log { .. } => "log",
+            Cmd::Edit { .. } => "edit",
+            Cmd::Generate { in_place: true, .. } => "generate -i",
+            Cmd::Generate { .. } => "generate",
+            Cmd::Tag { hosts, .. } if !hosts.is_empty() => "tag --host",
+            Cmd::Tag { reach, .. } if !reach.is_empty() => "tag --reach",
+            Cmd::Tag { expires: Some(_), .. } => "tag --expires",
+            Cmd::Tag { exposed: Some(_), .. } => "tag --exposed",
+            Cmd::Tag { remove: true, .. } => "tag --remove",
+            Cmd::Tag { .. } => "tag",
+            Cmd::Info { .. } => "info",
+            Cmd::Rm { recursive: true, .. } => "rm -r",
+            Cmd::Rm { .. } => "rm",
+            Cmd::Mv { .. } => "mv",
+            Cmd::Cp { .. } => "cp",
+            Cmd::Git { .. } => "git",
+            Cmd::Sync { prefer: Some(_), .. } => "sync --prefer",
+            Cmd::Sync { .. } => "sync",
+            Cmd::Autosync { cmd } => match cmd {
+                AutosyncCmd::On { .. } => "autosync on",
+                AutosyncCmd::Off => "autosync off",
+                AutosyncCmd::Status => "autosync status",
+            },
+            Cmd::Trust { cmd, .. } => match cmd {
+                None => "trust",
+                Some(TrustCmd::Fingerprint) => "trust fingerprint",
+                Some(TrustCmd::Verify) => "trust verify",
+                Some(TrustCmd::Resign { .. }) => "trust resign",
+                Some(TrustCmd::Window { .. }) => "trust window",
+            },
+            Cmd::Hook => "hook",
+            Cmd::AgentDocs { .. } => "agent-docs",
+            Cmd::Broker { .. } => "broker",
+            Cmd::Claude { .. } => "claude",
+            Cmd::Codex { .. } => "codex",
+            Cmd::Container { .. } => "container",
+            Cmd::Deploy { cmd } => match cmd {
+                DeployCmd::Add { .. } => "deploy add",
+                DeployCmd::Ls => "deploy ls",
+                DeployCmd::Rm { .. } => "deploy rm",
+                DeployCmd::Serve {
+                    allow_expired: true, ..
+                } => "deploy serve --allow-expired",
+                DeployCmd::Serve { .. } => "deploy serve",
+                DeployCmd::Run { .. } => "deploy run",
+            },
+            Cmd::Relay { .. } => "relay",
+            Cmd::Run { no_mask: true, .. } => "run --no-mask",
+            Cmd::Run { .. } => "run",
+            Cmd::Completions { .. } => "completions",
+            Cmd::AgentServe { .. } => "__agent",
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum TrustCmd {
     /// Who can read and sign this vault, as a code to compare with your other machines

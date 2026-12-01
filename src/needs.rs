@@ -1,6 +1,6 @@
 //! `[needs]` in `pazz.toml`: the secrets a project needs, by name only, committed with its code. pazz
 //! uses it to say what's missing (and an agent to `pazz request` it), never to choose a vault, scope or value.
-use crate::{guard, runner, settings};
+use crate::{runner, settings};
 use anyhow::{Result, bail};
 
 pub struct Need {
@@ -14,7 +14,7 @@ fn need(name: &str, description: &str) -> Result<Need> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         bail!(
             "pazz.toml [needs]: {:?} is not a secret name (letters, digits, - and _)",
-            guard::clean(name)
+            pazz_core::clean(name)
         );
     }
     Ok(Need {
@@ -78,7 +78,7 @@ pub fn report(have: &[String]) -> Result<()> {
             if n.description.is_empty() {
                 String::new()
             } else {
-                format!("  {}", guard::clean(&n.description))
+                format!("  {}", pazz_core::clean(&n.description))
             },
             if ok {
                 String::new()

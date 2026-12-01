@@ -10,10 +10,9 @@
 //! What the agent account still gets: the values of the allowed scopes, as env vars in a process it
 //! controls. That is inherent to letting code use a secret.
 use crate::ctx::Ctx;
-use crate::proxy::Placeholder;
-use crate::{guard, ops, runner, store, vault};
+use crate::{ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+use pazz_core::{Caller, Placeholder, Req, Resp};
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
@@ -21,52 +20,6 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
-
-#[derive(Serialize, Deserialize, Default)]
-pub struct Req {
-    pub op: String,
-    pub cwd: PathBuf,
-    #[serde(default)]
-    pub argv: Vec<String>,
-    #[serde(default)]
-    pub env: Option<String>,
-    /// secret name (relative to the scope) or search pattern
-    #[serde(default)]
-    pub name: String,
-    /// value for `insert`; never sent back
-    #[serde(default)]
-    pub value: Option<Zeroizing<String>>,
-    #[serde(default)]
-    pub keywords: Vec<String>,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub length: Option<usize>,
-    #[serde(default)]
-    pub no_symbols: bool,
-    #[serde(default)]
-    pub force: bool,
-    /// `run --only`: release just these
-    #[serde(default)]
-    pub only: Vec<String>,
-}
-
-#[derive(Serialize, Deserialize, Default)]
-pub struct Resp {
-    pub ok: bool,
-    #[serde(default)]
-    pub err: String,
-    #[serde(default)]
-    pub env: Vec<(String, Zeroizing<String>)>,
-    #[serde(default)]
-    pub names: Vec<String>,
-    /// Exposed or expiring secrets among those released: names and dates only
-    #[serde(default)]
-    pub notes: Vec<String>,
-    /// Host-tagged secrets as tokens, for `pazz run` to serve through its local port
-    #[serde(default)]
-    pub placeholders: Vec<crate::proxy::Placeholder>,
-}
 
 #[cfg(unix)]
 pub fn default_socket() -> PathBuf {
@@ -141,6 +94,9 @@ pub struct Policy {
     pub include_parents: bool,
     /// Environments the agent may ask for; none means shared values only.
     pub envs: Vec<String>,
+    /// Of those, the protected ones a person opened for this broker (`--allow-protected`): every
+    /// release and new entry is approved, and nothing in them changes.
+    pub opened: Vec<String>,
     /// Withhold secrets tagged with hosts: the agent's sandbox proxy injects them instead.
     pub no_hosted: bool,
     /// In a `pazz claude` session, the host-tagged entries Claude Code's proxy holds: those are
@@ -166,6 +122,28 @@ pub struct Policy {
     /// Host-tagged secrets go out as placeholders that this broker swaps for the value on the way
     /// to their host; none means they are released like any other (a container relay).
     pub placeholders: Option<std::sync::Arc<crate::proxy::Registry>>,
+}
+
+impl Policy {
+    /// Who this broker answers, from how it was started (core-policy §2): every request it takes
+    /// is for that caller.
+    pub fn caller(&self) -> Caller {
+        #[cfg(unix)]
+        if self.fixed.is_some() {
+            return Caller::Deployment;
+        }
+        #[cfg(unix)]
+        let session = self.session.is_some();
+        #[cfg(not(unix))]
+        let session = false;
+        if !self.map.is_empty() {
+            Caller::Container
+        } else if session {
+            Caller::Session
+        } else {
+            Caller::BrokerClient
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -234,15 +212,18 @@ pub fn serve(o: Options) -> Result<()> {
     if !o.allow_protected.is_empty() && o.confirm == Confirm::Off {
         bail!("--allow-protected needs --confirm: every release of a protected environment is approved");
     }
+    // the rule every request is checked by, for the environments known protected now; the same for
+    // every brokered caller, as it depends only on what this broker serves
+    let served: Vec<String> = o.allow_env.iter().chain(&o.allow_protected).cloned().collect();
     for e in &o.allow_env {
-        crate::envs::validate(e)?;
-        if protected.contains(e) && !o.allow_protected.contains(e) {
-            bail!(
-                "{e} is a protected environment; agents never get it (`--allow-protected {e}` for one session, or `pazz env unprotect {e}`)"
-            );
-        }
+        pazz_core::check_env(e)?;
+        pazz_core::policy::check_env(
+            Caller::BrokerClient,
+            e,
+            protected.contains(e),
+            Some((&served, &o.allow_protected)),
+        )?;
     }
-    guard::require_human("broker")?;
     if o.users.is_empty() || o.allow.is_empty() {
         bail!("give the agent's account with --for and at least one directory with --allow");
     }
@@ -262,7 +243,8 @@ pub fn serve(o: Options) -> Result<()> {
         quiet_until: Default::default(),
         include_parents: o.include_parents,
         // a protected environment opened for this broker is one it serves, as in `pazz claude`
-        envs: o.allow_env.iter().chain(&o.allow_protected).cloned().collect(),
+        envs: served,
+        opened: o.allow_protected.clone(),
         no_hosted: o.no_hosted,
         held: o.held,
         session: o.session,
@@ -519,7 +501,17 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     // you, pulled by a sync, rotated or newly tagged in another store)
     #[cfg(unix)]
     if let Some((folder, v)) = &policy.fixed {
-        return answer_fixed(&Ctx::new(v.clone(), None), who, &req, folder, policy);
+        return answer_fixed(
+            &Ctx::for_caller(Caller::Deployment, v.clone(), None),
+            who,
+            &req,
+            folder,
+            policy,
+        );
+    }
+    // what a broker takes is the policy table's
+    if !pazz_core::policy::by_op(&req.op).is_some_and(|c| pazz_core::policy::allows(policy.caller(), c)) {
+        bail!("unsupported request");
     }
     let requested = if policy.map.is_empty() {
         req.cwd.clone()
@@ -533,7 +525,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     let outside = || {
         anyhow::anyhow!(
             "{} is not inside the project this host serves",
-            guard::clean(&req.cwd.display().to_string())
+            pazz_core::clean(&req.cwd.display().to_string())
         )
     };
     let cwd = match requested.canonicalize() {
@@ -557,24 +549,22 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         None => p.to_path_buf(),
     };
     let v = vault::resolve_at(policy.vault.as_deref(), false, &project_of(&cwd))?;
-    // only environments explicitly allowed on the broker; directory defaults are ignored here
-    if let Some(e) = &req.env
-        && !policy.envs.contains(e)
-    {
-        bail!("environment {e:?} is not allowed by this broker");
-    }
-    let cx = &Ctx::new(v, req.env.clone());
+    // only environments allowed on the broker; directory defaults are ignored here
+    let cx = &Ctx::for_caller(policy.caller(), v, req.env.clone());
     // a protected environment opened to this session (`--allow-protected`) is for running with. It
     // may gain new entries the user approves one by one, so credentials can get into it, but nothing
-    // in it is replaced or removed: that would let an agent quietly redirect production
-    let protected_env = cx.env.clone().filter(|e| crate::envs::is_protected(Some(cx), e));
-    // the start-up check knew only the vault resolved there, if any; a request's vault may protect
-    // more. `--allow-protected` forces approval on, so without it this one came in by `--allow-env`
-    if let Some(e) = &protected_env
-        && policy.confirm == Confirm::Off
-    {
-        bail!("environment {e:?} is protected in this vault; agents get it only with `--allow-protected {e}`");
-    }
+    // in it is replaced or removed: that would let an agent quietly redirect production. Checked
+    // against this request's vault: the start-up check knew only the vault resolved there, if any
+    let protected_env = match &cx.env {
+        Some(e) => pazz_core::policy::check_env(
+            cx.caller,
+            e,
+            crate::envs::is_protected(Some(cx), e),
+            Some((&policy.envs, &policy.opened)),
+        )?
+        .then(|| e.clone()),
+        None => None,
+    };
     if let Some(e) = &protected_env
         && (matches!(req.op.as_str(), "generate" | "tag" | "rm")
             || (matches!(req.op.as_str(), "insert" | "request") && req.force))
@@ -592,27 +582,23 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         );
     }
     let scope = store::scope_prefix_at(&project_of(&cwd));
-    if crate::envs::of_path(&scope).is_some() {
+    if pazz_core::env_of(&scope).is_some() {
         bail!(
             "scope {} contains an @environment level; work from the project directory and choose the environment with --env",
-            guard::clean(&scope)
+            pazz_core::clean(&scope)
         );
     }
     if scope != served && !scope.starts_with(&format!("{served}/")) {
         bail!(
             "scope {} is outside the served scope {}",
-            guard::clean(&scope),
-            guard::clean(&served)
+            pazz_core::clean(&scope),
+            pazz_core::clean(&served)
         );
     }
-    let floor = if policy.include_parents {
-        String::new()
-    } else {
-        served.clone()
-    };
+    let floor = pazz_core::policy::floor(cx.caller, &served, policy.include_parents);
     match req.op.as_str() {
         "env" => {
-            let all = runner::scope_entries(cx, &scope, &floor)?;
+            let all = runner::scope_entries(cx, &scope, floor)?;
             store::prefetch_meta(cx, &all.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
             let entries = runner::select(all, &req.only)?;
             let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
@@ -646,7 +632,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         }
         // the variables `env` would release, without values: for `pazz needs`
         "names" => {
-            let all = runner::scope_entries(cx, &scope, &floor)?;
+            let all = runner::scope_entries(cx, &scope, floor)?;
             Ok(Resp {
                 ok: true,
                 names: all
@@ -682,7 +668,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             }
             let present: std::collections::BTreeSet<String> = store::all_secrets(cx, &scope)
                 .iter()
-                .filter_map(|p| crate::envs::of_path(p).map(String::from))
+                .filter_map(|p| pazz_core::env_of(p).map(String::from))
                 .collect();
             for e in present.iter().filter(|e| !policy.envs.contains(e)) {
                 names.push(format!("refused  {e}"));
@@ -698,17 +684,17 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             names: store::all_secrets(cx, &scope)
                 .into_iter()
                 .filter(|s| store::matches(cx, s, &req.name))
-                .map(|s| format!("{}{}", guard::clean(&s), ops::describe(cx, &s)))
+                .map(|s| format!("{}{}", pazz_core::clean(&s), ops::describe(cx, &s)))
                 .collect(),
             ..Default::default()
         }),
         "info" => {
             let p = existing(cx, &scope, &req.name)?;
             let leaf = p.rsplit('/').next().unwrap_or(&p).to_string();
-            let mut names = vec![format!("{}{}", guard::clean(&p), ops::describe(cx, &p))];
+            let mut names = vec![format!("{}{}", pazz_core::clean(&p), ops::describe(cx, &p))];
             for o in store::all_secrets(cx, &scope) {
                 if o != p && o.ends_with(&format!("/{leaf}")) && strip_env(&o) == strip_env(&p) {
-                    names.push(format!("  also: {}", guard::clean(&o)));
+                    names.push(format!("  also: {}", pazz_core::clean(&o)));
                 }
             }
             Ok(Resp {
@@ -721,13 +707,13 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             let t = target(cx.env.as_deref(), &scope, &req.name)?;
             crate::envs::check_shared_write(cx, &t)?;
             if store::exists(cx, &t) && !req.force {
-                bail!("{} exists (use -f to ask for a new value)", guard::clean(&t));
+                bail!("{} exists (use -f to ask for a new value)", pazz_core::clean(&t));
             }
             if protected_env.is_some() {
                 still_free(cx, &scope, &req.name, &t)?;
             }
             check_quiet(policy)?;
-            eprintln!("[pazz broker] {who} asks the user for {}", guard::clean(&t));
+            eprintln!("[pazz broker] {who} asks the user for {}", pazz_core::clean(&t));
             ops::check_meta(&req.keywords, req.description.as_deref(), None)?;
             let v = match dialog(cx, || ops::ask_human(&t, req.description.as_deref())) {
                 Ok(v) => v,
@@ -740,10 +726,10 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 still_free(cx, &scope, &req.name, &t)?;
             }
             ops::store_requested(cx, &t, &v, &req.keywords, req.description.clone())?;
-            eprintln!("[pazz broker] {who} request {}: stored", guard::clean(&t));
+            eprintln!("[pazz broker] {who} request {}: stored", pazz_core::clean(&t));
             Ok(Resp {
                 ok: true,
-                names: vec![format!("stored {}", guard::clean(&t))],
+                names: vec![format!("stored {}", pazz_core::clean(&t))],
                 ..Default::default()
             })
         }
@@ -762,7 +748,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             check_quiet(policy)?;
             eprintln!(
                 "[pazz broker] {who} asks for access: {:?}",
-                req.argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>()
+                req.argv.iter().map(|a| pazz_core::clean(a)).collect::<Vec<_>>()
             );
             let granted = dialog(cx, || {
                 crate::grants::request(&project_of(&cwd), &req.argv, req.description.as_deref())
@@ -785,14 +771,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             let t = target(cx.env.as_deref(), &scope, &req.name)?;
             crate::envs::check_shared_write(cx, &t)?;
             if store::exists(cx, &t) && !req.force {
-                bail!("{} exists (use -f to overwrite)", guard::clean(&t));
-            }
-            // another store may keep no earlier version to go back to
-            if cx.vault.backend.is_some() && crate::backend::taken(cx, &t)? {
-                bail!(
-                    "replacing a value in {}'s store is for the user, not an agent",
-                    cx.vault.name
-                );
+                bail!("{} exists (use -f to overwrite)", pazz_core::clean(&t));
             }
             let value = if req.op == "generate" {
                 let len = req.length.unwrap_or(25);
@@ -811,10 +790,10 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 still_free(cx, &scope, &req.name, &t)?;
             }
             ops::store_value(cx, &t, &value, &req.keywords, req.description.clone(), &req.op)?;
-            eprintln!("[pazz broker] {who} {} {}", req.op, guard::clean(&t));
+            eprintln!("[pazz broker] {who} {} {}", req.op, pazz_core::clean(&t));
             Ok(Resp {
                 ok: true,
-                names: vec![format!("stored {}", guard::clean(&t))],
+                names: vec![format!("stored {}", pazz_core::clean(&t))],
                 ..Default::default()
             })
         }
@@ -822,21 +801,18 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             let p = existing(cx, &scope, &req.name)?;
             ops::apply_meta(cx, &p, &req.keywords, req.description.clone(), None)?;
             store::commit(cx, &format!("tag {p}"));
-            eprintln!("[pazz broker] {who} tag {}", guard::clean(&p));
+            eprintln!("[pazz broker] {who} tag {}", pazz_core::clean(&p));
             Ok(Resp {
                 ok: true,
                 ..Default::default()
             })
         }
         "rm" => {
-            if cx.vault.backend.is_some() {
-                bail!("removing from {}'s store is for the user, not an agent", cx.vault.name);
-            }
             let p = existing(cx, &scope, &req.name)?;
             crate::envs::check_shared_write(cx, &p)?;
             store::remove(cx, &p)?;
             store::commit(cx, &format!("remove {p}"));
-            eprintln!("[pazz broker] {who} rm {}", guard::clean(&p));
+            eprintln!("[pazz broker] {who} rm {}", pazz_core::clean(&p));
             Ok(Resp {
                 ok: true,
                 ..Default::default()
@@ -855,8 +831,14 @@ fn answer_fixed(cx: &Ctx, who: &str, req: &Req, folder: &str, policy: &Policy) -
     if req.env.is_some() {
         bail!(
             "this deployment serves exactly one folder ({}); --env doesn't apply",
-            guard::clean(folder)
+            pazz_core::clean(folder)
         );
+    }
+    if !pazz_core::policy::by_op(&req.op).is_some_and(|c| pazz_core::policy::allows(cx.caller, c)) {
+        if matches!(req.op.as_str(), "find" | "info") {
+            bail!("a deployment can only run with and list its secrets");
+        }
+        bail!("a deployment is read-only; change secrets from a machine that holds the vault");
     }
     match req.op.as_str() {
         "env" => {
@@ -891,8 +873,7 @@ fn answer_fixed(cx: &Ctx, who: &str, req: &Req, folder: &str, policy: &Policy) -
                 .collect(),
             ..Default::default()
         }),
-        "find" | "info" => bail!("a deployment can only run with and list its secrets"),
-        _ => bail!("a deployment is read-only; change secrets from a machine that holds the vault"),
+        _ => bail!("unsupported request"),
     }
 }
 
@@ -915,7 +896,7 @@ fn release(cx: &Ctx, entries: &[(String, String)], policy: &Policy, only: &[Stri
                 Some(v) if crate::pg::is_url(&v) => {}
                 _ if policy.held.as_ref().is_some_and(|h| !h.contains(p)) => bail!(
                     "{} is tagged with a host, and Claude Code holds only the host-tagged secrets of this project's own scope and the session's environment; start `pazz claude` with that environment, or from that directory",
-                    guard::clean(p)
+                    pazz_core::clean(p)
                 ),
                 _ => {
                     withheld.push(k.clone());
@@ -927,21 +908,21 @@ fn release(cx: &Ctx, entries: &[(String, String)], policy: &Policy, only: &[Stri
             // AWS signs each request with its keys: only Claude Code's proxy re-signs them so far
             Some(_) if !hosts.is_empty() && k.starts_with("AWS_") => bail!(
                 "{k} is tagged with a host, and AWS keys can only be placeholders in `pazz claude` sessions, whose proxy re-signs requests; untag it (`pazz tag -r {} --host …`) to use it here",
-                guard::clean(p)
+                pazz_core::clean(p)
             ),
             Some(_) if !hosts.is_empty() => {
                 // the proxy connects to one named host; a wildcard can't be dialled
                 let Some(host) = hosts.iter().find(|h| !h.contains('*')) else {
                     bail!(
                         "{} is tagged only with wildcard hosts; tag it with the exact host its requests go to",
-                        guard::clean(p)
+                        pazz_core::clean(p)
                     );
                 };
                 if let Some(v) = runner::value_if_readable(cx, p)? {
                     if crate::pg::is_url(&v) && crate::pg::parse(&v)?.host != *host {
                         bail!(
                             "{} connects to another host than the one it is tagged with",
-                            guard::clean(p)
+                            pazz_core::clean(p)
                         );
                     }
                     issue.push((k.clone(), v, host.clone()));
@@ -957,8 +938,8 @@ fn release(cx: &Ctx, entries: &[(String, String)], policy: &Policy, only: &[Stri
     {
         bail!(
             "no secret {} here: Claude Code holds it as a placeholder; use ${} directly in this session",
-            guard::clean(w),
-            guard::clean(w)
+            pazz_core::clean(w),
+            pazz_core::clean(w)
         );
     }
     let mut ph: Vec<Placeholder> = Vec::new();
@@ -1002,7 +983,7 @@ fn map_path(path: &Path, map: &[(PathBuf, PathBuf)]) -> Result<PathBuf> {
         .with_context(|| {
             format!(
                 "{} is not inside the project mounted from this host",
-                guard::clean(&path.display().to_string())
+                pazz_core::clean(&path.display().to_string())
             )
         })
 }
@@ -1021,7 +1002,7 @@ fn host_join(host: &Path, rest: &Path) -> PathBuf {
 /// A command line as logged: each argument cleaned and shortened, and only the first 20, so a caller
 /// can't fill the host's disk through the log.
 fn log_argv(argv: &[String]) -> Vec<String> {
-    argv.iter().take(20).map(|a| guard::clean(a)).collect()
+    argv.iter().take(20).map(|a| pazz_core::clean(a)).collect()
 }
 
 fn strip_env(p: &str) -> String {
@@ -1044,7 +1025,7 @@ fn target(env: Option<&str>, scope: &str, name: &str) -> Result<String> {
     }
     parts.push(name.to_string());
     let t = parts.join("/");
-    store::check_name(&t)?;
+    pazz_core::check_name(&t)?;
     Ok(t)
 }
 
@@ -1060,7 +1041,7 @@ fn existing(cx: &Ctx, scope: &str, name: &str) -> Result<String> {
             return Ok(shared);
         }
     }
-    bail!("{} not found in this directory's scope", guard::clean(name))
+    bail!("{} not found in this directory's scope", pazz_core::clean(name))
 }
 
 /// Refuses a new dialog while the person's last "no" is recent.
@@ -1190,8 +1171,8 @@ fn approved_write(cx: &Ctx, policy: &Policy, who: &str, env: &str, path: &str) -
 /// would override `DATABASE_URL`, and a new `@prod` entry the shared or parent value prod used
 /// until then. Checked before the dialog and again after: other requests run while it is open.
 fn still_free(cx: &Ctx, scope: &str, name: &str, path: &str) -> Result<()> {
-    if store::exists(cx, path) || (cx.vault.backend.is_some() && crate::backend::taken(cx, path)?) {
-        bail!("{} exists; nothing replaced", guard::clean(path));
+    if store::exists(cx, path) || store::taken(cx, path)? {
+        bail!("{} exists; nothing replaced", pazz_core::clean(path));
     }
     let (sub, leaf) = name.trim_end_matches('/').rsplit_once('/').unwrap_or(("", name));
     let at = [scope, sub]
@@ -1204,8 +1185,8 @@ fn still_free(cx: &Ctx, scope: &str, name: &str, path: &str) -> Result<()> {
     if let Some((_, used)) = runner::scope_entries(cx, &at, "")?.into_iter().find(|(k, _)| *k == var) {
         bail!(
             "{} would override {var}, which runs here already use from {}; nothing replaced",
-            guard::clean(path),
-            guard::clean(&used)
+            pazz_core::clean(path),
+            pazz_core::clean(&used)
         );
     }
     Ok(())
@@ -1217,7 +1198,7 @@ fn ask_write(who: &str, env: &str, path: &str) -> Result<bool> {
     write!(
         tty,
         "[pazz broker] {who} wants to add {} to protected environment {env:?}; the agent supplies the value. Allow? [y/N] ",
-        guard::clean(path)
+        pazz_core::clean(path)
     )?;
     let mut l = String::new();
     BufReader::new(tty).read_line(&mut l)?;
@@ -1232,7 +1213,7 @@ fn ask(cx: &Ctx, who: &str, scope: &str, argv: &[String], names: &[&str], sessio
         "[pazz broker] {who} wants {} for scope {scope:?} env {:?} to run {:?}. Allow? [y/N{}] ",
         names.join(", "),
         cx.env.clone().unwrap_or_else(|| "none".into()),
-        argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>(),
+        argv.iter().map(|a| pazz_core::clean(a)).collect::<Vec<_>>(),
         if session_ok { ", a = for this session" } else { "" }
     )?;
     let mut l = String::new();
@@ -1307,7 +1288,7 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
         },
     )?;
     for n in &r.notes {
-        eprintln!("[pazz] {}", guard::clean(n));
+        eprintln!("[pazz] {}", pazz_core::clean(n));
     }
     if req_only_empty {
         let got: Vec<String> = r
@@ -1353,7 +1334,7 @@ pub fn client(sock: &Path, mut req: Req) -> Result<()> {
     req.cwd = std::env::current_dir()?;
     req.env = req.env.filter(|e| e != "none");
     for n in call(sock, &req)?.names {
-        println!("{}", guard::clean(&n));
+        println!("{}", pazz_core::clean(&n));
     }
     Ok(())
 }
@@ -1402,6 +1383,7 @@ mod tests {
             quiet_until: Default::default(),
             include_parents: false,
             envs: Vec::new(),
+            opened: Vec::new(),
             no_hosted: false,
             held: None,
             session: None,

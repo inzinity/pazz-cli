@@ -19,13 +19,13 @@ native() {
   step "$(uname -s): format"
   cargo fmt --check
   step "$(uname -s): lint"
-  cargo clippy --all-targets --locked -- -D warnings
+  cargo clippy --workspace --all-targets --locked -- -D warnings
   step "$(uname -s): dependencies (advisories, licences, sources)"
   command -v cargo-deny >/dev/null || { echo "install cargo-deny (brew install cargo-deny)"; exit 1; }
   cargo deny check
   step "$(uname -s): tests"
   command -v age >/dev/null || echo "note: age not installed; interop tests will skip (brew install age)"
-  cargo test --locked --features fast-kdf
+  cargo test --workspace --locked --features fast-kdf
   # the fast work factor is for tests only: a normal build must still use the full one
   cargo test --locked --bin pazz release_builds_use_the_full_work_factor
 }
@@ -50,8 +50,8 @@ linux() {
       PATH=/usr/local/cargo/bin:/usr/bin:/bin bash -euo pipefail -c "
         cd ~/src
         cargo fmt --check
-        cargo clippy --all-targets --locked -- -D warnings
-        cargo test --locked --features fast-kdf
+        cargo clippy --workspace --all-targets --locked -- -D warnings
+        cargo test --workspace --locked --features fast-kdf
         cargo test --locked --bin pazz release_builds_use_the_full_work_factor
       "
   '

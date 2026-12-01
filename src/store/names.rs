@@ -14,7 +14,7 @@ pub fn scope_prefix_at(dir: &Path) -> String {
     if let Ok(cfg) = crate::vault::load()
         && let Some((root, name)) = crate::vault::scope_alias(&cfg, dir)
         && let Ok(rel) = dir.strip_prefix(&root)
-        && check_name(&name).is_ok()
+        && pazz_core::check_name(&name).is_ok()
     {
         return join(&name, &slash(rel));
     }
@@ -50,7 +50,7 @@ fn target_in_env(name: &str, env: Option<&str>) -> Result<String> {
     let n = if let Some(abs) = name.strip_prefix('/') {
         abs.to_string()
     } else if let Some(e) = env
-        && crate::envs::of_path(name).is_none()
+        && pazz_core::env_of(name).is_none()
     {
         join(&join(&scope_prefix(), &format!("@{e}")), name)
     } else {
@@ -61,7 +61,7 @@ fn target_in_env(name: &str, env: Option<&str>) -> Result<String> {
     if n.is_empty() {
         bail!("give the secret a name");
     }
-    check_name(&n)?;
+    pazz_core::check_name(&n)?;
     Ok(n)
 }
 
@@ -97,7 +97,7 @@ pub fn resolve(cx: &Ctx, name: &str) -> Result<String> {
         };
     }
     let mut prefix = scope_prefix();
-    let env = cx.env.as_deref().filter(|_| crate::envs::of_path(name).is_none());
+    let env = cx.env.as_deref().filter(|_| pazz_core::env_of(name).is_none());
     loop {
         if let Some(e) = &env {
             let cand = target_in(&join(&prefix, &format!("@{e}")), name)?;
@@ -118,7 +118,7 @@ pub fn resolve(cx: &Ctx, name: &str) -> Result<String> {
 
 pub(super) fn target_in(prefix: &str, name: &str) -> Result<String> {
     let name = name.trim_end_matches('/');
-    check_name(name)?;
+    pazz_core::check_name(name)?;
     Ok(join(prefix, name))
 }
 
@@ -126,50 +126,7 @@ pub fn check_scope_name(n: &str) -> Result<()> {
     if n.is_empty() {
         bail!("empty scope name");
     }
-    check_name(n)
-}
-
-/// Dot-components are rejected so a secret can never be named `.identity`, `.git`, or `..`.
-pub fn check_name(n: &str) -> Result<()> {
-    if n.split('/')
-        .filter_map(|c| c.strip_prefix('@'))
-        .any(|e| crate::envs::validate(e).is_err())
-    {
-        bail!("invalid environment in path {n:?}");
-    }
-    if n.split('/')
-        .any(|c| c.is_empty() || c.starts_with('.') || c.contains(['\\', '\0', ':']))
-        && !n.is_empty()
-    {
-        bail!(
-            "invalid path {n:?}: no empty or dot-prefixed parts (a hidden directory like ~/.foo needs `pazz scope set <name>`)"
-        );
-    }
-    Ok(())
-}
-
-/// `prefix` is the current scope or below it.
-pub fn within_scope(prefix: &str) -> bool {
-    let scope = scope_prefix();
-    scope.is_empty() || prefix == scope || prefix.starts_with(&format!("{scope}/"))
-}
-
-pub fn is_visible(path: &str) -> bool {
-    visible_depth(path).is_some()
-}
-
-pub(super) fn visible_depth(path: &str) -> Option<usize> {
-    // Visible = in an ancestor scope (inherited) or below the current scope.
-    let scope = scope_prefix();
-    let dir = path.rsplit_once('/').map_or("", |x| x.0);
-    let under = |a: &str, b: &str| a.is_empty() || b == a || b.starts_with(&format!("{a}/"));
-    if under(dir, &scope) {
-        Some(dir.len())
-    } else if under(&scope, dir) {
-        Some(scope.len())
-    } else {
-        None
-    }
+    pazz_core::check_name(n)
 }
 
 /// Exact name (walking up scopes) first, then keyword lookup among visible secrets.
@@ -178,10 +135,11 @@ pub fn resolve_any(cx: &Ctx, query: &str) -> Result<String> {
         return Ok(p);
     }
     let q = query.to_lowercase();
+    let scope = scope_prefix();
     let mut hits: Vec<(usize, String)> = all_secrets(cx, "")
         .into_iter()
         .filter(|p| read_meta(cx, p).keywords.contains(&q))
-        .filter_map(|p| visible_depth(&p).map(|d| (d, p)))
+        .filter_map(|p| pazz_core::policy::nearness(&scope, &p).map(|d| (d, p)))
         .collect();
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));
     match hits.as_slice() {

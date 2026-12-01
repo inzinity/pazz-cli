@@ -192,7 +192,7 @@ pub fn set_pin(cx: &Ctx) -> Result<()> {
     let lookalikes: Vec<_> = files
         .keys()
         .filter(|k| !TRUST_NAMES.contains(&k.rsplit('/').next().unwrap_or(k)))
-        .map(|k| crate::guard::clean(k))
+        .map(|k| pazz_core::clean(k))
         .collect();
     if !lookalikes.is_empty() {
         bail!(
@@ -266,10 +266,10 @@ pub fn trust_diff(cx: &Ctx) -> Vec<String> {
         let o: Vec<&str> = old.get(path).map(|s| s.lines().collect()).unwrap_or_default();
         let n: Vec<&str> = new.get(path).map(|s| s.lines().collect()).unwrap_or_default();
         for l in n.iter().filter(|l| !o.contains(l)) {
-            out.push(format!("+ {}: {}", crate::guard::clean(path), crate::guard::clean(l)));
+            out.push(format!("+ {}: {}", pazz_core::clean(path), pazz_core::clean(l)));
         }
         for l in o.iter().filter(|l| !n.contains(l)) {
-            out.push(format!("- {}: {}", crate::guard::clean(path), crate::guard::clean(l)));
+            out.push(format!("- {}: {}", pazz_core::clean(path), pazz_core::clean(l)));
         }
     }
     out

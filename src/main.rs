@@ -38,6 +38,7 @@ use crate::ctx::Ctx;
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
 use cli::{AutosyncCmd, Cli, Cmd, DeployCmd, TrustCmd};
+use pazz_core::policy;
 use std::time::Duration;
 
 use crate::admin::init;
@@ -75,6 +76,14 @@ fn run() -> Result<()> {
     // the hook runs outside any sandbox for every tool call, including in brokered sessions
     if matches!(cli.cmd, Some(Cmd::Hook)) {
         return guard::hook();
+    }
+    let command = policy::command(cli.cmd.as_ref().map_or("ls", Cmd::policy_name)).expect("every command has a row");
+    // inside a broker's boundary `claude` and `codex` start the agent without a sandbox of their own:
+    // there is nothing for a person to set up
+    let in_boundary =
+        std::env::var_os("PAZZ_BROKER").is_some() && matches!(cli.cmd, Some(Cmd::Claude { .. } | Cmd::Codex { .. }));
+    if !in_boundary {
+        policy::gate(ctx::caller(), command)?;
     }
     // settings live in the project, not a vault: the same with or without a broker. They are written
     // for an environment only when --env is given, not for the directory's or session's default
@@ -115,8 +124,18 @@ fn run() -> Result<()> {
     // the agent's own OS account has no vaults: everything goes through the user's broker
     #[cfg(unix)]
     if let Some(sock) = std::env::var_os("PAZZ_BROKER") {
+        // what a broker takes is the policy table's; anything else has no way through one
+        let refused = || {
+            anyhow::anyhow!(
+                "with PAZZ_BROKER set, pazz can {}; values are never shown",
+                policy::broker_commands()
+            )
+        };
+        if command.broker.is_none() {
+            return Err(refused());
+        }
         let sock = std::path::PathBuf::from(sock);
-        let req = |op: &str| broker::Req {
+        let req = |op: &str| pazz_core::Req {
             op: op.into(),
             env: cli.environment.clone(),
             ..Default::default()
@@ -128,7 +147,7 @@ fn run() -> Result<()> {
             Some(Cmd::Ls { .. }) | None => broker::client(&sock, req("ls")),
             Some(Cmd::Env { cmd: cli::EnvCmd::Ls }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     env: cli.environment.clone(),
                     ..req("envs")
                 },
@@ -136,7 +155,7 @@ fn run() -> Result<()> {
             Some(Cmd::Needs) => needs::report(
                 &broker::call(
                     &sock,
-                    &broker::Req {
+                    &pazz_core::Req {
                         cwd: std::env::current_dir()?,
                         env: cli.environment.clone().filter(|e| e != "none"),
                         ..req("names")
@@ -146,12 +165,12 @@ fn run() -> Result<()> {
             ),
             Some(Cmd::Find { pattern }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name: pattern,
                     ..req("find")
                 },
             ),
-            Some(Cmd::Info { name }) => broker::client(&sock, broker::Req { name, ..req("info") }),
+            Some(Cmd::Info { name }) => broker::client(&sock, pazz_core::Req { name, ..req("info") }),
             Some(Cmd::Generate {
                 name,
                 length,
@@ -163,7 +182,7 @@ fn run() -> Result<()> {
                 ..
             }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     length,
                     no_symbols,
@@ -182,7 +201,7 @@ fn run() -> Result<()> {
                 description,
             }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     value: Some(ops::read_value(multiline, echo)?),
                     force,
@@ -202,7 +221,7 @@ fn run() -> Result<()> {
                 exposed: None,
             }) if hosts.is_empty() && reach.is_empty() => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     keywords,
                     description,
@@ -211,10 +230,10 @@ fn run() -> Result<()> {
             ),
             Some(Cmd::Rm {
                 name, recursive: false, ..
-            }) => broker::client(&sock, broker::Req { name, ..req("rm") }),
+            }) => broker::client(&sock, pazz_core::Req { name, ..req("rm") }),
             Some(Cmd::RequestAccess { grants, why }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     argv: grants,
                     description: why,
                     ..req("access")
@@ -227,7 +246,7 @@ fn run() -> Result<()> {
                 description,
             }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     force,
                     keywords: keyword,
@@ -241,9 +260,7 @@ fn run() -> Result<()> {
             // inside a container (or for an agent account): no sandbox to set up, the boundary is here
             Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
             Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
-            _ => anyhow::bail!(
-                "with PAZZ_BROKER set, pazz can run, ls, env ls, find, info, generate (not -i), insert, request, import, needs, set, unset, settings, tag (keywords and description only) and rm (single entries, not -r); values are never shown"
-            ),
+            _ => Err(refused()),
         };
     }
     let v = cli.vault.as_deref();
@@ -335,16 +352,18 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Status) => status(),
-        Some(Cmd::Needs) => needs::report(
-            &runner::scope_entries(cx(), &store::scope_prefix(), "")?
-                .into_iter()
-                .map(|(k, _)| k)
-                .collect::<Vec<_>>(),
-        ),
+        Some(Cmd::Needs) => {
+            let scope = store::scope_prefix();
+            needs::report(
+                &runner::scope_entries(cx(), &scope, policy::floor(cx().caller, &scope, false))?
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect::<Vec<_>>(),
+            )
+        }
         Some(Cmd::Doctor) => doctor::doctor(cx()),
         Some(Cmd::Vault { cmd }) => vault_cmd(cmd),
         Some(Cmd::Bind { vault: name, path }) => {
-            guard::require_human("bind")?;
             vault::by_name(&name)?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             let mut cfg = vault::load()?;
@@ -358,7 +377,6 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Unbind { path }) => {
-            guard::require_human("unbind")?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             let mut cfg = vault::load()?;
             cfg.bind.retain(|b| std::path::Path::new(&b.path) != p);
@@ -378,12 +396,13 @@ fn run() -> Result<()> {
         Some(Cmd::Show { name }) => show(cx(), &name),
         Some(Cmd::Find { pattern }) => {
             manifest::load(cx())?;
+            let scope = store::scope_prefix();
             for s in store::all_secrets(cx(), "")
                 .into_iter()
-                .filter(|s| !guard::agent_session() || store::is_visible(s))
+                .filter(|s| policy::reach(cx().caller, &scope, s))
                 .filter(|s| store::matches(cx(), s, &pattern))
             {
-                println!("{}{}", guard::clean(&s), describe(cx(), &s));
+                println!("{}{}", pazz_core::clean(&s), describe(cx(), &s));
             }
             Ok(())
         }
@@ -417,7 +436,7 @@ fn run() -> Result<()> {
         ),
         Some(Cmd::Info { name }) => {
             let p = scoped(cx(), store::resolve_any(cx(), &name)?)?;
-            println!("{}{}", guard::clean(&p), describe(cx(), &p));
+            println!("{}{}", pazz_core::clean(&p), describe(cx(), &p));
             // the same name in other environments, so an agent can see what exists without guessing
             let leaf = p.rsplit('/').next().unwrap_or(&p);
             let base = p
@@ -434,7 +453,7 @@ fn run() -> Result<()> {
                         .join("/")
                         == base
             }) {
-                println!("  also: {}", guard::clean(&other));
+                println!("  also: {}", pazz_core::clean(&other));
             }
             Ok(())
         }
@@ -556,7 +575,7 @@ fn run() -> Result<()> {
             if write {
                 guard::write_agent_docs(&dir.unwrap_or(std::env::current_dir()?))
             } else {
-                print!("{}", guard::AGENT_DOC);
+                print!("{}", guard::agent_doc());
                 Ok(())
             }
         }

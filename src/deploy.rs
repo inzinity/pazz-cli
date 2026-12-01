@@ -8,7 +8,7 @@
 //! no signing key, and it trusts the signers pinned in its token rather than whatever the checked-out
 //! repo lists, so a compromised repo cannot change what it believes.
 use crate::ctx::Ctx;
-use crate::{broker, crypto, guard, runner, store, vault};
+use crate::{broker, crypto, runner, store, vault};
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -43,7 +43,7 @@ struct Token {
 }
 
 fn check_name(n: &str) -> Result<()> {
-    crate::vault::check_name(n, "deployment", 40)
+    pazz_core::check_word(n, "deployment", 40)
 }
 
 /// Every deployment in this vault: (name, folder, public key), once per folder it can read.
@@ -81,16 +81,15 @@ pub fn ls(cx: &Ctx) -> Result<()> {
     for (name, folder, key) in list(cx) {
         println!(
             "{}  {}  {}…",
-            guard::clean(&name),
-            guard::clean(&folder),
-            guard::clean(&key.chars().take(16).collect::<String>())
+            pazz_core::clean(&name),
+            pazz_core::clean(&folder),
+            pazz_core::clean(&key.chars().take(16).collect::<String>())
         );
     }
     Ok(())
 }
 
 pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()> {
-    guard::require_human("deploy add")?;
     check_name(name)?;
     if list(cx).iter().any(|(n, _, _)| n == name) {
         bail!("deployment {name} exists; remove it first with `pazz deploy rm {name}`");
@@ -146,7 +145,7 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
                 key: id.to_string().expose_secret().to_string(),
                 signers,
                 floor: m.clock,
-                until: (days > 0).then(|| store::today() + i64::from(days)),
+                until: (days > 0).then(|| pazz_core::today() + i64::from(days)),
                 vault: m.vault,
                 requires_expiry: m.expires.is_some(),
             })?)
@@ -174,7 +173,10 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
     eprintln!(
         "[pazz] deployment {name} may read {folder}, and nothing else{}. Next:",
         if days > 0 {
-            format!(", until {}", store::date_string(store::today() + i64::from(days)))
+            format!(
+                ", until {}",
+                pazz_core::date_string(pazz_core::today() + i64::from(days))
+            )
         } else {
             String::new()
         }
@@ -188,14 +190,13 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
 }
 
 pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
-    guard::require_human("deploy rm")?;
     let folders: Vec<String> = list(cx)
         .into_iter()
         .filter(|(n, _, _)| n == name)
         .map(|(_, f, _)| f)
         .collect();
     if folders.is_empty() {
-        bail!("no deployment named {}", guard::clean(name));
+        bail!("no deployment named {}", pazz_core::clean(name));
     }
     let root = store::store_dir(cx);
     let mut readable = Vec::new();
@@ -220,7 +221,7 @@ pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
     store::commit(cx, &format!("deploy {name}: revoked"));
     eprintln!("[pazz] revoked {name}; run `pazz sync`. It could read, so rotate:");
     for s in readable {
-        eprintln!("  {}", guard::clean(&s));
+        eprintln!("  {}", pazz_core::clean(&s));
     }
     Ok(())
 }
@@ -274,7 +275,7 @@ fn machine(allow_expired: bool) -> Result<(Token, Ctx)> {
     if t.folder.is_empty() {
         bail!("damaged deployment token");
     }
-    store::check_name(&t.folder)?;
+    pazz_core::check_name(&t.folder)?;
     // verify the checkout against the pinned signers now: a vault it can't trust, or a checkout
     // with its manifest deleted, must stop the deployment, not look like an empty folder
     if !store::store_dir(cx).join(crate::manifest::FILE).exists() {
@@ -348,11 +349,11 @@ fn still_valid(cx: &Ctx, t: &Token) -> Result<()> {
     {
         bail!("this checkout is older than the vault was when the token was made (rolled back?); not using it");
     }
-    if t.until.is_some_and(|d| store::today() > d) {
+    if t.until.is_some_and(|d| pazz_core::today() > d) {
         bail!(
             "deployment token {} expired on {}; issue a new one with `pazz deploy add` and `pazz deploy rm` the old one",
-            guard::clean(&t.name),
-            store::date_string(t.until.unwrap_or_default())
+            pazz_core::clean(&t.name),
+            pazz_core::date_string(t.until.unwrap_or_default())
         );
     }
     Ok(())
@@ -391,7 +392,7 @@ fn refresh_checkout(cx: &Ctx) -> Result<()> {
             bail!(
                 "git {}: {}",
                 args[0],
-                guard::clean(String::from_utf8_lossy(&o.stderr).trim())
+                pazz_core::clean(String::from_utf8_lossy(&o.stderr).trim())
             );
         }
         Ok(o.stdout)
@@ -435,9 +436,6 @@ fn refresh_checkout(cx: &Ctx) -> Result<()> {
 pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duration>, allow_expired: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
-    if allow_expired {
-        guard::require_human("deploy serve --allow-expired")?;
-    }
     let (t, cx) = machine(allow_expired)?;
     let _ = SERVING.set(t);
     let t = SERVING.get().context("deployment token")?;
@@ -469,6 +467,7 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
         quiet_until: Default::default(),
         include_parents: false,
         envs: Vec::new(),
+        opened: Vec::new(),
         no_hosted: false,
         held: None,
         session: None,
@@ -494,8 +493,8 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
     eprintln!(
         "[pazz deploy] {} serving {} (read-only) on {} for uid {:?}",
-        guard::clean(&t.name),
-        guard::clean(&t.folder),
+        pazz_core::clean(&t.name),
+        pazz_core::clean(&t.folder),
         socket.display(),
         policy.uids
     );

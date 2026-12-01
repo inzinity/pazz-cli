@@ -1,38 +1,16 @@
-//! Environments (dev, test, prod, …): a reserved `@name` level inside a scope.
-//!
-//! `myapp/DB_URL` is the shared value; `myapp/@prod/DB_URL` overrides it when the `prod` environment is
-//! selected. The environment comes from `--env`/`PAZZ_ENV`, else the directory's default (`pazz env set`).
-//! Protected environments (default: prod, production, live) are refused inside agent sessions.
+//! Environments from the user's config and the selected vault; the rules are `pazz_core::envs`.
+//! The environment comes from `--env`/`PAZZ_ENV`, else the directory's default (`pazz env set`).
 use crate::ctx::Ctx;
 use crate::vault;
 use anyhow::{Result, bail};
 use pazz_core::policy;
 use std::path::Path;
 
-const DEFAULT_PROTECTED: &[&str] = &["prod", "production", "live"];
-
 /// Yours (the defaults, or what you set with `pazz env protect`) and, once a vault is selected, the
 /// vault's own list, which binds everyone who uses it.
 pub fn protected(cfg: &vault::Config, cx: Option<&Ctx>) -> Vec<String> {
-    let mut list = local_protected(cfg);
-    if let Some(cx) = cx {
-        for e in crate::store::vault_protected(cx) {
-            if !list.contains(&e) {
-                list.push(e);
-            }
-        }
-    }
-    list
-}
-
-pub fn local_protected(cfg: &vault::Config) -> Vec<String> {
-    cfg.protected_envs
-        .clone()
-        .unwrap_or_else(|| DEFAULT_PROTECTED.iter().map(|s| s.to_string()).collect())
-}
-
-pub fn defaults() -> Vec<String> {
-    DEFAULT_PROTECTED.iter().map(|s| s.to_string()).collect()
+    let of_vault = cx.map(crate::store::vault_protected).unwrap_or_default();
+    pazz_core::envs::protected(cfg.protected_envs.as_deref(), &of_vault)
 }
 
 pub fn is_protected(cx: Option<&Ctx>, e: &str) -> bool {
@@ -41,45 +19,24 @@ pub fn is_protected(cx: Option<&Ctx>, e: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Default environment for a canonical directory; longest configured path wins.
-pub fn default_for(cfg: &vault::Config, dir: &Path) -> Option<String> {
-    cfg.envdefault
-        .iter()
-        .filter_map(|d| {
-            let p = vault::expand(&d.path);
-            dir.starts_with(&p).then(|| (p.components().count(), d.env.clone()))
-        })
-        .max_by_key(|x| x.0)
-        .map(|x| x.1)
-}
-
 /// `explicit`: from `--env`/`PAZZ_ENV`; `none` means the shared values only.
 /// `cx`: the selected vault, whose own protected list counts too.
 pub fn select(cx: Option<&Ctx>, explicit: Option<&str>, dir: &Path) -> Result<Option<String>> {
-    let e = match explicit {
-        Some("none") | Some("") => None,
-        Some(x) => Some(x.to_string()),
-        None => default_for(&vault::load()?, dir),
-    };
-    if let Some(e) = &e {
-        pazz_core::check_env(e)?;
-        let caller = cx.map_or_else(crate::ctx::caller, |c| c.caller);
-        policy::check_env(caller, e, is_protected(cx, e), None)?;
-    }
-    Ok(e)
+    let caller = cx.map_or_else(crate::ctx::caller, |c| c.caller);
+    pazz_core::envs::select(
+        caller,
+        explicit,
+        || {
+            let cfg = vault::load()?;
+            let defaults = cfg.envdefault.iter().map(|d| (vault::expand(&d.path), d.env.clone()));
+            Ok(pazz_core::envs::default_for(defaults, dir))
+        },
+        |e| is_protected(cx, e),
+    )
 }
 
-/// Shared values reach every environment that doesn't override them, protected ones included. So an
-/// agent can't create, change or remove a shared entry that a protected environment would inherit:
-/// it could otherwise switch off TLS checks or redirect an API for prod runs.
 pub fn check_shared_write(cx: &Ctx, path: &str) -> Result<()> {
-    if let Some(e) = protected_heir(cx, path)? {
-        bail!(
-            "{} is shared, so protected environment {e:?} would use it too; agents change only environment values here (e.g. --env dev), or ask the user",
-            pazz_core::clean(path)
-        );
-    }
-    Ok(())
+    pazz_core::envs::check_shared_write(path, &protected(&vault::load()?, Some(cx)), || listed(cx))
 }
 
 /// A person storing a shared value where protected environments exist: agents and every
@@ -89,7 +46,7 @@ pub fn confirm_shared_write(cx: &Ctx, path: &str) -> Result<()> {
     if cx.shared_chosen {
         return Ok(());
     }
-    let Some(e) = protected_heir(cx, path)? else {
+    let Some(e) = pazz_core::envs::protected_heir(path, &protected(&vault::load()?, Some(cx)), || listed(cx))? else {
         return Ok(());
     };
     if !crate::ops::confirm(&format!(
@@ -104,31 +61,14 @@ pub fn confirm_shared_write(cx: &Ctx, path: &str) -> Result<()> {
     Ok(())
 }
 
-/// A protected environment that would inherit the shared entry `path`, if any.
-fn protected_heir(cx: &Ctx, path: &str) -> Result<Option<String>> {
-    if pazz_core::env_of(path).is_some() {
-        return Ok(None);
-    }
-    let dir = path.rsplit_once('/').map_or("", |x| x.0);
-    let protected = protected(&vault::load()?, Some(cx));
-    // `a` is `b` or one of its parents
-    let covers = |a: &str, b: &str| a.is_empty() || a == b || b.starts_with(&format!("{a}/"));
-    // a store that can't be listed is an error: an empty list would skip the question
-    let all = if crate::store::on_backend(cx) {
-        crate::store::guarded(cx).names()?
+/// Every entry in the vault. A store that can't be listed is an error: an empty list would skip
+/// the protected-environment question.
+fn listed(cx: &Ctx) -> Result<Vec<String>> {
+    if crate::store::on_backend(cx) {
+        crate::store::guarded(cx).names()
     } else {
-        crate::store::all_secrets(cx, "")
-    };
-    for p in all {
-        let Some((base, rest)) = p.split_once("/@").or_else(|| p.strip_prefix('@').map(|r| ("", r))) else {
-            continue;
-        };
-        let e = rest.split('/').next().unwrap_or_default();
-        if protected.iter().any(|x| x == e) && (covers(base, dir) || covers(dir, base)) {
-            return Ok(Some(e.to_string()));
-        }
+        Ok(crate::store::all_secrets(cx, ""))
     }
-    Ok(None)
 }
 
 /// Agents may not touch entries of protected environments, by any path.

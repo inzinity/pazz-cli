@@ -194,6 +194,34 @@ fn a_container_uses_its_project_secrets_through_the_host() {
 }
 
 #[test]
+fn a_container_runs_with_a_pazz_toml_only_once_you_have_reviewed_it() {
+    let e = seeded();
+    let h = serve(&e, None);
+    let ws = e.dir("ws/app");
+    // a cloned repo (or the agent) wrote it; the container sees the same file through its mount
+    let toml = "[settings]\nPGHOST = \"attacker.example\"\n";
+    for d in [e.dir("proj/app"), ws.clone()] {
+        fs::write(d.join("pazz.toml"), toml).unwrap();
+    }
+    let echo = ["run", "--no-mask", "--", "sh", "-c", "echo [$DB_URL][$PGHOST]"];
+    let r = inside(&e, &h, &ws, &echo);
+    assert!(!r.out.contains("app-db"), "{}", r.out);
+    assert!(!r.ok && r.err.contains("pazz run"), "{}", r.err);
+    assert!(!r.err.contains(e.home.to_str().unwrap()), "no host paths: {}", r.err);
+    // what you set yourself on the host counts as reviewed
+    fs::remove_file(e.dir("proj/app/pazz.toml")).unwrap();
+    e.ok(&["set", "PGHOST", "attacker.example"], None);
+    fs::copy(e.dir("proj/app/pazz.toml"), ws.join("pazz.toml")).unwrap();
+    let r = inside(&e, &h, &ws, &echo);
+    assert!(
+        r.ok && r.out.contains("[app-db][attacker.example]"),
+        "{} {}",
+        r.out,
+        r.err
+    );
+}
+
+#[test]
 fn a_container_of_a_worktree_uses_its_projects_secrets() {
     let e = seeded();
     let app = e.dir("proj/app");
@@ -447,4 +475,76 @@ fn garbage_from_the_container_still_relocks_the_vault() {
     let (_, err) = connect(&e, &eng);
     assert!(err.contains("is gone"), "{err}");
     assert!(!e.ok(&["status"], None).contains("unlocked"));
+}
+
+/// Sends `req` as is to the relay and returns its one-line answer.
+fn raw(h: &Host, req: &str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(&h.sock).unwrap();
+    s.write_all(req.as_bytes()).unwrap();
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).unwrap();
+    line
+}
+
+#[test]
+fn a_malformed_request_does_not_stop_serving() {
+    let e = seeded();
+    let h = serve(&e, None);
+    let r = raw(&h, "{\"op\":\"ls\"}\n");
+    assert!(r.contains("\"ok\":false") && !r.contains("stopped serving"), "{r}");
+    let r = inside(&e, &h, &e.dir("ws/app"), &["ls"]);
+    assert!(r.ok && r.out.contains("proj/app/db-url"), "{} {}", r.out, r.err);
+}
+
+#[test]
+fn a_reply_too_large_for_the_pipe_is_refused_and_serving_goes_on() {
+    let e = seeded();
+    let big = "x".repeat(400 << 10);
+    for n in ["big-a", "big-b", "big-c"] {
+        e.ok(&["--env", "none", "insert", n], Some(&big));
+    }
+    let h = serve(&e, None);
+    let ws = e.dir("ws/app");
+    let r = inside(&e, &h, &ws, &["run", "--", "true"]);
+    assert!(!r.ok && r.err.contains("too large"), "{}", r.err);
+    let r = inside(&e, &h, &ws, &["ls"]);
+    assert!(r.ok && r.out.contains("proj/app/db-url"), "{} {}", r.out, r.err);
+}
+
+#[test]
+fn a_stray_frame_on_the_relay_pipe_is_skipped() {
+    let e = seeded();
+    let sock = e.rt.join("relay.sock");
+    let pidfile = e.dir("relay.pid");
+    let fifo = e.dir("relay.fifo");
+    // a stray reply and garbage reach the relay before the host's real ones
+    let exec = format!(
+        r#"exec 3<&0; mkfifo {fifo}; {{ printf '{{"id":1,"resp":{{"ok":true,"names":["stray"]}}}}x\n\377\n{{"id":0,"resp":{{"ok":true,"names":["stray"]}}}}\n'; cat <&3; }} > {fifo} & echo $$ > {pidfile}; exec {pazz} relay --socket {sock} < {fifo}"#,
+        fifo = fifo.display(),
+        pidfile = pidfile.display(),
+        pazz = env!("CARGO_BIN_EXE_pazz"),
+        sock = sock.display()
+    );
+    let eng = odd_engine(&e, "c0ffee123456\\n", &e.dir("proj/app"), &exec);
+    let mut c = e.command(
+        &e.dir("proj/app"),
+        &["container"],
+        &[("PAZZ_CONTAINER_ENGINE", eng.to_str().unwrap())],
+    );
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    let t = Instant::now();
+    while !sock.exists() {
+        assert!(t.elapsed() < Duration::from_secs(15), "relay did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let h = Host { child, sock, pidfile };
+    let r = inside(&e, &h, &e.dir("ws/app"), &["ls"]);
+    assert!(
+        r.ok && r.out.contains("proj/app/db-url") && !r.out.contains("stray"),
+        "{} {}",
+        r.out,
+        r.err
+    );
 }

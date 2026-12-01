@@ -7,6 +7,7 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 No release yet. What exists now:
 
 ### Vault
+- Signed metadata that doesn't parse is an error, not empty metadata: read as empty, a host-tagged secret went to agents as its value instead of a placeholder, and a tag wrote it back without its hosts.
 - `pazz run` loads a setting kept with `pazz set --force`, instead of refusing it as it did, which made `--force` pointless; the exact name and value are remembered on this machine. Host names such as `s08ae.syd6.example.net` no longer read as random tokens.
 - Secrets as age files in a git repo you own, readable with the reference `age` tool (`tests/interop.rs`); the key is wrapped with your passphrase (scrypt work factor 18).
 - Signed manifest (Ed25519, key derived from the age identity) with per-device version clocks: unsigned or altered entries are never used, and rollback and deletion are detected. `pazz trust verify` checks disk against it.
@@ -28,6 +29,8 @@ No release yet. What exists now:
 - When that repo is gone, `pazz claude` / `pazz codex` on Windows say so before fetching from GitHub, and a failed fetch says a private repo can't be reached that way, instead of only "building failed".
 - `pazz claude` / `pazz codex` on Windows try podman before Docker, so a Docker Desktop that answers but can't build no longer wins; `pazz container` still tries Docker first, as it must use the engine running the dev container.
 - `pazz claude` in a container (on Windows, or in a dev container) ends with a resume command that works, `pazz claude -- --resume <id>`, instead of leaving only Claude Code's, which names a settings file that is gone.
+- A broker started where no vault resolves no longer serves, without approval, an environment protected only in a request's vault's own list (`pazz env protect E --team`): each request is checked against its own vault.
+- `pazz needs` in a session no longer decrypts host-tagged secrets to tell databases apart; the broker leaves out exactly the ones Claude Code holds.
 - Ending a container session no longer prints podman's `no exec session ... found` for the relay; the relay's errors still show when it fails while the container runs.
 - A new entry in a session's opened protected environment could override a value prod already used: a name that becomes the same variable (`database-url` beside `DATABASE_URL`), or a prod entry over a shared or parent value. Both are now refused before the dialog, and the dialog warns that code reading a new variable uses the agent's value.
 - An agent could still change what git runs on your machine: git also reads `.git/commondir`, `config.worktree` and submodules' and worktrees' own config and hooks, which were writable. Under Claude Code these are now denied too; in the Windows agent container all of `.git` is read-only, so commits happen on the host. A Windows cleanup no longer removes a container whose pazz it can't inspect.
@@ -76,11 +79,14 @@ No release yet. What exists now:
 - `pazz vault add NAME --backend vault|HELPER`: a vault whose values live in HashiCorp Vault or OpenBao (built-in KV v2 client) or any store reached by a helper speaking pazz's JSON protocol (`docs/backends.md`, reference helper in `contrib/backends`). Scopes, environments, protected environments, the sandbox and broker, placeholders and approvals work unchanged; the store owns values, versions, access and audit.
 - Backend helper for [Himitsu](https://github.com/sirsjg/himitsu) (`contrib/backends/pazz-backend-himitsu`): pazz scopes map to Himitsu projects, `@env` levels to its environments, tags to the secret's notes; checked by `scripts/e2e-himitsu.sh` against a stand-in for its API and run against a real Himitsu server; it waits out Himitsu's per-key rate limit rather than failing.
 - A store failing or garbling `meta-get` stops a tag, copy or exposure note instead of writing back empty metadata that strips a secret's hosts; an agent can't create a name differing only in case from a stored one, and the Himitsu helper refuses `@<base env>` names, so neither can overwrite an existing value.
+- Hosts and reach hosts a store gives are checked as `pazz tag` checks them, so whoever can write its metadata can't send a key to `*`. The built-in Vault/OpenBao client keeps reach hosts (`pazz_reach`), which a tag used to drop.
 
 ### Containers and deployments
 - `pazz deploy serve` without `--for` answered any uid that could reach its socket, and created the socket's directory without checking who owns it. It now answers only its own uid unless `--for` names others (pass the agent container's uid), and refuses a socket directory it doesn't own or that others can write, as `pazz broker` does.
 - A deployment's rollback protection reset on restart: any signed state since the token was made was accepted again, including one from before a later rotation. It now records the newest state it has used in its config directory and refuses older ones. A refreshing sidecar also checks the fetched manifest's size before reading it.
+- A container's `pazz run` uses the project's `pazz.toml` only once you have accepted it with a direct `pazz run` on the host, as there: containers get tagged secrets as values, so a setting such as `PGHOST` written by a cloned repo or the agent could send them elsewhere.
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.
+- A malformed request from the container, or a reply over the 1 MiB frame cap (many large values), now gets an error instead of ending `pazz container` (and locking the vault with `--lock-on-exit`); the relay skips stray frames rather than exit.
 - `pazz deploy add|ls|rm|serve|run`: machine keys that read one folder, read-only, trusting only the signers pinned in their token, expiring after 90 days by default, revoked by re-encryption.
 - `examples/chatbot`: a runnable demo of a deployed app that never holds its API key, with a script that plays a compromised bot.
 

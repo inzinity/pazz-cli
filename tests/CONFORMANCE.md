@@ -1,10 +1,10 @@
 # Conformance coverage
 
-Maps the conformance items of the plugin protocol spec (§7.2: store S, sandbox X, relay R, agent A) and of broker protocol v1 ([broker-protocol.md §1.12](../docs/spec/broker-protocol.md#112-conformance): broker B) to the tests that pin today's behaviour, so the split into core plus plugins can be checked against them. New tests are in `conformance_{store,sandbox,relay,agent,broker}.rs`; the rest already existed.
+Maps the conformance items of the plugin protocol ([plugin-protocol.md §7.2](../docs/spec/plugin-protocol.md#72-conformance-suites): store S, sandbox X, relay R, agent A) and of broker protocol v1 ([broker-protocol.md §1.12](../docs/spec/broker-protocol.md#112-conformance): broker B) to the tests that check them. The suites are `conformance_{store,sandbox,relay,agent,broker}.rs`; the other files named here are the area tests (`tests/<area>.rs`) or unit tests in the crates.
 
 Store items marked *each store* run once per store (`<test>::{age_git,dir,one_password,himitsu,vault_kv}`): age-git, the dir helper, the 1Password helper against `scripts/op-stub.py`, the Himitsu helper against `scripts/himitsu-stub.py`, and the built-in Vault client against the KV stub in `tests/common`. *core* items check how pazz treats a helper's answers, through `mangled` (the dir helper behind a wrapper that alters its answers).
 
-Tests marked "pins current behaviour, see core-policy.md RTn" in their comments pin behaviour the refactor is expected to change.
+A test commented "pins current behaviour" fixes a choice the spec doesn't make (some are open questions in plugin-protocol.md), so changing it takes a deliberate edit.
 
 ## Store
 
@@ -24,10 +24,10 @@ Tests marked "pins current behaviour, see core-policy.md RTn" in their comments 
 | S12 | core: `s12_a_store_without_metadata_cannot_be_tagged` |
 | S13 | core: `s13_a_failing_list_is_an_error_not_an_empty_vault`; `backend.rs::a_failing_helper_is_an_error_not_an_empty_vault` |
 | S14 | core: `s14_an_answer_that_is_not_json_is_an_error` |
-| S15 | core: `s15_what_a_helper_leaves_running_is_stopped`; the 2-minute deadline: `s15_a_helper_that_never_answers_is_stopped_after_two_minutes` (ignored, slow: `cargo test --features fast-kdf --test conformance_store -- --ignored s15`); Windows job object: unit tests `pazz_store_helper::windows_tests` |
+| S15 | core: `s15_what_a_helper_leaves_running_is_stopped`; the 2-minute deadline: `s15_a_helper_that_never_answers_is_stopped_after_two_minutes` (ignored, slow: `cargo test --features fast-kdf --test conformance_store -- --ignored s15`); Windows job object: unit tests in `pazz-store-helper` (`windows_tests`) |
 | S16 | core: `s16_a_helper_s_error_never_reaches_an_agent_through_the_broker` |
 | S17 | `backend.rs::an_agent_session_cannot_reach_the_store_s_data_or_credentials` (Claude); `conformance_sandbox.rs::x5_codex_is_denied_the_store_s_data_and_credentials` (Codex) |
-| S18 | each store: `s18_agents_cannot_delete_move_or_overwrite` (age-git allows it, pinned, plugin-protocol.md open question 7; the rule itself moved to `Guarded`, RT12); `backend.rs::agents_cannot_remove_from_a_store`, `agents_cannot_move_or_overwrite_in_a_store`, `agents_cannot_overwrite_a_store_value_through_another_case` |
+| S18 | each store: `s18_agents_cannot_delete_move_or_overwrite` (age-git allows it, pinned, plugin-protocol.md open question 7; the rule is `Guarded`'s); `backend.rs::agents_cannot_remove_from_a_store`, `agents_cannot_move_or_overwrite_in_a_store`, `agents_cannot_overwrite_a_store_value_through_another_case` |
 | S19 | `backend.rs::a_store_cannot_send_a_tagged_secret_to_any_host` |
 | S20 | path: `s20_a_helper_not_kept_by_absolute_path_is_refused`, `backend.rs::the_helper_is_kept_by_absolute_path`; hash pin: `s20_a_helper_that_changed_since_it_was_pinned_is_refused_until_re_pinned` (pinned at `vault add`, a changed helper never runs, agents can't re-pin, `vault pin` re-pins), `s20_a_helper_without_a_pin_is_refused` |
 

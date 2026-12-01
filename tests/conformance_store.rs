@@ -413,7 +413,7 @@ fn s9_every_metadata_field_round_trips(s: &Store) {
     if s.kind == Kind::AgeGit {
         assert!(r.ok && info.contains("(reaches cdn.example.net)"), "{info}");
     } else {
-        // pins current behaviour, see plugin-protocol.md S9 and open question 2: reach a store
+        // see plugin-protocol.md S9: reach a store
         // keeps is read and kept (tests/backend.rs), but `pazz tag --reach` refuses to set it
         assert!(
             !r.ok && r.err.contains("keeps no reach hosts"),

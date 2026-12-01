@@ -49,7 +49,7 @@ Not assets: secret **names**, scope layout, keywords, descriptions, host tags, s
 | B7 | Remote vs. vault state | signed manifest, version clocks, trust pin, verified 3-way sync | `manifest.rs`, `store/trust.rs`, `admin.rs` (`sync_one`) |
 | B8 | Other OS users vs. key/broker | 0700 dirs, 0600 unlock socket, broker uid check | `agent.rs:102-120`, `broker.rs:190`, `broker.rs:397` |
 | B9 | Deployment vs. rest of vault | per-folder age recipients, no signing key, signers pinned in token, read-only `answer_fixed` | `deploy.rs`, `broker.rs:827-874` |
-| B10 | Container vs. host | engine exec pipe; path map, `..` refused, same `broker::answer` | `container.rs:256-330`, `broker.rs:956-985` |
+| B10 | Container vs. host | engine exec pipe; path map, `..` refused, same `pazz_broker::answer` | `container.rs:256-330`, `broker.rs:956-985` |
 | B11 | Plain agent vs. values | **guards only** (env markers, hook, reveal gate, masking) | `guard.rs` |
 
 ## 4. Controls: what each defends, and what it does NOT
@@ -65,7 +65,7 @@ Not assets: secret **names**, scope layout, keywords, descriptions, host tags, s
 | Broker (uid, session ancestry, cwd canonicalisation, served scope, env allow-list) | T1/T8 reaching other scopes, envs, vaults; T9; symlink swaps mid-request | values of the allowed scope (inherent: its commands use them); unsandboxed children of the agent that descend from the launcher (MCP servers, hooks) | `broker.rs:385-585` |
 | Placeholders (gateway, pg) | T1 holding the real value; sending it to a non-tagged host | T1 making the tagged host store and echo the value elsewhere (bodies not swapped; [SECURITY.md, Known limitations](../../SECURITY.md#known-limitations)); T11 changing the host tag; values < 4 chars in echo masking | `broker.rs:894-961`, `crates/pazz-proxy`, `crates/pazz-pg` |
 | Protected envs | T1/T2/T4 running with or changing prod | a human opening it with `--allow-protected` and approving; value an agent *adds* (seen by agent); shared values inherited by prod are guarded only against agent writes (`envs.rs:99`) | `envs.rs`, `broker.rs:547-558` |
-| Approval dialogs (`--confirm`, `request`, `request-access`, protected writes) | T1/T4 silently obtaining values or grants | the human approving names whose command is the agent's claim; T2 driving the desktop (accessibility); approval fatigue (only a 60s quiet period, broker only; *terminal `--confirm` has it too since PR #44, `broker::approved`*) | `broker.rs:1066-1142`, `ops.rs:371-433`, `grants.rs:205` |
+| Approval dialogs (`--confirm`, `request`, `request-access`, protected writes) | T1/T4 silently obtaining values or grants | the human approving names whose command is the agent's claim; T2 driving the desktop (accessibility); approval fatigue (only a 60s quiet period, broker only; *terminal `--confirm` has it too since PR #44, `pazz_broker::approved`*) | `broker.rs:1066-1142`, `ops.rs:371-433`, `grants.rs:205` |
 | Passphrase check on `request` answers | T4 phrasing a dialog as a passphrase prompt | other passwords the human types | `ops.rs:424-431` |
 | Masking of `run` output | **accidents only**: a value printed into the transcript | any transformation not in the needle set (`${V%?}`, embedding, compression); values < 4 chars; the masking runs in the client process (inside the sandbox), so `--no-mask` is gated only by env markers | `runner.rs:206-343`, `broker.rs:1290` |
 | Env-name denylist | secret names that become `PATH`, `LD_*`, `NODE_OPTIONS`, proxy/CA vars | a setting in `pazz.toml` with a benign name that redirects a client (`API_BASE_URL`) in brokered runs (not reviewed, `broker.rs:1274`; *containers reviewed since PR #40*) | `guard.rs:359`, `runner.rs:140` |
@@ -192,7 +192,7 @@ What the manifest guarantees:
 
 #### Dev containers (`pazz container`)
 - The container is the boundary. The vault, key, config and unlock socket stay on the host; the container gets only a relay socket.
-- Requests travel over the container engine's `exec` pipe and are decided on the host by the same broker code (`broker::answer`) with the same rules.
+- Requests travel over the container engine's `exec` pipe and are decided on the host by the same broker code (`pazz_broker::answer`) with the same rules.
 - Container paths are mapped through the container's bind mounts, and the result is canonicalised and judged on the host. Paths outside the mount, symlinks to other projects, `..` and `@env` directories are refused.
 - Only mounts of the project (or inside it) are mapped. If more than one running container claims the project, you name one. Missing and outside paths get the same answer, so the container can't probe the host.
 - Frames are capped at 1 MiB, and the relay applies the broker's 64 KiB, 5-second request limits. A malformed request or a reply over the cap gets an error; it never stops serving, and the relay answers each connection only with the reply carrying its id.
@@ -304,7 +304,7 @@ The restructure introduces a boundary that does not exist today: **core ↔ plug
 | T5 store plugin omits a credential path from `private_paths` | sandbox leaves store credentials readable; core SHOULD add known defaults per built-in plugin, not trust the plugin alone |
 | T5 sandbox plugin weakens config | sandbox plugin output MUST be checked by core against the deny/allow sets where the format allows (e.g. parse generated Claude settings); e2e tests per plugin |
 | T5 agent plugin under-lists dangerous flags | refusal lists MUST be part of the audited core review even if they live in the plugin |
-| Plugin process reachable by T1 | plugin sockets/pipes MUST NOT be reachable from inside a sandbox; same peer checks as the unlock agent (`peer::sandboxed`) |
+| Plugin process reachable by T1 | plugin sockets/pipes MUST NOT be reachable from inside a sandbox; same peer checks as the unlock agent (`pazz_broker::peer::sandboxed`) |
 | Plugin protocol confusion (oversized, slow, malformed) | caps and deadlines as broker (64 KiB request, 5 s) and frame caps as relay (1 MiB) |
 | Plugin supply chain (third-party helper) | user-installed only, by absolute path in user config; never auto-discovered from `PATH` or project |
 
@@ -330,4 +330,4 @@ The restructure introduces a boundary that does not exist today: **core ↔ plug
 - Q7. Brokered runs skip `pazz.toml` review. Should untagged values in brokered runs (containers, Codex, untagged keys) require reviewed settings too? *Containers: yes (PR #40). Session brokers: no, since tagged keys stay placeholders.*
 - Q8. claude-native puts real tagged values into Claude Code's process. Is the vendor process an acceptable holder of A1 in the spec, or should tagged keys always go through pazz's gateway?
 - Q9. Audit log integrity: same-uid writable today. Out of scope, or append-only/forwarded?
-- Q10. Session binding uses pid ancestry (`peer.rs:120`), not audit tokens. Is pid reuse within a session's lifetime in scope? *Fixed (PR #44): the peer is pinned by audit token (macOS) or pidfd (Linux) and the ancestry must still be about that process (`broker::handle`).*
+- Q10. Session binding uses pid ancestry (`peer.rs:120`), not audit tokens. Is pid reuse within a session's lifetime in scope? *Fixed (PR #44): the peer is pinned by audit token (macOS) or pidfd (Linux) and the ancestry must still be about that process (`pazz_broker::handle`).*

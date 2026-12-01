@@ -27,9 +27,9 @@ pub fn decrypt(identity: &x25519::Identity, ciphertext: &[u8]) -> Result<Zeroizi
 /// below (the key could never be unwrapped again) and needs more memory than a small machine has.
 /// 18 is 256 MiB, age's own default when it cannot measure.
 #[cfg(not(feature = "fast-kdf"))]
-const WORK_FACTOR: u8 = 18;
+pub const WORK_FACTOR: u8 = 18;
 #[cfg(feature = "fast-kdf")]
-const WORK_FACTOR: u8 = 10;
+pub const WORK_FACTOR: u8 = 10;
 const MAX_WORK_FACTOR: u8 = 20;
 
 pub fn wrap_identity(identity: &x25519::Identity, passphrase: SecretString) -> Result<Vec<u8>> {
@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn signing_key_vector() {
-        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/signing.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../../tests/vectors/signing.json")).unwrap();
         let id = x25519::Identity::from_str(v["identity"].as_str().unwrap()).unwrap();
         let seed: String = signing_key(&id).to_bytes().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(seed, v["seed"]);

@@ -7,8 +7,7 @@
 //! - deletion detection: an entry listed in the manifest but missing on disk is an error;
 //! - rollback detection: each machine remembers the highest clock it has seen on the remote ("acked");
 //!   a manifest whose counters are lower than that is a replay of an older state.
-use crate::ctx::Ctx;
-use crate::{crypto, store};
+use crate::{AgeGit, crypto};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -39,7 +38,7 @@ pub struct Manifest {
     /// Days each seal stays valid
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<u32>,
-    /// SHA-256 of every trust file and the wrapped key, as `store::trust_map` computes them
+    /// SHA-256 of every trust file and the wrapped key, as `crate::trust_map` computes them
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<BTreeMap<String, String>>,
     pub clock: Clock,
@@ -57,12 +56,12 @@ fn message(json: &[u8]) -> Vec<u8> {
 }
 
 /// Verifies `json` against `sig` with the vault's trusted signers and parses it.
-pub fn parse_verified(cx: &Ctx, json: &[u8], sig_b64: &[u8]) -> Result<Manifest> {
+pub fn parse_verified(g: &AgeGit, json: &[u8], sig_b64: &[u8]) -> Result<Manifest> {
     use base64::Engine;
     let sig = base64::engine::general_purpose::STANDARD
         .decode(sig_b64.trim_ascii())
         .unwrap_or_default();
-    if !crypto::verify(&store::root_signers(cx)?, &message(json), &sig) {
+    if !crypto::verify(&crate::root_signers(g)?, &message(json), &sig) {
         bail!("the vault manifest is not signed by a trusted key (tampered remote?); see `pazz trust verify`");
     }
     let m: Manifest = serde_json::from_slice(json).context("malformed vault manifest")?;
@@ -75,21 +74,21 @@ pub fn parse_verified(cx: &Ctx, json: &[u8], sig_b64: &[u8]) -> Result<Manifest>
     Ok(m)
 }
 
-fn state_dir(cx: &Ctx) -> PathBuf {
-    cx.vault.identity.parent().map(PathBuf::from).unwrap_or_default()
+fn state_dir(g: &AgeGit) -> PathBuf {
+    g.state.clone()
 }
 
 /// A random id for this machine, so concurrent writers on different machines don't collide.
-pub fn device_id(cx: &Ctx) -> Result<String> {
-    let p = state_dir(cx).join("device.id");
+pub fn device_id(g: &AgeGit) -> Result<String> {
+    let p = state_dir(g).join("device.id");
     if let Ok(s) = fs::read_to_string(&p)
         && !s.trim().is_empty()
     {
         return Ok(s.trim().to_string());
     }
     let id: String = (0..8).map(|_| format!("{:02x}", rand::random::<u8>())).collect();
-    fs::create_dir_all(state_dir(cx))?;
-    store::write_private(&p, id.as_bytes())?;
+    fs::create_dir_all(state_dir(g))?;
+    crate::write_private(&p, id.as_bytes())?;
     Ok(id)
 }
 
@@ -121,13 +120,13 @@ fn check_shape(m: &Manifest) -> Result<()> {
     Ok(())
 }
 
-fn vault_path(cx: &Ctx) -> PathBuf {
-    state_dir(cx).join("vault.id")
+fn vault_path(g: &AgeGit) -> PathBuf {
+    state_dir(g).join("vault.id")
 }
 
 /// The vault id this machine has seen in a signed manifest here, if any.
-pub fn recorded_vault(cx: &Ctx) -> Option<String> {
-    fs::read_to_string(vault_path(cx))
+pub fn recorded_vault(g: &AgeGit) -> Option<String> {
+    fs::read_to_string(vault_path(g))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -135,8 +134,8 @@ pub fn recorded_vault(cx: &Ctx) -> Option<String> {
 
 /// A manifest naming another vault is another vault's state. One naming none was sealed by a pazz
 /// older than format 2 (or before this vault upgraded), which the rollback rule judges on its own.
-pub fn check_vault(cx: &Ctx, m: &Manifest) -> Result<()> {
-    if let (Some(want), Some(have)) = (recorded_vault(cx), &m.vault)
+pub fn check_vault(g: &AgeGit, m: &Manifest) -> Result<()> {
+    if let (Some(want), Some(have)) = (recorded_vault(g), &m.vault)
         && want != *have
     {
         bail!(
@@ -146,23 +145,23 @@ pub fn check_vault(cx: &Ctx, m: &Manifest) -> Result<()> {
     Ok(())
 }
 
-fn record_vault(cx: &Ctx, m: &Manifest) -> Result<()> {
+fn record_vault(g: &AgeGit, m: &Manifest) -> Result<()> {
     if let Some(v) = &m.vault
-        && recorded_vault(cx).is_none()
+        && recorded_vault(g).is_none()
     {
-        fs::create_dir_all(state_dir(cx))?;
-        store::write_private(&vault_path(cx), v.as_bytes())?;
+        fs::create_dir_all(state_dir(g))?;
+        crate::write_private(&vault_path(g), v.as_bytes())?;
     }
     Ok(())
 }
 
 /// Every machine upgrading the same vault must arrive at the same id, or their next sync would see
 /// two vaults: an existing vault takes it from its first commit. Only a new one is random.
-fn new_vault_id(cx: &Ctx) -> String {
+fn new_vault_id(g: &AgeGit) -> String {
     use sha2::{Digest, Sha256};
     let root = std::process::Command::new("git")
         .arg("-C")
-        .arg(store::store_dir(cx))
+        .arg(crate::store_dir(g))
         .args(["rev-list", "--max-parents=0", "HEAD"])
         .output()
         .ok()
@@ -226,7 +225,7 @@ pub fn needs_renewal(m: &Manifest) -> bool {
 }
 
 /// Fewer than three days left, or already expired: said by status, doctor, sync and a sidecar.
-pub fn expiry_warning(cx: &Ctx, m: &Manifest) -> Option<String> {
+pub fn expiry_warning(g: &AgeGit, m: &Manifest) -> Option<String> {
     let left = expires_at(m)? - now();
     if left >= 3 * 86400 {
         return None;
@@ -235,33 +234,33 @@ pub fn expiry_warning(cx: &Ctx, m: &Manifest) -> Option<String> {
     Some(if left <= 0 {
         format!(
             "vault {}: its signed state expired at {when}; deployments won't start from it. `pazz sync` on an unlocked machine renews it",
-            cx.vault.name
+            g.name
         )
     } else {
         format!(
             "vault {}: its signed state expires at {when} ({}h left); `pazz sync` on an unlocked machine renews it",
-            cx.vault.name,
+            g.name,
             left / 3600
         )
     })
 }
 
-fn acked_path(cx: &Ctx) -> PathBuf {
-    state_dir(cx).join("manifest.acked")
+fn acked_path(g: &AgeGit) -> PathBuf {
+    state_dir(g).join("manifest.acked")
 }
 
 /// Highest clock this machine has confirmed on the remote.
-pub fn acked(cx: &Ctx) -> Clock {
-    fs::read(acked_path(cx))
+pub fn acked(g: &AgeGit) -> Clock {
+    fs::read(acked_path(g))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
 
-pub fn ack(cx: &Ctx, clock: &Clock) -> Result<()> {
-    let merged = merge_clocks(&acked(cx), clock);
-    fs::create_dir_all(state_dir(cx))?;
-    store::write_private(&acked_path(cx), &serde_json::to_vec(&merged)?)
+pub fn ack(g: &AgeGit, clock: &Clock) -> Result<()> {
+    let merged = merge_clocks(&acked(g), clock);
+    fs::create_dir_all(state_dir(g))?;
+    crate::write_private(&acked_path(g), &serde_json::to_vec(&merged)?)
 }
 
 pub fn merge_clocks(a: &Clock, b: &Clock) -> Clock {
@@ -277,8 +276,8 @@ pub fn covers(a: &Clock, b: &Clock) -> bool {
     b.iter().all(|(k, v)| a.get(k).copied().unwrap_or(0) >= *v)
 }
 
-pub fn check_not_rolled_back(cx: &Ctx, m: &Manifest) -> Result<()> {
-    let seen = acked(cx);
+pub fn check_not_rolled_back(g: &AgeGit, m: &Manifest) -> Result<()> {
+    let seen = acked(g);
     if !covers(&m.clock, &seen) {
         bail!(
             "the vault manifest is older than one this machine already saw on the remote (rollback?). Inspect `pazz git log`; restore the newer state or run `pazz trust resign` after review"
@@ -288,49 +287,43 @@ pub fn check_not_rolled_back(cx: &Ctx, m: &Manifest) -> Result<()> {
 }
 
 /// The current, verified manifest of the selected vault.
-pub fn load(cx: &Ctx) -> Result<Manifest> {
-    load_checked(cx, true)
+pub fn load(g: &AgeGit) -> Result<Manifest> {
+    load_checked(g, true)
 }
 
 /// For re-signing after pazz itself changed a trust file (or a human reviewed the change): the
 /// signed list of trust files is the one thing that may differ from the disk.
-pub fn load_for_reseal(cx: &Ctx) -> Result<Manifest> {
-    invalidate(cx);
-    load_checked(cx, false)
+pub fn load_for_reseal(g: &AgeGit) -> Result<Manifest> {
+    invalidate(g);
+    load_checked(g, false)
 }
 
-fn load_checked(cx: &Ctx, check_trust: bool) -> Result<Manifest> {
-    // a backend vault has no manifest: the store vouches for its own values
-    if cx.vault.backend.is_some() {
-        // but an unreachable store must be an error, never an empty vault
-        crate::store::guarded(cx).names()?;
-        return Ok(Manifest::default());
-    }
-    let dir = store::store_dir(cx);
-    if let Some(m) = cx.manifest.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+fn load_checked(g: &AgeGit, check_trust: bool) -> Result<Manifest> {
+    let dir = crate::store_dir(g);
+    if let Some(m) = g.manifest.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return Ok(m.clone());
     }
-    let json = match store::read_capped(cx, &dir.join(FILE), 16 << 20) {
+    let json = match crate::read_capped(g, &dir.join(FILE), 16 << 20) {
         Ok(j) => j,
         // a machine that has seen a signed manifest here must never accept losing it, even with
         // every entry gone too
-        Err(_) if store::disk_entries(cx, "").is_empty() && acked(cx).is_empty() => return Ok(Manifest::default()),
+        Err(_) if crate::disk_entries(g, "").is_empty() && acked(g).is_empty() => return Ok(Manifest::default()),
         Err(_) => bail!("this vault has no signed manifest; review it, then run `pazz trust resign`"),
     };
-    let sig = store::read_capped(cx, &dir.join(SIG), 1024).unwrap_or_default();
-    let m = parse_verified(cx, &json, &sig)?;
-    check_not_rolled_back(cx, &m)?;
-    check_vault(cx, &m)?;
+    let sig = crate::read_capped(g, &dir.join(SIG), 1024).unwrap_or_default();
+    let m = parse_verified(g, &json, &sig)?;
+    check_not_rolled_back(g, &m)?;
+    check_vault(g, &m)?;
     if !check_trust {
         return Ok(m);
     }
-    if m.trust.as_ref().is_some_and(|t| *t != store::trust_map(cx)) {
+    if m.trust.as_ref().is_some_and(|t| *t != crate::trust_map(g)) {
         bail!(
             "who can read or sign this vault (or its wrapped key) differs from what its manifest signs: changed without pazz, or by someone without the key. Review with `pazz trust`"
         );
     }
-    record_vault(cx, &m)?;
-    *cx.manifest.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.clone());
+    record_vault(g, &m)?;
+    *g.manifest.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.clone());
     Ok(m)
 }
 
@@ -342,34 +335,31 @@ pub struct Sealed {
     sig: String,
 }
 
-pub fn seal(cx: &Ctx, mut m: Manifest) -> Result<Sealed> {
+pub fn seal(g: &AgeGit, mut m: Manifest) -> Result<Sealed> {
     use base64::Engine;
-    *m.clock.entry(device_id(cx)?).or_insert(0) += 1;
+    *m.clock.entry(device_id(g)?).or_insert(0) += 1;
     m.format = Some(FORMAT);
-    m.vault = m
-        .vault
-        .or_else(|| recorded_vault(cx))
-        .or_else(|| Some(new_vault_id(cx)));
+    m.vault = m.vault.or_else(|| recorded_vault(g)).or_else(|| Some(new_vault_id(g)));
     let window = m.window.unwrap_or(DEFAULT_WINDOW);
     m.window = Some(window);
     m.expires = Some(time_string(now() + i64::from(window) * 86400));
-    m.trust = Some(store::trust_map(cx));
+    m.trust = Some(crate::trust_map(g));
     let json = serde_json::to_vec_pretty(&m)?;
-    let sig = base64::engine::general_purpose::STANDARD.encode(store::sign_msg(cx, &message(&json))?);
+    let sig = base64::engine::general_purpose::STANDARD.encode(crate::sign_msg(g, &message(&json))?);
     Ok(Sealed { manifest: m, json, sig })
 }
 
-pub fn store_sealed(cx: &Ctx, s: Sealed) -> Result<()> {
-    let dir = store::store_dir(cx);
-    store::write_private(&dir.join(FILE), &s.json)?;
-    store::write_private(&dir.join(SIG), s.sig.as_bytes())?;
-    record_vault(cx, &s.manifest)?;
-    *cx.manifest.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.manifest);
+pub fn store_sealed(g: &AgeGit, s: Sealed) -> Result<()> {
+    let dir = crate::store_dir(g);
+    crate::write_private(&dir.join(FILE), &s.json)?;
+    crate::write_private(&dir.join(SIG), s.sig.as_bytes())?;
+    record_vault(g, &s.manifest)?;
+    *g.manifest.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.manifest);
     Ok(())
 }
 
-pub fn invalidate(cx: &Ctx) {
-    *cx.manifest.lock().unwrap_or_else(|e| e.into_inner()) = None;
+pub fn invalidate(g: &AgeGit) {
+    *g.manifest.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Three-way merge of entry maps. An entry changed on only one side takes that side's value; changed
@@ -435,11 +425,11 @@ pub fn expected_after_sync(
 }
 
 /// Problems between the manifest and what is on disk; empty means consistent.
-pub fn audit(cx: &Ctx, m: &Manifest) -> Vec<String> {
+pub fn audit(g: &AgeGit, m: &Manifest) -> Vec<String> {
     let mut problems = Vec::new();
-    let disk = store::disk_entries(cx, "");
+    let disk = crate::disk_entries(g, "");
     for p in &disk {
-        match (m.entries.get(p), store::entry_hash_on_disk(cx, p)) {
+        match (m.entries.get(p), crate::entry_hash_on_disk(g, p)) {
             (None, _) => problems.push(format!("{p}: on disk but not in the signed manifest")),
             (Some(want), Ok(have)) if *want != have => {
                 problems.push(format!("{p}: content differs from the signed manifest"))
@@ -539,7 +529,7 @@ mod tests {
 
     #[test]
     fn manifest_signature_vector() {
-        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/signing.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../../tests/vectors/signing.json")).unwrap();
         let json = v["manifest"].as_str().unwrap().as_bytes();
         let id: age::x25519::Identity = v["identity"].as_str().unwrap().parse().unwrap();
         use base64::Engine;
@@ -558,7 +548,7 @@ mod tests {
 
     #[test]
     fn a_manifest_is_wholly_format_1_or_wholly_format_2_and_never_a_later_one() {
-        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/signing.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../../tests/vectors/signing.json")).unwrap();
         let full: Manifest = serde_json::from_str(v["manifest"].as_str().unwrap()).unwrap();
         check_shape(&Manifest::default()).unwrap();
         check_shape(&full).unwrap();

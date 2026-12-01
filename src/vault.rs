@@ -13,7 +13,7 @@ pub struct Vault {
     pub identity: PathBuf,
     pub pubkey: PathBuf,
     /// Values live in another store, reached through this backend; `store` is then unused.
-    pub backend: Option<crate::backend::Backend>,
+    pub backend: Option<pazz_store_helper::Backend>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -67,7 +67,7 @@ pub struct ScopeAlias {
 pub struct VaultCfg {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backend: Option<crate::backend::Backend>,
+    pub backend: Option<pazz_store_helper::Backend>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

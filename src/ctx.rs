@@ -23,10 +23,8 @@ pub struct Ctx {
     /// Names, values and metadata read from a store other than pazz's own; dropped with the
     /// context, so a broker answers each request from the store as it is now.
     pub(crate) store: Mutex<pazz_core::Cache>,
-    /// The vault's verified manifest, once loaded.
-    pub(crate) manifest: Mutex<Option<crate::manifest::Manifest>>,
-    /// The vault lock held by this context and how deeply it is nested (`store::vault_lock`).
-    pub(crate) lock: Mutex<Option<(std::fs::File, usize)>>,
+    /// The vault as pazz's own git vault: its verified manifest and lock live here.
+    pub age: pazz_store_age::AgeGit,
 }
 
 impl Ctx {
@@ -37,20 +35,21 @@ impl Ctx {
 
     pub fn for_caller(caller: Caller, vault: Vault, env: Option<String>) -> Ctx {
         crate::vault::prepare(&vault);
+        let state = vault.identity.parent().map(Into::into).unwrap_or_default();
+        let keys = Box::new(crate::store::VaultKeys(vault.clone()));
         Ctx {
+            age: pazz_store_age::AgeGit::new(&vault.name, vault.store.clone(), state, keys),
             caller,
             vault,
             env,
             shared_chosen: false,
             store: Default::default(),
-            manifest: Default::default(),
-            lock: Default::default(),
         }
     }
 
     /// Forgets what was read from the store, so what follows reads it as it is now.
     pub fn forget(&self) {
         *self.store.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
-        *self.manifest.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        pazz_store_age::manifest::invalidate(&self.age);
     }
 }

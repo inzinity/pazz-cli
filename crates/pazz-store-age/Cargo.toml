@@ -1,0 +1,33 @@
+[package]
+name = "pazz-store-age"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["Stefan Zvonar"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/inzinity/pazz-cli"
+publish = false
+description = "pazz's own vault: age files in a git repo, signed into a manifest, with pinned trust"
+
+[dependencies]
+pazz-core = { path = "../pazz-core" }
+age = { version = "0.12.1", features = ["armor"] }
+anyhow = "1.0.104"
+base64 = "0.23.1"
+ed25519-dalek = "3.0.0"
+libc = "0.2.191"
+rand = "0.10.3"
+# age's error messages come from translation files; debug builds would otherwise read them from the
+# build machine's disk at runtime, and panic on any machine without them (e.g. a deployment)
+rust-embed = { version = "8.14.0", features = ["debug-embed"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+tempfile = "3.27.0"
+walkdir = "2.5.0"
+zeroize = { version = "1.9.1", features = ["serde"] }
+
+[features]
+# Tests only: a cheap scrypt work factor and a movable clock. Never enable it for a build that
+# holds real secrets; such a binary warns on every key it wraps.
+fast-kdf = []

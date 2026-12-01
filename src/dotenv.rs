@@ -182,7 +182,7 @@ pub fn import(cx: &Ctx, files: &[std::path::PathBuf], force: bool, dry: bool) ->
                 hints.extend(ops::host_hint(cx, &t, v.as_str()));
             }
             store::commit(
-                cx,
+                &cx.age,
                 &format!(
                     "import {} from {}",
                     done.len(),

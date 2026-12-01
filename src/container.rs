@@ -238,11 +238,11 @@ impl Drop for Relock<'_> {
         };
         // Windows has no `pazz claude` sessions to leave the vault unlocked for
         #[cfg(unix)]
-        let others = agent::other_sessions(cx, std::process::id());
+        let others = agent::other_sessions(&cx.vault, std::process::id());
         #[cfg(not(unix))]
         let others = false;
         if !others {
-            let _ = agent::lock(cx);
+            let _ = agent::lock(&cx.vault);
         }
     }
 }
@@ -266,22 +266,22 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
     // On Windows anything running as you can use an unlock agent, an agent started outside the
     // container included, so serving in the foreground keeps the key in this process instead
     #[cfg(windows)]
-    let in_process = !o.background && !agent::is_unlocked(cx);
+    let in_process = !o.background && !agent::is_unlocked(&cx.vault);
     #[cfg(not(windows))]
     let in_process = false;
     #[cfg(windows)]
-    if cx.vault.backend.is_none() && agent::is_unlocked(cx) {
+    if cx.vault.backend.is_none() && agent::is_unlocked(&cx.vault) {
         eprintln!(
             "[pazz] warning: the vault is unlocked, so any program running as you can use it while this serves; `pazz lock` first to keep the key in this command only"
         );
     }
     // unlocking needs the terminal, so it happens before going to the background
-    let lock = !in_process && (o.lock_on_exit || !agent::is_unlocked(cx));
+    let lock = !in_process && (o.lock_on_exit || !agent::is_unlocked(&cx.vault));
     if in_process {
-        store::cache_identity(cx, &store::load_identity(cx)?);
-    } else if !agent::is_unlocked(cx) {
-        let id = store::load_identity(cx)?;
-        agent::unlock(cx, &id, Duration::from_secs(12 * 3600))?;
+        store::cache_identity(&cx.vault, &store::load_identity(&cx.vault)?);
+    } else if !agent::is_unlocked(&cx.vault) {
+        let id = store::load_identity(&cx.vault)?;
+        agent::unlock(&cx.vault, &id, Duration::from_secs(12 * 3600))?;
     }
     let log = cx.vault.identity.with_file_name("container.log");
     if o.background {

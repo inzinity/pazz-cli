@@ -31,10 +31,10 @@ Done:
 Next:
 
 4. Split the core into a Rust workspace, one pull request per step, with no behaviour change unless a step says so. The remaining steps, in short ([full table with gates](plugin-protocol.md#83-step-order)):
-   3. workspace skeleton;
+   3. workspace skeleton (done in part: the root package stays where it is, with `crates/pazz-core` beside it);
    4. replace ambient globals on the store path with an explicit context (done: `ctx::Ctx`);
-   5. `Store` trait and its implementations;
-   6. extract `pazz-core`;
+   5. `Store` trait and its implementations (done: `pazz_core::Store`, `Guarded`);
+   6. extract `pazz-core` (done for the caller, the command table, the protected-environment check, reach, names, metadata, masking, wire types and the store seam; envs, session, grants and the placeholder registry still to move);
    7. extract the proxy and Postgres relays;
    8. extract the store crates;
    9. extract the broker;

@@ -308,6 +308,13 @@ flowchart LR
 
 Status and step order: [spec/README.md](spec/README.md). Until a step lands, the sections above describe the code.
 
+What exists now:
+
+- **`crates/pazz-core`**, a workspace crate with no git, sockets, crypto or CLI: names and metadata checks, masking, the broker's wire types, the `Store` trait and `Guarded`, and the policy (`Caller`, the command table, the gate, the protected-environment check, reach and the run floor). The root package (`src/`) depends on it and holds everything else.
+- **Caller, decided once.** A command's caller comes from the agent markers at its start (`ctx::caller`: person or agent running pazz itself); a broker's from how it was started (`broker::Policy::caller`: session, broker client, container, deployment). Each `Ctx` carries it.
+- **One command table** (`pazz_core::policy::COMMANDS`): each command or flag that changes access, with its gate (none, a person, a person at a terminal), whether an agent may run it itself, its broker op, and whether a deployment answers it. The dispatch gate, the hook and its message, the `PAZZ_BROKER` client, the broker's ops and the agent instructions all read it.
+- **Stores behind `Store` + `Guarded`.** `store::AgeGit` and `backend::Helper` (a helper program or the built-in Vault/OpenBao client) only answer list, get, put, delete and metadata; `Guarded` checks names, metadata hosts and capabilities, keeps a request's answers, and applies the agent write limits by caller. Sync, history and trust stay plain functions on the git vault.
+
 ## Best practice, and where it comes from
 
 | Practice | Recommended by | How pazz applies it | What remains |

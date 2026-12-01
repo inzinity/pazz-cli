@@ -293,12 +293,12 @@ pazz broker --for "$(id -u)" --allow ~/Projects/myapp --socket ~/.pazz-run/myapp
 # in another terminal
 cd ~/Projects/myapp
 nono run --allow-cwd --allow-unix-socket "$HOME/.pazz-run/myapp.sock" -- \
-  env PAZZ_BROKER="$HOME/.pazz-run/myapp.sock" claude
+  env PAZZ_BROKER="$HOME/.pazz-run/myapp.sock" pazz claude
 ```
 
-Use nono's own profile for the agent (`nono pull`) so the agent can reach its config; the socket is the only thing pazz needs.
+Use nono's own profile for the agent (`nono pull`) so the agent can reach its config; the socket is the only thing pazz needs. With `PAZZ_BROKER` set, `pazz claude` / `pazz codex` set up no sandbox of their own: they start the agent with pazz's hook, its instructions and pre-approved `pazz` commands, nothing written into the project. A plain `claude` works too, without them.
 
-Inside, `pazz run`, `ls`, `find` and the rest work as in a `pazz claude` session, and host-tagged secrets are placeholders through pazz's proxy. The vault and pazz's config stay out of reach as long as the sandbox doesn't grant them; verified with nono 0.82 on macOS, where reading the vault fails with `Operation not permitted`. pazz's own launchers (`pazz claude`, `pazz codex`) remain the tested path: they also set up the agent's tool rules and hooks.
+Inside, `pazz run`, `ls`, `find` and the rest work as in a `pazz claude` session, and host-tagged secrets are placeholders through pazz's proxy. The vault and pazz's config stay out of reach as long as the sandbox doesn't grant them; verified with nono 0.82 on macOS, where reading the vault fails with `Operation not permitted`. pazz's own launchers without a broker remain the tested path for the sandbox itself.
 
 ### With or without nono
 
@@ -312,7 +312,7 @@ Both keep the vault, the key and pazz's config out of the agent's reach, and bot
 | File reads | Allowed except a deny list; with Claude Code, credential files in your home folder stayed readable in a test (see [How the pieces fit](#how-the-pieces-fit)) | Denied except what you grant |
 | Network rules | The agent's domain allow-list | Per tool, down to API method and path |
 | Other tools | Same sandbox for every command | A separate sandbox per tool, with its own files, network and credentials |
-| Extras from pazz | Tool rules, hooks and the prompt guard written for the session; Claude Code's own placeholder proxy; vault locked again when the session ends; broker bound to that session | Broker serves your account (not one session); `--confirm` approvals and `--allow-env` as usual |
+| Extras from pazz | Tool rules, hooks and the prompt guard written for the session; Claude Code's own placeholder proxy; vault locked again when the session ends; broker bound to that session | Hook, instructions and tool rules through `pazz claude` / `pazz codex`; broker serves your account (not one session); `--confirm` approvals and `--allow-env` as usual |
 | Extras from nono | | Signed skills and instructions, a tamper-evident audit log, file rollback |
 
 Use `pazz claude` or `pazz codex` for the simplest setup with Claude Code or Codex. Add nono when you want one sandbox policy across several agents and tools, finer network control, or an audit trail of what the agent did. For an agent without a sandbox of its own, use nono (or another sandbox) with `pazz broker`: without one, pazz's guards catch accidents and prompt injection but are not a boundary.

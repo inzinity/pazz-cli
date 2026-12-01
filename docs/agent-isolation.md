@@ -32,7 +32,7 @@ pazz unlock
 pazz broker --for pazzagent --allow ~/Projects/myapp --allow-env dev   # add --confirm to approve each request
 # 4. start the agent as that user
 sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock \
-    sh -c 'cd ~/../'"$USER"'/Projects/myapp && claude'
+    sh -c 'cd ~/../'"$USER"'/Projects/myapp && pazz claude'
 ```
 
 ## Setup (Linux)
@@ -43,8 +43,10 @@ setfacl -R -m u:pazzagent:rwX -m d:u:pazzagent:rwX ~/Projects/myapp
 setfacl -m u:pazzagent:x ~ ~/Projects          # traverse only
 pazz unlock
 pazz broker --for pazzagent --allow ~/Projects/myapp
-sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock bash -c 'cd /home/'"$USER"'/Projects/myapp && codex'
+sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock bash -c 'cd /home/'"$USER"'/Projects/myapp && pazz codex'
 ```
+
+With `PAZZ_BROKER` set, `pazz claude` / `pazz codex` start the agent with pazz's hook, its instructions and pre-approved `pazz` commands, nothing written into the project. A plain `claude` / `codex` works too, without them.
 
 ## Check the boundary
 

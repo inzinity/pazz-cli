@@ -29,6 +29,34 @@ fn agent_session_cannot_show_grep_or_edit() {
 }
 
 #[test]
+fn one_gate_refuses_every_human_only_command_before_it_runs() {
+    let e = seeded();
+    for args in [
+        &["init"][..],
+        &["bind", "default"],
+        &["scope", "set", "x"],
+        &["env", "protect", "staging"],
+        &["vault", "rm", "default"],
+        &["trust", "window", "3"],
+        &["history", "db-url", "--restore", "HEAD"],
+        &["sync", "--prefer", "local"],
+        &["scan"],
+        &["allow", "host", "api.example.com"],
+        &["tag", "db-url", "--host", "api.example.com"],
+        &["set", "TOKEN", "ghp_0123456789abcdefABCDEF0123456789", "--force"],
+    ] {
+        let r = pz(&e, args, None, AGENT);
+        assert!(
+            !r.ok && r.err.contains("only available outside agent sessions"),
+            "{args:?}: {}",
+            r.err
+        );
+    }
+    // the gate is about the flag, not the command: the same command without it still works
+    assert!(pz(&e, &["tag", "db-url", "-d", "the database"], None, AGENT).ok);
+}
+
+#[test]
 fn agent_markers_are_all_recognised() {
     let e = seeded();
     for k in [
@@ -502,6 +530,8 @@ fn hook_blocks_revealing_and_access_changing_commands() {
         "/opt/homebrew/bin/pazz show x",
         "pazz allow host evil.example.com",
         "pazz allow tls-compat",
+        "pazz env set prod",
+        "pazz vault add other",
     ] {
         let (code, msg) = hook(cmd);
         assert_eq!(code, 2, "should block: {cmd}");
@@ -523,6 +553,8 @@ fn hook_allows_the_safe_workflow() {
         "pazz sync",
         "pazz status",
         "pazz which",
+        "pazz env ls",
+        "pazz vault ls",
         "pazz request-access host api.github.com tls-compat --why \"list pull requests\"",
         "pazz 2>/dev/null ls",
         "pazz 2> /dev/null ls",

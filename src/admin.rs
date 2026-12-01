@@ -1,6 +1,6 @@
 use crate::cli::{EnvCmd, ScopeCmd, Side, VaultCmd};
 use crate::ctx::Ctx;
-use crate::{agent, crypto, envs, guard, manifest, store, vault};
+use crate::{agent, crypto, envs, manifest, store, vault};
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, bail};
 use std::process::Command;
@@ -26,7 +26,6 @@ pub fn scope_cmd(cmd: ScopeCmd) -> Result<()> {
             return Ok(());
         }
         ScopeCmd::Set { name, path } => {
-            guard::require_human("scope")?;
             store::check_scope_name(&name)?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             cfg.scope.retain(|a| std::path::Path::new(&a.path) != p);
@@ -36,7 +35,6 @@ pub fn scope_cmd(cmd: ScopeCmd) -> Result<()> {
             });
         }
         ScopeCmd::Unset { path } => {
-            guard::require_human("scope")?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             cfg.scope.retain(|a| std::path::Path::new(&a.path) != p);
         }
@@ -98,7 +96,6 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             return Ok(());
         }
         EnvCmd::Set { env, path } => {
-            guard::require_human("env set")?;
             pazz_core::check_env(&env)?;
             let p = here(path)?;
             cfg.envdefault.retain(|d| std::path::Path::new(&d.path) != p);
@@ -108,12 +105,10 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             });
         }
         EnvCmd::Unset { path } => {
-            guard::require_human("env unset")?;
             let p = here(path)?;
             cfg.envdefault.retain(|d| std::path::Path::new(&d.path) != p);
         }
         EnvCmd::Protect { env, team: true } => {
-            guard::require_human("env protect")?;
             pazz_core::check_env(&env)?;
             let cx = &team_vault()?;
             let mut list = store::vault_protected(cx);
@@ -129,7 +124,6 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             return Ok(());
         }
         EnvCmd::Unprotect { env, team: true } => {
-            guard::require_human("env unprotect")?;
             let cx = &team_vault()?;
             let mut list = store::vault_protected(cx);
             list.retain(|e| *e != env);
@@ -142,7 +136,6 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             return Ok(());
         }
         EnvCmd::Protect { env, .. } => {
-            guard::require_human("env protect")?;
             pazz_core::check_env(&env)?;
             let mut list = envs::protected(&cfg, None);
             if !list.contains(&env) {
@@ -151,7 +144,6 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             cfg.protected_envs = Some(list);
         }
         EnvCmd::Unprotect { env, .. } => {
-            guard::require_human("env unprotect")?;
             // the vault resolved here also adds its own list below
             let cx = vault::resolve(None, false).ok().map(|v| Ctx::new(v, None));
             if let Some(cx) = &cx
@@ -213,9 +205,6 @@ pub fn status() -> Result<()> {
 }
 
 pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
-    if !matches!(cmd, VaultCmd::Ls) {
-        guard::require_human("vault")?;
-    }
     match cmd {
         VaultCmd::Add {
             name,
@@ -305,7 +294,6 @@ pub fn init(
     github: Option<Option<String>>,
     fingerprint: Option<String>,
 ) -> Result<()> {
-    guard::require_human("init")?;
     let dir = store::store_dir(cx);
     if let Some(url) = remote {
         // git would create it 0755, and the wrapped key in it 0644
@@ -472,9 +460,6 @@ pub fn now_utc() -> String {
 
 /// `cx`: the selected vault, synced alone without `all`.
 pub fn sync(cx: Option<&Ctx>, all: bool, prefer: Option<Side>) -> Result<()> {
-    if prefer.is_some() {
-        guard::require_human("sync --prefer")?;
-    }
     let env = cx.and_then(|c| c.env.clone());
     let targets = match cx {
         Some(cx) if !all => vec![cx.vault.clone()],
@@ -570,7 +555,6 @@ pub fn history(cx: &Ctx, name: &str) -> Result<()> {
 /// Puts back a secret's value as it was at `rev`. Only a version the vault's signers vouched for at
 /// that commit is accepted, so history someone pushed in can't be restored into the vault.
 pub fn restore(cx: &Ctx, name: &str, rev: &str) -> Result<()> {
-    guard::require_human("history --restore")?;
     if rev.starts_with('-') || rev.contains(':') {
         bail!("not a commit: {}", pazz_core::clean(rev));
     }
@@ -883,7 +867,6 @@ pub fn verify(cx: &Ctx) -> Result<()> {
 }
 
 pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
-    guard::require_human("trust")?;
     let diff = store::trust_diff(cx);
     let changed = !diff.is_empty() || !store::pin_matches(cx);
     if changed {
@@ -939,7 +922,6 @@ pub fn window(cx: &Ctx, days: Option<u32>) -> Result<()> {
         println!("{}", manifest::load(cx)?.window.unwrap_or(manifest::DEFAULT_WINDOW));
         return Ok(());
     };
-    guard::require_human("trust window")?;
     if !(1..=365).contains(&days) {
         bail!("the window is 1 to 365 days");
     }
@@ -956,7 +938,6 @@ pub fn window(cx: &Ctx, days: Option<u32>) -> Result<()> {
 }
 
 pub fn resign(cx: &Ctx, yes: bool) -> Result<()> {
-    guard::require_human("trust resign")?;
     // resign re-pins the trust files below: changes to them go through `pazz trust`
     store::check_pin(cx)?;
     // resign vouches for whatever is on disk: show exactly what that adds

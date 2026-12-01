@@ -21,7 +21,6 @@ pub fn ls(cx: &Ctx, path: Option<String>) -> Result<()> {
 }
 
 pub fn show(cx: &Ctx, name: &str) -> Result<()> {
-    guard::require_reveal("show")?;
     let path = match store::resolve_any(cx, name) {
         Ok(p) => p,
         Err(e) => {
@@ -177,17 +176,12 @@ pub fn tag(
     if let Some(w) = &exposed {
         check_meta(&[], Some(w), None)?;
     }
-    if !hosts.is_empty() {
-        // where a masked secret may be sent is an access decision
-        guard::require_human("tag --host")?;
-        for h in hosts {
-            pazz_core::check_host(h)?;
-        }
+    // who may set hosts and reach is the command table's (`tag --host`, `tag --reach`)
+    for h in hosts {
+        pazz_core::check_host(h)?;
     }
     let mut m = store::try_read_meta(cx, &p)?;
     if !reach.is_empty() {
-        // letting the sandbox connect somewhere new is an access decision too
-        guard::require_human("tag --reach")?;
         if store::on_backend(cx) {
             bail!("this vault's backend keeps no reach hosts");
         }
@@ -314,7 +308,6 @@ pub fn host_hint(cx: &Ctx, t: &str, v: &str) -> Option<String> {
 }
 
 pub fn edit(cx: &Ctx, name: &str) -> Result<()> {
-    guard::require_reveal("edit")?;
     let t = scoped(cx, store::resolve(cx, name).or_else(|_| store::target(cx, name))?)?;
     if cx.caller.is_agent() {
         crate::envs::check_shared_write(cx, &t)?;

@@ -205,7 +205,6 @@ pub fn exec(
         c.env(k, v.as_str());
     }
     if !mask {
-        guard::require_reveal("run --no-mask")?;
         return Ok(c.status()?.code().unwrap_or(1));
     }
     c.stdout(Stdio::piped()).stderr(Stdio::piped());

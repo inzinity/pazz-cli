@@ -6,8 +6,8 @@
 //! asks (`pazz request-access`), kept in your config, and read when a session starts. Each lasts 30
 //! days unless the person chose another lifetime; an expired one is not applied, so the agent asks again.
 use crate::cli::{AllowCmd, Lifetime};
+use crate::ops;
 use crate::vault::{self, Config, Grant};
-use crate::{guard, ops};
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -215,22 +215,18 @@ pub fn allow_cmd(cmd: AllowCmd) -> Result<()> {
             return Ok(());
         }
         AllowCmd::Host { hosts, path, lifetime } => {
-            guard::require_human("allow host")?;
             let p = here(path)?;
             for h in hosts {
                 add(&mut cfg, &p, parse(HOST, Some(&h))?, Some(&lifetime));
             }
         }
         AllowCmd::TlsCompat { path, lifetime } => {
-            guard::require_human("allow tls-compat")?;
             add(&mut cfg, &here(path)?, parse(TLS_COMPAT, None)?, Some(&lifetime));
         }
         AllowCmd::LocalPorts { path, lifetime } => {
-            guard::require_human("allow local-ports")?;
             add(&mut cfg, &here(path)?, parse(LOCAL_PORTS, None)?, Some(&lifetime));
         }
         AllowCmd::Rm { kind, value, path } => {
-            guard::require_human("allow rm")?;
             let p = here(path)?;
             let want = parse(&kind, value.as_deref())?;
             let before = cfg.grant.len();

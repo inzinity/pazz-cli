@@ -391,7 +391,6 @@ pub fn set(name: &str, v: &str, env: Option<&str>, force: bool) -> Result<()> {
                 name.to_ascii_lowercase().replace('_', "-")
             );
         }
-        guard::require_human("set --force")?;
         if !is_forced(&name, v) {
             append_line(&forced(), &forced_digest(&name, v))?;
         }

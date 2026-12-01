@@ -38,6 +38,7 @@ use crate::ctx::Ctx;
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
 use cli::{AutosyncCmd, Cli, Cmd, DeployCmd, TrustCmd};
+use pazz_core::policy;
 use std::time::Duration;
 
 use crate::admin::init;
@@ -75,6 +76,14 @@ fn run() -> Result<()> {
     // the hook runs outside any sandbox for every tool call, including in brokered sessions
     if matches!(cli.cmd, Some(Cmd::Hook)) {
         return guard::hook();
+    }
+    let command = policy::command(cli.cmd.as_ref().map_or("ls", Cmd::policy_name)).expect("every command has a row");
+    // inside a broker's boundary `claude` and `codex` start the agent without a sandbox of their own:
+    // there is nothing for a person to set up
+    let in_boundary =
+        std::env::var_os("PAZZ_BROKER").is_some() && matches!(cli.cmd, Some(Cmd::Claude { .. } | Cmd::Codex { .. }));
+    if !in_boundary {
+        policy::gate(ctx::caller(), command)?;
     }
     // settings live in the project, not a vault: the same with or without a broker. They are written
     // for an environment only when --env is given, not for the directory's or session's default
@@ -115,6 +124,16 @@ fn run() -> Result<()> {
     // the agent's own OS account has no vaults: everything goes through the user's broker
     #[cfg(unix)]
     if let Some(sock) = std::env::var_os("PAZZ_BROKER") {
+        // what a broker takes is the policy table's; anything else has no way through one
+        let refused = || {
+            anyhow::anyhow!(
+                "with PAZZ_BROKER set, pazz can {}; values are never shown",
+                policy::broker_commands()
+            )
+        };
+        if command.broker.is_none() {
+            return Err(refused());
+        }
         let sock = std::path::PathBuf::from(sock);
         let req = |op: &str| pazz_core::Req {
             op: op.into(),
@@ -241,9 +260,7 @@ fn run() -> Result<()> {
             // inside a container (or for an agent account): no sandbox to set up, the boundary is here
             Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
             Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
-            _ => anyhow::bail!(
-                "with PAZZ_BROKER set, pazz can run, ls, env ls, find, info, generate (not -i), insert, request, import, needs, set, unset, settings, tag (keywords and description only) and rm (single entries, not -r); values are never shown"
-            ),
+            _ => Err(refused()),
         };
     }
     let v = cli.vault.as_deref();
@@ -344,7 +361,6 @@ fn run() -> Result<()> {
         Some(Cmd::Doctor) => doctor::doctor(cx()),
         Some(Cmd::Vault { cmd }) => vault_cmd(cmd),
         Some(Cmd::Bind { vault: name, path }) => {
-            guard::require_human("bind")?;
             vault::by_name(&name)?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             let mut cfg = vault::load()?;
@@ -358,7 +374,6 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Unbind { path }) => {
-            guard::require_human("unbind")?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             let mut cfg = vault::load()?;
             cfg.bind.retain(|b| std::path::Path::new(&b.path) != p);
@@ -556,7 +571,7 @@ fn run() -> Result<()> {
             if write {
                 guard::write_agent_docs(&dir.unwrap_or(std::env::current_dir()?))
             } else {
-                print!("{}", guard::AGENT_DOC);
+                print!("{}", guard::agent_doc());
                 Ok(())
             }
         }

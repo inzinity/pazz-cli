@@ -192,7 +192,11 @@ fn scan_finds_stored_values_in_files_and_staged_changes_by_name_only() {
     fs::write(dir.join("b64.txt"), "bGVha3ktdmFsdWUtMTIzNDU2").unwrap();
     assert!(app(&e, &["scan", "b64.txt"], None, &[]).out.contains("b64.txt"));
     // agents can't decrypt everything to look
-    assert!(app(&e, &["scan"], None, &[AGENT]).err.contains("only you"));
+    assert!(
+        app(&e, &["scan"], None, &[AGENT])
+            .err
+            .contains("only available outside agent sessions")
+    );
 }
 
 #[test]

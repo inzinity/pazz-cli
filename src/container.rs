@@ -8,7 +8,7 @@
 //! engine's CLI does, so no socket has to cross a VM boundary (Docker Desktop, podman machine, WSL2).
 //! The container is the boundary: any process inside it may ask, nothing outside it can.
 use crate::ctx::Ctx;
-use crate::{agent, broker, guard, session, store, vault};
+use crate::{agent, broker, session, store, vault};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -258,7 +258,6 @@ pub struct Options {
 }
 
 pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
-    guard::require_human("container")?;
     let project = std::env::current_dir()?.canonicalize()?;
     let scope = session::project_scope(&project)?;
     session::check_protected(cx, &o.allow_protected)?;

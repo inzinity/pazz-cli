@@ -1,7 +1,7 @@
 //! `pazz push github`: copy this scope's secrets into a repository's GitHub Actions secrets. The
 //! vault stays the place a value is changed; this carries it to CI so a rotation is one command.
 use crate::ctx::Ctx;
-use crate::{envs, guard, ops, runner, store};
+use crate::{envs, ops, runner, store};
 use anyhow::{Context, Result, bail};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -77,7 +77,6 @@ pub fn github(
     dry_run: bool,
     yes: bool,
 ) -> Result<()> {
-    guard::require_human("push github")?;
     if let Some(e) = environment {
         plain(e, "GitHub environment")?;
         if e.contains('/') {

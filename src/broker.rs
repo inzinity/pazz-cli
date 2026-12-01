@@ -10,7 +10,7 @@
 //! What the agent account still gets: the values of the allowed scopes, as env vars in a process it
 //! controls. That is inherent to letting code use a secret.
 use crate::ctx::Ctx;
-use crate::{guard, ops, runner, store, vault};
+use crate::{ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use pazz_core::{Caller, Placeholder, Req, Resp};
 #[cfg(unix)]
@@ -217,7 +217,6 @@ pub fn serve(o: Options) -> Result<()> {
             );
         }
     }
-    guard::require_human("broker")?;
     if o.users.is_empty() || o.allow.is_empty() {
         bail!("give the agent's account with --for and at least one directory with --allow");
     }
@@ -501,6 +500,10 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             folder,
             policy,
         );
+    }
+    // what a broker takes is the policy table's
+    if !pazz_core::policy::by_op(&req.op).is_some_and(|c| pazz_core::policy::allows(policy.caller(), c)) {
+        bail!("unsupported request");
     }
     let requested = if policy.map.is_empty() {
         req.cwd.clone()
@@ -829,6 +832,12 @@ fn answer_fixed(cx: &Ctx, who: &str, req: &Req, folder: &str, policy: &Policy) -
             pazz_core::clean(folder)
         );
     }
+    if !pazz_core::policy::by_op(&req.op).is_some_and(|c| pazz_core::policy::allows(cx.caller, c)) {
+        if matches!(req.op.as_str(), "find" | "info") {
+            bail!("a deployment can only run with and list its secrets");
+        }
+        bail!("a deployment is read-only; change secrets from a machine that holds the vault");
+    }
     match req.op.as_str() {
         "env" => {
             let entries = runner::select(runner::folder_entries(cx, folder)?, &req.only)?;
@@ -862,8 +871,7 @@ fn answer_fixed(cx: &Ctx, who: &str, req: &Req, folder: &str, policy: &Policy) -
                 .collect(),
             ..Default::default()
         }),
-        "find" | "info" => bail!("a deployment can only run with and list its secrets"),
-        _ => bail!("a deployment is read-only; change secrets from a machine that holds the vault"),
+        _ => bail!("unsupported request"),
     }
 }
 

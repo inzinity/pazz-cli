@@ -8,7 +8,7 @@
 //! no signing key, and it trusts the signers pinned in its token rather than whatever the checked-out
 //! repo lists, so a compromised repo cannot change what it believes.
 use crate::ctx::Ctx;
-use crate::{broker, crypto, guard, runner, store, vault};
+use crate::{broker, crypto, runner, store, vault};
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -90,7 +90,6 @@ pub fn ls(cx: &Ctx) -> Result<()> {
 }
 
 pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()> {
-    guard::require_human("deploy add")?;
     check_name(name)?;
     if list(cx).iter().any(|(n, _, _)| n == name) {
         bail!("deployment {name} exists; remove it first with `pazz deploy rm {name}`");
@@ -191,7 +190,6 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
 }
 
 pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
-    guard::require_human("deploy rm")?;
     let folders: Vec<String> = list(cx)
         .into_iter()
         .filter(|(n, _, _)| n == name)
@@ -438,9 +436,6 @@ fn refresh_checkout(cx: &Ctx) -> Result<()> {
 pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duration>, allow_expired: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
-    if allow_expired {
-        guard::require_human("deploy serve --allow-expired")?;
-    }
     let (t, cx) = machine(allow_expired)?;
     let _ = SERVING.set(t);
     let t = SERVING.get().context("deployment token")?;

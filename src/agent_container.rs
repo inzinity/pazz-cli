@@ -314,7 +314,6 @@ pub fn run(
     confirm: bool,
     args: &[String],
 ) -> Result<()> {
-    guard::require_human(tool.name())?;
     let project = std::env::current_dir()?.canonicalize()?;
     session::project_scope(&project)?;
     check_project(&project)?;

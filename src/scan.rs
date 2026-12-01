@@ -3,7 +3,7 @@
 //! secret; pazz knows the actual values, so a hit is real. Reports names and places, never values.
 use crate::ctx::Ctx;
 use crate::{runner, store};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use memchr::memmem::Finder;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -70,9 +70,6 @@ fn walk(p: &Path) -> Vec<PathBuf> {
 }
 
 pub fn scan(cx: &Ctx, o: Opts) -> Result<()> {
-    if cx.caller.is_agent() {
-        bail!("`pazz scan` decrypts every secret, so only you can run it, outside agent sessions");
-    }
     let mut secrets: Vec<(String, Vec<Finder<'static>>)> = Vec::new();
     for s in store::all_secrets(cx, "") {
         // one damaged entry must not switch off the scan for all the others

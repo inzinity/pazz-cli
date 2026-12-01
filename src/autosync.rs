@@ -3,7 +3,7 @@
 //! Each run is an ordinary `pazz sync --all`, without a terminal: it pulls and pushes what verifies,
 //! and stops at anything that needs you (a conflict, a change to who can read or sign, a locked
 //! vault when a merge must be signed). Those land in the log and in `pazz doctor`.
-use crate::{guard, vault};
+use crate::vault;
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 use std::process::Command;
@@ -67,7 +67,6 @@ fn run(cmd: &str, args: &[&str]) -> Result<()> {
 }
 
 pub fn on(minutes: u64) -> Result<()> {
-    guard::require_human("autosync")?;
     if !(5..=1440).contains(&minutes) {
         bail!("--every is in minutes, from 5 to 1440");
     }
@@ -134,7 +133,6 @@ pub fn on(minutes: u64) -> Result<()> {
 }
 
 pub fn off() -> Result<()> {
-    guard::require_human("autosync")?;
     if cfg!(target_os = "macos") {
         let _ = run(
             "launchctl",

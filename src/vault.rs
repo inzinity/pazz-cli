@@ -317,7 +317,7 @@ pub fn resolve_at(explicit: Option<&str>, strict: bool, dir: &Path) -> Result<Va
     let name = match explicit {
         Some(v) => {
             if strict
-                && (!std::io::stdin().is_terminal() || crate::guard::agent_session())
+                && (!std::io::stdin().is_terminal() || crate::ctx::caller().is_agent())
                 && here.as_deref() != Some(v)
             {
                 bail!(

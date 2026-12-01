@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use zeroize::Zeroizing;
 
+mod age_git;
 mod git;
 mod meta;
 mod names;
@@ -19,6 +20,9 @@ pub use git::*;
 pub use meta::*;
 pub use names::*;
 pub use trust::*;
+
+use age_git::AgeGit;
+use pazz_core::{Guarded, Store};
 
 pub fn store_dir(cx: &Ctx) -> PathBuf {
     cx.vault.store.clone()
@@ -48,21 +52,30 @@ pub fn file(cx: &Ctx, path: &str) -> PathBuf {
     store_dir(cx).join(format!("{path}.age"))
 }
 
+/// The vault's store as the rest of pazz uses it: its own git vault, or another store through a
+/// helper. Every read and write goes through `Guarded`, which also holds the agent write rules.
+pub fn guarded(cx: &Ctx) -> Guarded<'_, Box<dyn Store + '_>> {
+    let store: Box<dyn Store + '_> = match &cx.vault.backend {
+        Some(b) => Box::new(crate::backend::Helper(b)),
+        None => Box::new(AgeGit(cx)),
+    };
+    Guarded::new(store, cx.caller, &cx.store)
+}
+
 /// Reads these entries' values and metadata in one go where that saves round trips (a backend).
 pub fn prefetch(cx: &Ctx, paths: &[&str]) -> Result<()> {
-    if on_backend(cx) {
-        crate::backend::prefetch(cx, &paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
-    }
-    Ok(())
+    guarded(cx).prefetch(paths)
 }
 
 /// Reads these entries' metadata now, failing if the store can't say: whether a secret is host-tagged
 /// decides whether an agent gets it as a placeholder.
 pub fn prefetch_meta(cx: &Ctx, paths: &[&str]) -> Result<()> {
-    if on_backend(cx) {
-        crate::backend::prefetch_meta(cx, &paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
-    }
-    Ok(())
+    guarded(cx).prefetch_meta(paths)
+}
+
+/// Whether writing `path` could replace something stored, in any case.
+pub fn taken(cx: &Ctx, path: &str) -> Result<bool> {
+    guarded(cx).taken(path)
 }
 
 pub fn on_backend(cx: &Ctx) -> bool {
@@ -71,7 +84,7 @@ pub fn on_backend(cx: &Ctx) -> bool {
 
 pub fn exists(cx: &Ctx, path: &str) -> bool {
     if on_backend(cx) {
-        return crate::backend::paths(cx).is_ok_and(|p| p.iter().any(|x| x == path));
+        return guarded(cx).names().is_ok_and(|p| p.iter().any(|x| x == path));
     }
     // symlink_metadata: a symlinked entry (from a hostile remote) is never treated as a secret
     fs::symlink_metadata(file(cx, path)).is_ok_and(|m| m.is_file())
@@ -80,7 +93,9 @@ pub fn exists(cx: &Ctx, path: &str) -> bool {
 pub fn is_dir(cx: &Ctx, path: &str) -> bool {
     if on_backend(cx) {
         let d = format!("{path}/");
-        return crate::backend::paths(cx).is_ok_and(|p| path.is_empty() || p.iter().any(|x| x.starts_with(&d)));
+        return guarded(cx)
+            .names()
+            .is_ok_and(|p| path.is_empty() || p.iter().any(|x| x.starts_with(&d)));
     }
     store_dir(cx).join(path).is_dir()
 }
@@ -145,9 +160,10 @@ impl Drop for VaultLock<'_> {
 }
 
 pub fn write(cx: &Ctx, path: &str, plaintext: &[u8]) -> Result<()> {
-    if on_backend(cx) {
-        return crate::backend::put(cx, path, plaintext);
-    }
+    guarded(cx).put(path, plaintext)
+}
+
+fn write_age(cx: &Ctx, path: &str, plaintext: &[u8]) -> Result<()> {
     let _lock = vault_lock(cx);
     let ct = crypto::encrypt(&recipients_for(cx, path)?, plaintext)?;
     let f = file(cx, path);
@@ -170,11 +186,7 @@ pub fn write(cx: &Ctx, path: &str, plaintext: &[u8]) -> Result<()> {
 }
 
 pub fn remove(cx: &Ctx, path: &str) -> Result<()> {
-    if on_backend(cx) {
-        return crate::backend::delete(cx, path);
-    }
-    let _lock = vault_lock(cx);
-    remove_many(cx, &[path.to_string()])
+    guarded(cx).delete(path)
 }
 
 /// Removes every entry below `prefix` (never the vault root).
@@ -185,7 +197,7 @@ pub fn remove_dir(cx: &Ctx, prefix: &str) -> Result<()> {
     }
     if on_backend(cx) {
         for p in all_secrets(cx, prefix) {
-            crate::backend::delete(cx, &p)?;
+            guarded(cx).delete(&p)?;
         }
         return Ok(());
     }
@@ -266,11 +278,7 @@ fn reject_symlinks(cx: &Ctx, path: &Path) -> Result<()> {
 }
 
 pub fn read(cx: &Ctx, path: &str) -> Result<Zeroizing<Vec<u8>>> {
-    if on_backend(cx) {
-        return Ok(Zeroizing::new(crate::backend::get(cx, path)?.as_bytes().to_vec()));
-    }
-    let ct = verify_entry(cx, path)?;
-    decrypt(cx, &ct)
+    guarded(cx).get(path)
 }
 
 static NO_PROMPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -285,7 +293,7 @@ pub fn prompt_passphrase(prompt: &str) -> Result<SecretString> {
         bail!("vault is locked; run `pazz unlock` (the broker never asks for passphrases)");
     }
     // an agent session must never be able to feed a passphrase through its own stdin
-    if std::env::var_os("PAZZ_PASSPHRASE_STDIN").is_some() && !crate::guard::agent_session() {
+    if std::env::var_os("PAZZ_PASSPHRASE_STDIN").is_some() && !crate::ctx::caller().is_agent() {
         let mut l = Zeroizing::new(String::new());
         std::io::stdin().read_line(&mut l)?;
         return Ok(SecretString::from(l.trim_end_matches(['\r', '\n']).to_string()));
@@ -378,24 +386,17 @@ pub fn disk_entries(cx: &Ctx, prefix: &str) -> Vec<String> {
 
 /// Entries under `prefix` that the signed manifest vouches for and that exist on disk.
 pub fn all_secrets(cx: &Ctx, prefix: &str) -> Vec<String> {
-    if on_backend(cx) {
-        let under = |p: &str| prefix.is_empty() || p.starts_with(&format!("{prefix}/"));
-        return crate::backend::paths(cx)
-            .map(|v| v.into_iter().filter(|p| under(p)).collect())
-            .unwrap_or_else(|e| {
-                eprintln!("[pazz] {e:#}");
-                Vec::new()
-            });
-    }
-    let Ok(m) = manifest::load(cx) else {
-        return Vec::new();
-    };
     let under = |p: &str| prefix.is_empty() || p.starts_with(&format!("{prefix}/"));
-    m.entries
-        .keys()
-        .filter(|p| under(p) && exists(cx, p))
-        .cloned()
-        .collect()
+    match guarded(cx).names() {
+        Ok(v) => v.into_iter().filter(|p| under(p)).collect(),
+        // a git vault that can't be verified lists nothing; whoever needs to know loads the manifest
+        Err(e) => {
+            if on_backend(cx) {
+                eprintln!("[pazz] {e:#}");
+            }
+            Vec::new()
+        }
+    }
 }
 
 pub fn print_tree(cx: &Ctx, prefix: &str) {

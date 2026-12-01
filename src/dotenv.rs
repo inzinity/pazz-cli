@@ -161,7 +161,7 @@ pub fn import(cx: &Ctx, files: &[std::path::PathBuf], force: bool, dry: bool) ->
                     None => store::target_without_env(&n)?,
                 },
             )?;
-            if guard::agent_session() {
+            if cx.caller.is_agent() {
                 envs::check_shared_write(cx, &t)?;
             } else if done.is_empty() && skipped.is_empty() && !dry {
                 // one question per file: its values all go to the same level

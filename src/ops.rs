@@ -11,7 +11,7 @@ pub fn ls(cx: &Ctx, path: Option<String>) -> Result<()> {
         Some("/") => String::new(),
         Some(p) => store::target_dir(cx, p)?,
     };
-    if guard::agent_session() && !store::within_scope(&prefix) {
+    if cx.caller.is_agent() && !store::within_scope(&prefix) {
         bail!("agents can only list this scope and below; run `pazz ls` without a path");
     }
     // a vault that can't be verified must say so, not list as empty
@@ -73,7 +73,7 @@ pub fn read_value(multiline: bool, echo: bool) -> Result<Zeroizing<String>> {
 }
 
 pub fn confirm(q: &str) -> Result<bool> {
-    if !std::io::stdin().is_terminal() || guard::agent_session() {
+    if !std::io::stdin().is_terminal() || crate::ctx::caller().is_agent() {
         return Ok(false);
     }
     eprint!("{q} [y/N] ");
@@ -86,7 +86,7 @@ pub fn confirm(q: &str) -> Result<bool> {
 /// even with store-absolute `/paths`. Humans are unrestricted.
 pub fn scoped(cx: &Ctx, path: String) -> Result<String> {
     crate::envs::check_agent_path(cx, &path)?;
-    if guard::agent_session() && !store::is_visible(&path) {
+    if cx.caller.is_agent() && !store::is_visible(&path) {
         bail!(
             "{} is outside this directory's scope; agents can only reach secrets of this scope, its parents and its children",
             pazz_core::clean(&path)
@@ -260,7 +260,7 @@ pub fn insert(
     description: Option<String>,
 ) -> Result<()> {
     let t = scoped(cx, store::target(cx, name)?)?;
-    if guard::agent_session() {
+    if cx.caller.is_agent() {
         crate::envs::check_shared_write(cx, &t)?;
     } else {
         crate::envs::confirm_shared_write(cx, &t)?;
@@ -316,7 +316,7 @@ pub fn host_hint(cx: &Ctx, t: &str, v: &str) -> Option<String> {
 pub fn edit(cx: &Ctx, name: &str) -> Result<()> {
     guard::require_reveal("edit")?;
     let t = scoped(cx, store::resolve(cx, name).or_else(|_| store::target(cx, name))?)?;
-    if guard::agent_session() {
+    if cx.caller.is_agent() {
         crate::envs::check_shared_write(cx, &t)?;
     }
     let old = if store::exists(cx, &t) {
@@ -650,7 +650,7 @@ pub fn store_requested(cx: &Ctx, t: &str, v: &str, keywords: &[String], descript
 /// `pazz request`: an agent asks for a value it needs; the person types it into a dialog.
 pub fn request(cx: &Ctx, name: &str, force: bool, keywords: &[String], description: Option<String>) -> Result<()> {
     let t = scoped(cx, store::target(cx, name)?)?;
-    if guard::agent_session() {
+    if cx.caller.is_agent() {
         crate::envs::check_shared_write(cx, &t)?;
     } else {
         crate::envs::confirm_shared_write(cx, &t)?;
@@ -696,7 +696,7 @@ pub fn generate(
         bail!("length must be between 1 and 1024");
     }
     let t = scoped(cx, store::target(cx, name)?)?;
-    if guard::agent_session() {
+    if cx.caller.is_agent() {
         crate::envs::check_shared_write(cx, &t)?;
     } else {
         crate::envs::confirm_shared_write(cx, &t)?;
@@ -720,7 +720,7 @@ pub fn generate(
     apply_meta(cx, &t, keywords, description, Some(&pw))?;
     store::commit(cx, &format!("generate {t}"));
     if !quiet {
-        if guard::can_reveal() {
+        if pazz_core::policy::can_reveal(cx.caller) {
             println!("{}", *pw);
         } else {
             eprintln!("stored {t}; value not printed (no terminal or agent session)");
@@ -752,7 +752,7 @@ pub fn rm(cx: &Ctx, name: &str, recursive: bool, force: bool) -> Result<()> {
         bail!("refusing to remove the whole vault");
     }
     let t = scoped(cx, here(cx, name)?)?;
-    if guard::agent_session() {
+    if cx.caller.is_agent() {
         crate::envs::check_shared_write(cx, &t)?;
     }
     if !force && !confirm(&format!("remove {t}?"))? {
@@ -764,7 +764,7 @@ pub fn rm(cx: &Ctx, name: &str, recursive: bool, force: bool) -> Result<()> {
         if !recursive {
             bail!("{t} is a directory (use -r)");
         }
-        if guard::agent_session() {
+        if cx.caller.is_agent() {
             bail!("agents cannot remove directories; ask the user");
         }
         store::remove_dir(cx, &t)?;
@@ -804,7 +804,7 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
     let cur = cx.vault.clone();
     // naming another vault is choosing it, which needs you, as `--vault` does
     if (sv.as_ref().is_some_and(|v| v.name != cur.name) || dv.as_ref().is_some_and(|v| v.name != cur.name))
-        && guard::agent_session()
+        && cx.caller.is_agent()
     {
         bail!("agents use the vault this directory is bound to; copying from or into another one is for you");
     }
@@ -855,7 +855,7 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
     // different vaults: the same path is a different entry, so only existence matters
     check_destinations(cx, dests.iter().map(|d| ("", d.as_str())), force)?;
     // a host tag that couldn't follow would turn a placeholder-only key into a plain value
-    if dv.backend.is_some() && items.iter().any(|(_, _, m)| !m.is_empty()) && !crate::backend::caps(cx)?.meta {
+    if dv.backend.is_some() && items.iter().any(|(_, _, m)| !m.is_empty()) && !crate::store::guarded(cx).caps()?.meta {
         bail!(
             "vault {} keeps no keywords, descriptions or hosts; these secrets have some",
             dv.name
@@ -904,7 +904,7 @@ pub fn transfer_within(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool
         },
     )?;
     let dst = scoped(cx, store::target(cx, to)?)?;
-    if guard::agent_session() {
+    if cx.caller.is_agent() {
         crate::envs::check_shared_write(cx, &dst)?;
         if remove {
             crate::envs::check_shared_write(cx, &src)?;
@@ -926,12 +926,12 @@ pub fn transfer_within(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool
         bail!("{from} not found");
     };
     check_destinations(cx, pairs.iter().map(|(s, d)| (s.as_str(), d.as_str())), force)?;
-    if guard::agent_session() && remove && !store::exists(cx, &src) {
+    if cx.caller.is_agent() && remove && !store::exists(cx, &src) {
         bail!("agents cannot move directories; ask the user");
     }
-    // a move removes the original, which agents may not do in another store
-    if guard::agent_session() && remove && cx.vault.backend.is_some() {
-        bail!("moving within {}'s store is for you, not an agent", cx.vault.name);
+    // a move removes the original: refused before anything is copied where that would be refused
+    if remove {
+        store::guarded(cx).may_delete()?;
     }
     // a directory names only its top: every entry it carries (sibling projects under a shared
     // parent, environment levels) must be reachable too

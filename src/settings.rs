@@ -343,7 +343,7 @@ fn append_line(p: &Path, line: &str) -> Result<()> {
 fn write_keeping_review(f: &Path, doc: &DocumentMut, was: bool) -> Result<()> {
     let text = doc.to_string();
     std::fs::write(f, &text)?;
-    if was && !guard::agent_session() {
+    if was && !crate::ctx::caller().is_agent() {
         pin(&digest(f, text.as_bytes()))?;
     }
     Ok(())

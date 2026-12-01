@@ -2,7 +2,7 @@
 //! about to commit, or in coding agents' transcripts. Pattern scanners guess what looks like a
 //! secret; pazz knows the actual values, so a hit is real. Reports names and places, never values.
 use crate::ctx::Ctx;
-use crate::{guard, runner, store};
+use crate::{runner, store};
 use anyhow::{Result, bail};
 use memchr::memmem::Finder;
 use std::path::{Path, PathBuf};
@@ -70,7 +70,7 @@ fn walk(p: &Path) -> Vec<PathBuf> {
 }
 
 pub fn scan(cx: &Ctx, o: Opts) -> Result<()> {
-    if guard::agent_session() {
+    if cx.caller.is_agent() {
         bail!("`pazz scan` decrypts every secret, so only you can run it, outside agent sessions");
     }
     let mut secrets: Vec<(String, Vec<Finder<'static>>)> = Vec::new();

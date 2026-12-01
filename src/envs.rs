@@ -4,7 +4,7 @@
 //! selected. The environment comes from `--env`/`PAZZ_ENV`, else the directory's default (`pazz env set`).
 //! Protected environments (default: prod, production, live) are refused inside agent sessions.
 use crate::ctx::Ctx;
-use crate::{guard, vault};
+use crate::vault;
 use anyhow::{Result, bail};
 use std::path::Path;
 
@@ -62,7 +62,7 @@ pub fn select(cx: Option<&Ctx>, explicit: Option<&str>, dir: &Path) -> Result<Op
     };
     if let Some(e) = &e {
         pazz_core::check_env(e)?;
-        if guard::agent_session() && is_protected(cx, e) {
+        if crate::ctx::caller().is_agent() && is_protected(cx, e) {
             bail!("environment {e:?} is protected from agents; ask the user (or use the broker with --allow-env)");
         }
     }
@@ -115,7 +115,7 @@ fn protected_heir(cx: &Ctx, path: &str) -> Result<Option<String>> {
     let covers = |a: &str, b: &str| a.is_empty() || a == b || b.starts_with(&format!("{a}/"));
     // a store that can't be listed is an error: an empty list would skip the question
     let all = if crate::store::on_backend(cx) {
-        crate::backend::paths(cx)?
+        crate::store::guarded(cx).names()?
     } else {
         crate::store::all_secrets(cx, "")
     };
@@ -133,7 +133,7 @@ fn protected_heir(cx: &Ctx, path: &str) -> Result<Option<String>> {
 
 /// Agents may not touch entries of protected environments, by any path.
 pub fn check_agent_path(cx: &Ctx, path: &str) -> Result<()> {
-    if guard::agent_session()
+    if cx.caller.is_agent()
         && let Some(e) = pazz_core::env_of(path)
         && is_protected(Some(cx), e)
     {

@@ -44,7 +44,7 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
     println!("vault {}", v.name);
     if let Some(b) = &v.backend {
         // another store: reaching it is the check; its own tools cover versions and access
-        match crate::backend::paths(cx) {
+        match crate::store::guarded(cx).names() {
             Ok(p) => r.ok(&format!("backend {} reachable, {} secrets", b.command, p.len())),
             Err(e) => {
                 r.fail(&format!("backend {}: {e:#}", b.command));

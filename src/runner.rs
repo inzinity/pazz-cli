@@ -33,7 +33,7 @@ pub fn select<T>(items: Vec<(String, T)>, only: &[String]) -> Result<Vec<(String
 /// A value, or none for an entry another store lists but holds nothing pazz can read (a soft-deleted
 /// secret, one with several fields): that one is skipped with a warning, the rest still run.
 pub fn value_if_readable(cx: &Ctx, path: &str) -> Result<Option<Zeroizing<String>>> {
-    if cx.vault.backend.is_some() && !crate::backend::readable(cx, path)? {
+    if !crate::store::guarded(cx).readable(path)? {
         eprintln!(
             "[pazz] {} is listed in the store but has no value pazz can read (it reads the field `value`, or the only field); skipped",
             pazz_core::clean(path)

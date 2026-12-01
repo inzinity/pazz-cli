@@ -246,8 +246,8 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     ),
                     None,
                 );
-                let caps = crate::backend::caps(cx)?;
-                let n = crate::backend::paths(cx)?.len();
+                let caps = crate::store::guarded(cx).caps()?;
+                let n = crate::store::guarded(cx).names()?.len();
                 vault::register(&name, vault::VaultCfg { path: None, backend })?;
                 eprintln!(
                     "registered {name}: {n} secrets in its store, {}{}; bind a directory with `pazz bind {name} <dir>`",

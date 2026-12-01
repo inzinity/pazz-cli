@@ -303,7 +303,7 @@ fn load_checked(cx: &Ctx, check_trust: bool) -> Result<Manifest> {
     // a backend vault has no manifest: the store vouches for its own values
     if cx.vault.backend.is_some() {
         // but an unreachable store must be an error, never an empty vault
-        crate::backend::paths(cx)?;
+        crate::store::guarded(cx).names()?;
         return Ok(Manifest::default());
     }
     let dir = store::store_dir(cx);

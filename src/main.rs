@@ -380,7 +380,7 @@ fn run() -> Result<()> {
             manifest::load(cx())?;
             for s in store::all_secrets(cx(), "")
                 .into_iter()
-                .filter(|s| !guard::agent_session() || store::is_visible(s))
+                .filter(|s| !cx().caller.is_agent() || store::is_visible(s))
                 .filter(|s| store::matches(cx(), s, &pattern))
             {
                 println!("{}{}", pazz_core::clean(&s), describe(cx(), &s));

@@ -12,7 +12,7 @@
 use crate::ctx::Ctx;
 use crate::{guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
-use pazz_core::{Placeholder, Req, Resp};
+use pazz_core::{Caller, Placeholder, Req, Resp};
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
@@ -119,6 +119,28 @@ pub struct Policy {
     /// Host-tagged secrets go out as placeholders that this broker swaps for the value on the way
     /// to their host; none means they are released like any other (a container relay).
     pub placeholders: Option<std::sync::Arc<crate::proxy::Registry>>,
+}
+
+impl Policy {
+    /// Who this broker answers, from how it was started (core-policy §2): every request it takes
+    /// is for that caller.
+    pub fn caller(&self) -> Caller {
+        #[cfg(unix)]
+        if self.fixed.is_some() {
+            return Caller::Deployment;
+        }
+        #[cfg(unix)]
+        let session = self.session.is_some();
+        #[cfg(not(unix))]
+        let session = false;
+        if !self.map.is_empty() {
+            Caller::Container
+        } else if session {
+            Caller::Session
+        } else {
+            Caller::BrokerClient
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -472,7 +494,13 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     // you, pulled by a sync, rotated or newly tagged in another store)
     #[cfg(unix)]
     if let Some((folder, v)) = &policy.fixed {
-        return answer_fixed(&Ctx::new(v.clone(), None), who, &req, folder, policy);
+        return answer_fixed(
+            &Ctx::for_caller(Caller::Deployment, v.clone(), None),
+            who,
+            &req,
+            folder,
+            policy,
+        );
     }
     let requested = if policy.map.is_empty() {
         req.cwd.clone()
@@ -516,7 +544,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     {
         bail!("environment {e:?} is not allowed by this broker");
     }
-    let cx = &Ctx::new(v, req.env.clone());
+    let cx = &Ctx::for_caller(policy.caller(), v, req.env.clone());
     // a protected environment opened to this session (`--allow-protected`) is for running with. It
     // may gain new entries the user approves one by one, so credentials can get into it, but nothing
     // in it is replaced or removed: that would let an agent quietly redirect production
@@ -740,13 +768,6 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             if store::exists(cx, &t) && !req.force {
                 bail!("{} exists (use -f to overwrite)", pazz_core::clean(&t));
             }
-            // another store may keep no earlier version to go back to
-            if cx.vault.backend.is_some() && crate::backend::taken(cx, &t)? {
-                bail!(
-                    "replacing a value in {}'s store is for the user, not an agent",
-                    cx.vault.name
-                );
-            }
             let value = if req.op == "generate" {
                 let len = req.length.unwrap_or(25);
                 if !(1..=1024).contains(&len) {
@@ -782,9 +803,6 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             })
         }
         "rm" => {
-            if cx.vault.backend.is_some() {
-                bail!("removing from {}'s store is for the user, not an agent", cx.vault.name);
-            }
             let p = existing(cx, &scope, &req.name)?;
             crate::envs::check_shared_write(cx, &p)?;
             store::remove(cx, &p)?;
@@ -1143,7 +1161,7 @@ fn approved_write(cx: &Ctx, policy: &Policy, who: &str, env: &str, path: &str) -
 /// would override `DATABASE_URL`, and a new `@prod` entry the shared or parent value prod used
 /// until then. Checked before the dialog and again after: other requests run while it is open.
 fn still_free(cx: &Ctx, scope: &str, name: &str, path: &str) -> Result<()> {
-    if store::exists(cx, path) || (cx.vault.backend.is_some() && crate::backend::taken(cx, path)?) {
+    if store::exists(cx, path) || store::taken(cx, path)? {
         bail!("{} exists; nothing replaced", pazz_core::clean(path));
     }
     let (sub, leaf) = name.trim_end_matches('/').rsplit_once('/').unwrap_or(("", name));

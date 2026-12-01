@@ -1,32 +1,10 @@
 use anyhow::{Context, Result, bail};
+use pazz_core::policy::AGENT_ENV;
 use serde_json::Value;
-use std::io::{IsTerminal, Read};
-
-const AGENT_ENV: &[&str] = &[
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "AI_AGENT",
-    "CODEX_SANDBOX",
-    "CODEX_SANDBOX_NETWORK_DISABLED",
-    "PAZZ_AGENT",
-];
-
-/// Best-effort: coding agents mark the processes they spawn. Not a security boundary on its own
-/// (an agent can unset variables); the hook and rules below are what hold the line.
-pub fn agent_session() -> bool {
-    AGENT_ENV
-        .iter()
-        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0"))
-}
-
-/// Plaintext may only be shown to a human: never inside an agent session, and otherwise only on a
-/// terminal (or with PAZZ_REVEAL=1 for the user's own scripts).
-pub fn can_reveal() -> bool {
-    !agent_session() && (std::io::stdin().is_terminal() || std::env::var("PAZZ_REVEAL").is_ok_and(|v| v == "1"))
-}
+use std::io::Read;
 
 pub fn require_human(what: &str) -> Result<()> {
-    if agent_session() {
+    if crate::ctx::caller().is_agent() {
         bail!(
             "`pazz {what}` changes access rules and is only available outside agent sessions; ask the user to run it"
         );
@@ -35,7 +13,7 @@ pub fn require_human(what: &str) -> Result<()> {
 }
 
 pub fn require_reveal(what: &str) -> Result<()> {
-    if !can_reveal() {
+    if !pazz_core::policy::can_reveal(crate::ctx::caller()) {
         bail!(
             "`pazz {what}` would print a secret to a non-terminal (or agent session); use `pazz run -- <cmd>` instead"
         );

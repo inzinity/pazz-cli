@@ -106,7 +106,7 @@ pub struct Policy<H> {
     /// Entries (store paths, so environment and scope included) approved "for this session" in the
     /// dialog; a release of only these needs no new answer.
     pub approved: std::sync::Mutex<Vec<String>>,
-    /// After a "no" (denied, cancelled, timed out), no new dialog until then: an agent can't wear the
+    /// After a "no" (denied or cancelled; not a dialog left unanswered), no new dialog until then: an agent can't wear the
     /// person down with repeated prompts.
     pub quiet_until: std::sync::Mutex<Option<Instant>>,
     /// Also release secrets from scopes above the allowed directories (e.g. shared parent credentials).
@@ -666,13 +666,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             eprintln!("[pazz broker] {who} asks the user for {}", pazz_core::clean(&t));
             pazz_core::check_meta(&req.keywords, req.description.as_deref(), None)
                 .map_err(|e| Code::BadRequest.on(e))?;
-            let v = match dialog(cx, || policy.host.ask_value(&t, req.description.as_deref())) {
-                Ok(v) => v,
-                Err(e) => {
-                    set_quiet(policy);
-                    return Err(e);
-                }
-            };
+            let v = dialog(cx, || policy.host.ask_value(&t, req.description.as_deref()))
+                .inspect_err(|e| quiet_after(policy, e))?;
             if protected_env.is_some() {
                 still_free(cx, &scope, &req.name, &t)?;
             }
@@ -706,14 +701,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                     .host
                     .request_grants(&project_of(&cwd), &req.argv, req.description.as_deref())
             });
-            let msg = match granted {
-                Ok(m) => m,
-                Err(e) if Code::of(&e) == Code::NoAnswer => return Err(e),
-                Err(e) => {
-                    set_quiet(policy);
-                    return Err(e);
-                }
-            };
+            let msg = granted.inspect_err(|e| quiet_after(policy, e))?;
             Ok(Resp {
                 ok: true,
                 names: vec![msg],
@@ -1082,6 +1070,13 @@ fn check_quiet<H>(policy: &Policy<H>) -> Result<()> {
     Ok(())
 }
 
+/// Only a "no" silences asking: no answer (the person away) or no desktop is not one.
+fn quiet_after<H>(policy: &Policy<H>, e: &anyhow::Error) {
+    if Code::of(e) == Code::Declined {
+        set_quiet(policy);
+    }
+}
+
 fn set_quiet<H>(policy: &Policy<H>) {
     *policy.quiet_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(60));
 }
@@ -1165,13 +1160,7 @@ fn approved_write<H: Host>(cx: &H::Vault, policy: &Policy<H>, who: &str, env: &s
         // unreachable: `--allow-protected` forces approval on
         Confirm::Off => return Ok(false),
         #[cfg(unix)]
-        Confirm::Terminal => {
-            let yes = dialog(cx, || ask_write(who, env, path))?;
-            if !yes {
-                set_quiet(policy);
-            }
-            return Ok(yes);
-        }
+        Confirm::Terminal => dialog(cx, || ask_write(who, env, path))?,
         Confirm::Dialog => {
             let msg = format!(
                 "An agent session wants to add a new secret to protected environment {}:\n  {}\n\nThe agent supplies the value, so treat it as seen by the agent. It adds a variable runs didn't have, overriding nothing, but code that reads it will use the agent's value: allow it only if you expect it.\n\nAllowing stores it in the vault.",
@@ -1219,16 +1208,41 @@ fn still_free(cx: &impl Vault, scope: &str, name: &str, path: &str) -> Result<()
 }
 
 #[cfg(unix)]
-fn ask_write(who: &str, env: &str, path: &str) -> Result<bool> {
+fn ask_write(who: &str, env: &str, path: &str) -> Result<Approval> {
     let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     write!(
         tty,
         "[pazz broker] {who} wants to add {} to protected environment {env:?}; the agent supplies the value. Allow? [y/N] ",
         pazz_core::clean(path)
     )?;
+    Ok(match tty_line(tty, TTY_WAIT)? {
+        Some(l) if l.trim().eq_ignore_ascii_case("y") => Approval::Once,
+        Some(_) => Approval::Deny,
+        None => Approval::NoAnswer,
+    })
+}
+
+/// As long as a dialog waits (`NO_ANSWER`).
+#[cfg(unix)]
+const TTY_WAIT: Duration = Duration::from_secs(300);
+
+/// A line typed at the broker's terminal, or none once `wait` has passed.
+#[cfg(unix)]
+fn tty_line(tty: std::fs::File, wait: Duration) -> Result<Option<String>> {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: tty.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    match unsafe { libc::poll(&mut fd, 1, wait.as_millis() as libc::c_int) } {
+        0 => return Ok(None),
+        n if n < 0 => return Err(std::io::Error::last_os_error().into()),
+        _ => {}
+    }
     let mut l = String::new();
     BufReader::new(tty).read_line(&mut l)?;
-    Ok(l.trim().eq_ignore_ascii_case("y"))
+    Ok(Some(l))
 }
 
 #[cfg(unix)]
@@ -1242,8 +1256,9 @@ fn ask(cx: &impl Vault, who: &str, scope: &str, argv: &[String], names: &[&str],
         argv.iter().map(|a| pazz_core::clean(a)).collect::<Vec<_>>(),
         if session_ok { ", a = for this session" } else { "" }
     )?;
-    let mut l = String::new();
-    BufReader::new(tty).read_line(&mut l)?;
+    let Some(l) = tty_line(tty, TTY_WAIT)? else {
+        return Ok(Approval::NoAnswer);
+    };
     Ok(match l.trim() {
         a if a.eq_ignore_ascii_case("y") => Approval::Once,
         a if session_ok && a.eq_ignore_ascii_case("a") => Approval::Session,
@@ -1302,6 +1317,21 @@ mod tests {
             .unwrap()
         );
         assert!(approve(&p, &["a"], false, never).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_terminal_stops_waiting_as_a_dialog_does() {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let (r, mut w) = unsafe {
+            use std::os::fd::FromRawFd;
+            (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1]))
+        };
+        let r2 = r.try_clone().unwrap();
+        assert_eq!(tty_line(r, Duration::from_millis(50)).unwrap(), None);
+        w.write_all(b"y\n").unwrap();
+        assert_eq!(tty_line(r2, Duration::from_millis(50)).unwrap().as_deref(), Some("y\n"));
     }
 }
 

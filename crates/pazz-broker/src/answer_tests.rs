@@ -54,6 +54,8 @@ struct Fake {
     root: PathBuf,
     entries: Entries,
     answers: Mutex<Vec<Approval>>,
+    /// How the next value dialogs fail, in order; then the person types `typed`.
+    value_fails: Mutex<Vec<Code>>,
 }
 
 struct FakeVault {
@@ -89,6 +91,10 @@ impl Host for Fake {
         Ok(())
     }
     fn ask_value(&self, _: &str, _: Option<&str>) -> Result<Zeroizing<String>> {
+        let mut f = self.value_fails.lock().unwrap();
+        if !f.is_empty() {
+            return Err(Coded(f.remove(0), "dialog failed".into()).into());
+        }
         Ok(Zeroizing::new("typed".into()))
     }
     fn ask_approval(&self, _: &str, _: bool) -> Approval {
@@ -172,6 +178,7 @@ fn broker(confirm: Confirm, opened: &[&str]) -> (tempfile::TempDir, Policy<Fake>
             root,
             entries,
             answers: Mutex::default(),
+            value_fails: Mutex::default(),
         },
     };
     (t, policy)
@@ -417,4 +424,22 @@ fn every_release_from_a_protected_environment_is_asked_even_of_entries_allowed_f
     };
     answer("test", prod, &p).unwrap();
     assert!(p.host.answers.lock().unwrap().is_empty(), "not asked");
+}
+
+#[test]
+fn only_a_no_to_a_value_dialog_starts_the_quiet_period() {
+    let (_t, p) = broker(Confirm::Dialog, &[]);
+    let ask = || Req {
+        name: "new".into(),
+        ..req(&p, "request")
+    };
+    // unanswered, then no desktop to ask on: neither is a "no"
+    *p.host.value_fails.lock().unwrap() = vec![Code::NoAnswer, Code::Internal, Code::Declined];
+    assert_eq!(code(&p, ask()), Code::NoAnswer);
+    assert_eq!(code(&p, ask()), Code::Internal);
+    assert_eq!(code(&p, ask()), Code::Declined);
+    assert!(p.host.value_fails.lock().unwrap().is_empty());
+    // within the quiet period the dialog isn't shown: it would store `typed`
+    assert_eq!(code(&p, ask()), Code::Declined);
+    assert!(!p.host.entries.lock().unwrap().contains_key("proj/new"));
 }

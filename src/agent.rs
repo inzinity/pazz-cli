@@ -251,7 +251,8 @@ fn call(v: &Vault, req: &Req) -> Result<Resp> {
     line.push('\n');
     conn.get_mut().write_all(line.as_bytes())?;
     let mut buf = Zeroizing::new(String::new());
-    conn.read_line(&mut buf)?;
+    // no answer is larger than its request: a decrypt's plaintext is shorter than its ciphertext
+    conn.take(MAX_REQUEST as u64).read_line(&mut buf)?;
     Ok(serde_json::from_str(&buf)?)
 }
 

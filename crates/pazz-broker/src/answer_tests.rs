@@ -54,6 +54,8 @@ struct Fake {
     root: PathBuf,
     entries: Entries,
     answers: Mutex<Vec<Approval>>,
+    /// How the next value dialogs fail, in order; then the person types `typed`.
+    value_fails: Mutex<Vec<Code>>,
 }
 
 struct FakeVault {
@@ -89,6 +91,10 @@ impl Host for Fake {
         Ok(())
     }
     fn ask_value(&self, _: &str, _: Option<&str>) -> Result<Zeroizing<String>> {
+        let mut f = self.value_fails.lock().unwrap();
+        if !f.is_empty() {
+            return Err(Coded(f.remove(0), "dialog failed".into()).into());
+        }
         Ok(Zeroizing::new("typed".into()))
     }
     fn ask_approval(&self, _: &str, _: bool) -> Approval {
@@ -172,6 +178,7 @@ fn broker(confirm: Confirm, opened: &[&str]) -> (tempfile::TempDir, Policy<Fake>
             root,
             entries,
             answers: Mutex::default(),
+            value_fails: Mutex::default(),
         },
     };
     (t, policy)
@@ -402,4 +409,70 @@ fn a_deployment_is_read_only() {
     );
     let r = answer("test", req(&p, "env"), &p).unwrap();
     assert_eq!(r.env[0].0, "API_KEY");
+}
+
+#[test]
+fn every_release_from_a_protected_environment_is_asked_even_of_entries_allowed_for_the_session() {
+    let (_t, p) = broker(Confirm::Dialog, &["prod"]);
+    *p.host.answers.lock().unwrap() = vec![Approval::Session];
+    answer("test", req(&p, "env"), &p).unwrap();
+    // prod runs inherit the shared `api-key` allowed above, and are asked all the same
+    *p.host.answers.lock().unwrap() = vec![Approval::Once];
+    let prod = Req {
+        env: Some("prod".into()),
+        ..req(&p, "env")
+    };
+    answer("test", prod, &p).unwrap();
+    assert!(p.host.answers.lock().unwrap().is_empty(), "not asked");
+}
+
+#[test]
+fn only_a_no_to_a_value_dialog_starts_the_quiet_period() {
+    let (_t, p) = broker(Confirm::Dialog, &[]);
+    let ask = || Req {
+        name: "new".into(),
+        ..req(&p, "request")
+    };
+    // unanswered, then no desktop to ask on: neither is a "no"
+    *p.host.value_fails.lock().unwrap() = vec![Code::NoAnswer, Code::Internal, Code::Declined];
+    assert_eq!(code(&p, ask()), Code::NoAnswer);
+    assert_eq!(code(&p, ask()), Code::Internal);
+    assert_eq!(code(&p, ask()), Code::Declined);
+    assert!(p.host.value_fails.lock().unwrap().is_empty());
+    // within the quiet period the dialog isn't shown: it would store `typed`
+    assert_eq!(code(&p, ask()), Code::Declined);
+    assert!(!p.host.entries.lock().unwrap().contains_key("proj/new"));
+}
+
+#[test]
+fn metadata_that_looks_like_a_secret_is_a_bad_request_checked_before_any_dialog() {
+    // no answers queued: a dialog would fail the test
+    let (_t, p) = broker(Confirm::Dialog, &["prod"]);
+    let bad = |op: &str, name: &str, env: Option<&str>| Req {
+        name: name.into(),
+        env: env.map(String::from),
+        value: Some(Zeroizing::new("v".into())),
+        keywords: vec!["ghp_abcdefghijklmnop".into()],
+        ..req(&p, op)
+    };
+    assert_eq!(code(&p, bad("insert", "new", Some("prod"))), Code::BadRequest);
+    for (op, name) in [("insert", "new"), ("generate", "new"), ("tag", "api-key")] {
+        assert_eq!(code(&p, bad(op, name, None)), Code::BadRequest, "{op}");
+    }
+}
+
+#[test]
+fn a_broker_with_no_uids_answers_nobody() {
+    let (_t, mut p) = broker(Confirm::Off, &[]);
+    let me = unsafe { libc::getuid() };
+    for (uids, want) in [(vec![], Some(Code::Refused)), (vec![me], None)] {
+        p.uids = uids;
+        let (a, mut b) = UnixStream::pair().unwrap();
+        b.write_all(b"{\"op\":\"hello\",\"version\":1}\n").unwrap();
+        handle(a, &p).unwrap();
+        let mut line = String::new();
+        BufReader::new(b).read_line(&mut line).unwrap();
+        let r: Resp = serde_json::from_str(&line).unwrap();
+        assert_eq!(r.code, want, "{line}");
+    }
 }

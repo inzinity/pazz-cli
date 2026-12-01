@@ -130,7 +130,7 @@ Outside the table, by caller: `--vault` other than bound needs a terminal and a 
 |---|---|
 | Agent selects a protected env | `pazz_core::policy::check_env`: direct agent ✘ (`envs::select`, and `@env` in a path via `envs::check_agent_path`); brokered ✘ unless allowed and opened; deployment: no envs |
 | Human opens env E for a session | `--allow-protected E`; E must be protected (`session::check_opened`); forces approval on (launcher, container); `pazz broker` refuses it without `--confirm` |
-| Release from opened E | ⓐ every release, "Allow once" only (`approve` with `protected`). Gap: a release whose entries were all approved "for session" earlier (shared entries, approved under another env) passes without asking, see suspected bug in RT21 |
+| Release from opened E | ⓐ every release, "Allow once" only (`approve` with `protected`), also for shared entries allowed "for session" under another env |
 | Change existing entry in opened E (`generate`, `tag`, `rm`, `insert -f`, `request -f`) | ✘ (`pazz_broker::answer`) |
 | Add new entry to opened E | ⓐ every time (`approved_write`); name and resulting variable free before and after the dialog (`still_free`). `request` asks the human for the value instead |
 | Agent writes a shared entry a protected env inherits | ✘ for every agent class (`envs::check_shared_write`); human: ⓒ unless `--env none` |
@@ -143,7 +143,7 @@ Outside the table, by caller: `--vault` other than bound needs a terminal and a 
 | Check | Rule |
 |---|---|
 | Unlock agent peer | sandboxed or unidentifiable → ✘ (`agent::handle`, `peer::sandboxed`: unknown counts as sandboxed) |
-| Broker peer uid | kernel uid must be in `Policy.uids`, checked before the request is read (`pazz_broker::handle`). `pazz broker` requires `--for`; session brokers get the user's uid; the sidecar defaults to its own uid (`deploy::serve`). The container relay has no socket: its requests arrive over the container's pipe and go straight to `answer` (`pazz_sandbox_container`). `handle` still reads an empty list as any uid (RT15) |
+| Broker peer uid | kernel uid must be in `Policy.uids`, checked before the request is read (`pazz_broker::handle`). `pazz broker` requires `--for`; session brokers get the user's uid; the sidecar defaults to its own uid (`deploy::serve`). The container relay has no socket: its requests arrive over the container's pipe and go straight to `answer` (`pazz_sandbox_container`). An empty list answers nobody |
 | Session binding | peer pinned first (macOS audit token, Linux pidfd), must descend from the launcher pid and still be that process after the walk (`pazz_broker::handle`, `peer::descends_from`, `Peer::still_running`) |
 | Request limits | 64 KiB request, 5 s deadline (`read_request`, `MAX_REQUEST`); 1 MiB reply (`MAX_RESPONSE`); container frames 1 MiB (`MAX_FRAME`) |
 | Placeholders | issued only once every check passed; bound to the run that asked; revoked when its connection closes (`pazz_broker::handle`, `pazz_proxy::Registry`) |
@@ -156,9 +156,9 @@ Outside the table, by caller: `--vault` other than bound needs a terminal and a 
 3. R-SCOPE: Scope comes from user config + canonical cwd. A whole-vault scope (`""`) MUST NOT be served to any agent-class caller. Holds for brokered callers (`session::check_scope`, `pazz_broker::answer`). *Known gap:* a plain agent in a directory whose scope is `""` reaches and lists the whole vault (`reach`, `may_list`; OQ1, OQ3).
 4. R-REACH: One reach rule per caller class, in `pazz_core::policy` (`reach`, `may_list`, `floor`). The broker enforces the brokered rule by construction (relative names, scope-prefixed lists, `floor`) rather than by calling `reach`.
 5. R-ENV: The env of a brokered request MUST be in the broker's allowed set; protected envs only when a human opened them for that broker (`check_env`). A direct agent may use any unprotected env.
-6. R-PROT: In an opened protected env, every release and every new entry MUST be approved individually; existing entries MUST NOT change. Holds except for the session-approval shortcut in `pazz_broker::approve` (RT21).
+6. R-PROT: In an opened protected env, every release and every new entry MUST be approved individually; existing entries MUST NOT change. Holds (`pazz_broker::approve`, `approved_write`).
 7. R-HUMAN: Ops in §4.5 marked Human or Reveal are refused to agents by one table and one check (`COMMANDS`, `policy::gate`). Holds.
-8. R-ASK: Approvals fail closed on timeout or no desktop (`ops::ask_human`, `ops::ask_choice`, `Approval::NoAnswer`) and are shown outside the agent's sandbox (the broker or launcher runs them). After a no, a broker asks nothing for 60 s (`check_quiet`, `set_quiet`). *Known gaps:* a direct `request` has no quiet period (RT8); an unanswered dialog (`NoAnswer`) starts no quiet period for releases, protected writes or grants, while an unanswered `request` dialog does.
+8. R-ASK: Approvals fail closed on timeout or no desktop (`ops::ask_human`, `ops::ask_choice`, `Approval::NoAnswer`) and are shown outside the agent's sandbox (the broker or launcher runs them). After a no, a broker asks nothing for 60 s (`check_quiet`, `set_quiet`). Only a no starts it; an unanswered dialog or terminal prompt is `no_answer` and starts none (`quiet_after`). *Known gap:* a direct `request` has no quiet period (RT8).
 9. R-LOG: Every release and agent write MUST be logged by name with caller class and session. *Known gap:* brokers log releases and writes by name to their log (`broker.log`, `container.log`; read with `pazz log`) with `uid N`, vault, scope, env and command, but not the caller class or session id; direct runs are not logged; direct writes leave only the git commit message (age-git vaults). Log integrity: threat-model Q9.
 10. R-PLUGIN: A plugin answer MUST NOT change a Deny into an Allow. Store plugins don't learn the caller; `Guarded` applies the agent write rules. Holds; store-supplied host tags are still policy input (RT13).
 11. R-FAIL: Any input that cannot be determined (vault, protected list, metadata, peer) resolves to the more restrictive outcome. Holds for: unreadable config (`envs::is_protected`), unidentifiable peer, unreadable `pazz.toml` in a container (`reviewed_at`), unverifiable manifest (`runner::scope_entries`), metadata on release (`release` errors). A store that can't be listed lists nothing for `ls`/`find`/`info` (`pazz_broker` `listed`), which only narrows.
@@ -181,20 +181,20 @@ Fixed or decided:
 - RT14 standing grants → 30 days by default, `--days N`/`--forever` by a human; expired ones not applied (`pazz_core::grants::expired`; PR #45, threat-model Q5).
 - RT17 op availability unstated → stated per row in `COMMANDS` (whether to offer them: OQ2).
 - RT18 decrypts without approval → `names` decrypts nothing (PR #40); the remaining ones are listed in §3 "Core-internal decrypts".
+- RT15 empty uid list meant any uid → it answers nobody (`pazz_broker::handle`); no broker started with one.
 - RT20 SECURITY.md vs `generate` printing → fixed in docs ([threat-model.md §4.1](threat-model.md#41-control-details-current)).
+- RT21 session approvals skipped the dialog for a protected env's release of shared entries → `approve` checks `protected` first.
 
 Still open:
 
 | # | Finding | Where | Target |
 |---|---|---|---|
-| RT8 | Approval quiet period only in brokers; a direct `request` can repeat dialogs. `NoAnswer` sets no quiet period except for `request` | `ops::request` vs `pazz_broker::check_quiet`; `approve`, `approved_write`, `answer` `access` | one approval service with one quiet rule |
+| RT8 | Approval quiet period only in brokers; a direct `request` can repeat dialogs. Brokers start it only after a no (`quiet_after`) | `ops::request` vs `pazz_broker::check_quiet`; `approve`, `approved_write`, `answer` `access` | one approval service with one quiet rule |
 | RT9 | Session and broker-client brokers apply unreviewed `pazz.toml` to runs; untagged values reach whatever settings point at. Containers fixed (PR #40). Accepted per threat-model Q7; listed so auditors see it | `pazz_broker::answer` `env` (`placeholders.is_none()`), `broker::client_run` | review per release, or keep as accepted |
 | RT10 | Masking and the `--no-mask` gate run in the client process; inside a sandbox that is agent-controlled | `broker::client_run`, `runner::exec`, `main` gate on markers | documented as accident-only; no policy depends on it |
 | RT13 | Store plugins supply policy inputs: host tags (where a value goes; checked to be host names) and `private_paths`/`private_env` (only add denies). Helpers are pinned by sha256 (PR #59) | `Guarded::meta`, `pazz_store_helper::private`, `launch::private_paths` | local pin of backend host tags (threat-model Q3) |
-| RT15 | `pazz_broker::handle` treats an empty uid list as any uid. No socket broker starts with one today (`broker::serve` requires `--for`, sidecar defaults to its own uid, PR #41; container relay has no socket) | `pazz_broker::handle` | empty = deny |
 | RT16 | Env selection split: direct uses the directory default; broker ignores it; launcher forwards it via `PAZZ_ENV` | `pazz_core::envs::select`, `pazz_broker::answer`, `launch::run` | one source rule per caller class |
 | RT19 | Default allowed envs come from env names anywhere in the vault, not the project's scope | `pazz_core::session::allowed_envs` (`names` = `store::all_secrets(cx, "")` in `session::allowed_envs`) | scope-limited |
-| RT21 | Suspected bug: `approve` passes a release whose paths were all approved "for session" before checking `protected`, so a release in an opened protected env made only of shared entries already approved (e.g. under another env) is not asked. Same values, but R-PROT says every release | `pazz_broker::approve` | check `protected` before the session list |
 
 ## Open questions
 
@@ -203,6 +203,6 @@ Still open:
 - OQ3. Should parents ever be reachable by agents (today: plain agent always, whole vault at scope `""`; brokered only with `--include-parents`)?
 - OQ4. `git`, `history`, `log` (and the other hook-blocked rows): refuse to plain agents (`Gate::Human`), or leave ungated? `history` is not reach-checked.
 - OQ5. Is showing protected-env names to agents intended (it is today, including `envs` "refused" lines), or should `ls`/`find`/`info`/`env ls` hide them?
-- OQ6. "Allow for session" keys on store paths (`pazz_broker::approve`). Should it also key on the command (agent-supplied, unverified) or the env (see RT21)?
+- OQ6. "Allow for session" keys on store paths (`pazz_broker::approve`). Should it also key on the command (agent-supplied, unverified) or the env?
 - OQ7. *Decided:* deployment shares the command table (`policy::allows`, `deployment` column) and keeps its own minimal `answer_fixed`.
 - OQ8. *Decided:* unattended autosync is not a caller class; it runs as Human with prompts forbidden (`store::forbid_prompts`) and refuses `--prefer`.

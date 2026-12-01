@@ -2,7 +2,7 @@
 
 # pazz documentation
 
-Start with the [README](../README.md). It covers installing pazz, the quick start, organising secrets and the full command list.
+Start with the [README](../README.md): what pazz does, installing it and the quick start. [Using pazz](usage.md) covers the rest of day-to-day use: organising secrets and vaults, settings, the ways to run an agent, syncing, recovery, every command and environment variable.
 
 ## Using pazz with agents
 
@@ -19,16 +19,29 @@ Start with the [README](../README.md). It covers installing pazz, the quick star
 
 | Document | What's in it |
 |---|---|
-| [Architecture](architecture.md) | Goals, components, data flows (including placeholders and backend vaults) and trust boundaries, with diagrams; the best practices followed, with sources. |
-| [Agents and credentials: the 2026 norm](agents-and-credentials-2026.md) | What has become standard practice, how pazz compares with Bitwarden Agent Access, 1Password, Infisical Agent Vault and OneCLI, and the roadmap. |
+| [Architecture](architecture.md) | Goals, components, data flows (including placeholders and backend vaults) and trust boundaries, with diagrams; the best practices followed, with sources; the target core/plugin architecture. |
+| [Agents and credentials: the 2026 norm](agents-and-credentials-2026.md) | What has become standard practice, the full comparison with Bitwarden Agent Access, 1Password, Infisical Agent Vault and OneCLI, and the roadmap. |
 
 ## Security
 
 | Document | What's in it |
 |---|---|
-| [SECURITY.md](../SECURITY.md) | Threat model, controls, known limitations, and how to report a vulnerability. |
-| [Audit package](AUDIT.md) | Material for an external security review: formats and questions. |
+| [SECURITY.md](../SECURITY.md) | How to report a vulnerability, the model in brief, known limitations. |
+| [Threat model](spec/threat-model.md) | Assets, actors, trust boundaries and every control in detail. |
+| [Audit package](AUDIT.md) | Material for an external security review: scope, modules and questions. |
 | [Security reviews](security-reviews.md) | The maintainer's own review rounds and what they fixed (not an audit). |
+
+## Specifications
+
+Drafts for review, describing the code today and the target core/plugin structure. Index, status and order of work: [spec/README.md](spec/README.md).
+
+| Spec | What's in it |
+|---|---|
+| [Threat model](spec/threat-model.md) | Assets, actors, trust boundaries, controls, invariants. |
+| [Core policy](spec/core-policy.md) | Every decision the core owns, per operation and caller. |
+| [Broker protocol](spec/broker-protocol.md) | The broker's wire protocol, and the proposed pazz broker protocol v1. |
+| [Plugin protocol](spec/plugin-protocol.md) | Stores, sandboxes, injectors and agents as plugins; the step order. |
+| [Git vault format](spec/age-git-format.md) | The age-git vault on disk, exactly. |
 
 ## The project
 

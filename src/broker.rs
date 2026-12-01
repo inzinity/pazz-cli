@@ -400,11 +400,15 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     conn.set_write_timeout(Some(Duration::from_secs(5)))?;
     // decide on the kernel-reported uid before reading anything from the peer
     let uid = peer_uid(&conn)?;
+    let peer = crate::peer::peer(&conn);
+    // placeholders go to the `pazz run` that asked, and only its tunnels may use them
+    let owner = (uid, peer.as_ref().map(|p| p.pid));
     let in_session = policy
         .session
         // the ancestry is walked by pid, so the peer must still be the one that connected afterwards
         .is_none_or(|s| {
-            crate::peer::peer(&conn).is_some_and(|p| crate::peer::descends_from(p.pid, s) && p.still_running())
+            peer.as_ref()
+                .is_some_and(|p| crate::peer::descends_from(p.pid, s) && p.still_running())
         });
     let result = if !in_session {
         eprintln!("[pazz broker] refused uid {uid}: not part of this agent session");
@@ -415,7 +419,7 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         match read_request(&mut conn, Instant::now() + Duration::from_secs(5), MAX_REQUEST)
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
         {
-            Ok(req) if req.op == "proxy" || req.op == "pg" => return proxy(conn, policy, &req.op),
+            Ok(req) if req.op == "proxy" || req.op == "pg" => return proxy(conn, policy, &req.op, owner),
             Ok(req) => {
                 let g = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
                 HELD.with(|h| *h.borrow_mut() = Some(g));
@@ -451,6 +455,9 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         })?);
     }
     out.push('\n');
+    if let Some(reg) = &policy.placeholders {
+        reg.bind(&tokens, owner);
+    }
     let sent = conn.write_all(out.as_bytes());
     // placeholders live exactly as long as the run they were issued to: it keeps this connection
     // open, and however it ends (exit, Ctrl-C, kill -9) the connection closes and they're revoked
@@ -473,7 +480,7 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
 /// A connection from `pazz run`'s local port: accepted, then served on its own thread so a slow
 /// upstream never holds up other requests.
 #[cfg(unix)]
-fn proxy(mut conn: UnixStream, policy: &Policy, op: &str) -> Result<()> {
+fn proxy(mut conn: UnixStream, policy: &Policy, op: &str, owner: crate::proxy::Owner) -> Result<()> {
     let refuse = |conn: &mut UnixStream, why: &str| -> Result<()> {
         let r = Resp {
             ok: false,
@@ -503,9 +510,9 @@ fn proxy(mut conn: UnixStream, policy: &Policy, op: &str) -> Result<()> {
     std::thread::spawn(move || {
         let _slot = slot;
         let r = if pg {
-            crate::pg::serve(conn, &reg)
+            crate::pg::serve(conn, &reg, owner)
         } else {
-            crate::proxy::serve(conn, &reg)
+            crate::proxy::serve(conn, &reg, owner)
         };
         if let Err(e) = r {
             eprintln!("[pazz broker] placeholder request: {e:#}");

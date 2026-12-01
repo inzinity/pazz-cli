@@ -3,7 +3,7 @@
 //! the vault, then relays the session. The command never holds the database password.
 // Windows builds only the URL parsing a container host's broker uses
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
-use crate::proxy::Registry;
+use crate::proxy::{Owner, Registry};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -442,14 +442,14 @@ fn login(up: &mut dyn Stream, u: &Url, params: &[(String, String)]) -> Result<()
 
 /// Broker side: one Postgres connection from `pazz run`'s port.
 #[cfg(unix)]
-pub fn serve(mut c: UnixStream, reg: &Registry) -> Result<()> {
+pub fn serve(mut c: UnixStream, reg: &Registry, owner: Owner) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let params = client_startup(&c, deadline)?;
     // the placeholder is the client's password
     c.write_all(&auth(3, &[]))?;
     let (t, b) = read_msg(&mut Deadline(&c, deadline))?;
     let token = cstrings(&b).into_iter().next().unwrap_or_default();
-    let found = (t == b'p').then(|| reg.lookup(&token)).flatten();
+    let found = (t == b'p').then(|| reg.lookup(&token, owner)).flatten();
     let Some((value, host)) = found else {
         let _ = c.write_all(&error("pazz: no placeholder from this session"));
         bail!("database login without a placeholder from this session");
@@ -473,7 +473,7 @@ pub fn serve(mut c: UnixStream, reg: &Registry) -> Result<()> {
     eprintln!("[pazz broker] database session to {host}");
     c.write_all(&auth(0, &[]))?;
     // the session ends with the run its placeholder was issued to
-    relay(c, up.as_mut(), || reg.lookup(&token).is_some())
+    relay(c, up.as_mut(), || reg.lookup(&token, owner).is_some())
 }
 
 /// Both directions over one thread: the upstream may be TLS, which can't be split between two.

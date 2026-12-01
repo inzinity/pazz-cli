@@ -792,3 +792,47 @@ fn a_reply_larger_than_clients_read_is_refused_by_the_broker() {
     let r = agent(&e, &b, &app, &["run", "--only", "big-0", "--", "true"]);
     assert!(r.ok, "{}", r.err);
 }
+
+#[test]
+fn a_placeholder_works_only_through_the_run_it_was_issued_to() {
+    let e = seeded();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let url = format!("postgres://app:db-pw-real@127.0.0.1:{port}/app?sslmode=disable");
+    e.ok(&["insert", "good-db"], Some(&url));
+    e.ok(&["tag", "good-db", "--host", "127.0.0.1"], None);
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let app = e.dir("proj/app");
+    let (first, second) = (e.home.join("first"), e.home.join("second"));
+    // (token, local port) of a run kept open
+    let held = |f: &Path| {
+        wait_for(|| std::fs::read_to_string(f).is_ok_and(|t| t.ends_with('\n')));
+        let t = std::fs::read_to_string(f).unwrap();
+        let (token, after) = t
+            .trim()
+            .strip_prefix("postgres://pazz:")
+            .unwrap()
+            .split_once("@127.0.0.1:")
+            .unwrap();
+        let port: u16 = after.split('/').next().unwrap().parse().unwrap();
+        (token.to_string(), port)
+    };
+    std::thread::scope(|s| {
+        for f in [&first, &second] {
+            let script = format!("echo \"$GOOD_DB\" > {}; sleep 8", f.display());
+            let (e, b, app) = (&e, &b, &app);
+            s.spawn(move || agent(e, b, app, &["run", "--", "sh", "-c", &script]));
+        }
+        let (theirs, _) = held(&first);
+        let (mine, local) = held(&second);
+        server.set_nonblocking(true).unwrap();
+        // another run's live token, through this run's port: refused before any connection
+        let r = pg_login(local, &theirs);
+        assert!(r.contains("no placeholder from this session"), "{r}");
+        assert!(server.accept().is_err(), "nothing reached the database");
+        server.set_nonblocking(false).unwrap();
+        let got = s.spawn(move || server.accept().is_ok());
+        let _ = pg_login(local, &mine);
+        assert!(got.join().unwrap(), "its own token still works");
+    });
+}

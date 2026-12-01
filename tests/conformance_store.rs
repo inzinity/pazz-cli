@@ -560,7 +560,7 @@ impl Store {
 }
 
 #[test]
-fn s1_unknown_hello_fields_are_ignored_and_another_version_refused() {
+fn s1_unknown_hello_fields_are_ignored_and_another_version_or_kind_refused() {
     let s = mangled();
     s.ok(&["insert", "k"], Some("v"));
     s.patch(json!({"hello": {"kind": "store", "persistent": true, "future": {"x": 1}}}));
@@ -575,6 +575,14 @@ fn s1_unknown_hello_fields_are_ignored_and_another_version_refused() {
         );
     }
     assert!(!s.e.home.join("remote/proj/app/k2.value").exists());
+    // a plugin of another kind is not a store, whatever else it answers
+    s.patch(json!({"hello": {"kind": "issuer"}}));
+    let r = s.human(&["run", "--", "echo", "ran"], None);
+    assert!(
+        !r.ok && !r.out.contains("ran") && r.err.contains("not a store"),
+        "{}",
+        r.err
+    );
 }
 
 #[test]
@@ -764,10 +772,7 @@ fn s16_a_helper_s_error_never_reaches_an_agent_through_the_broker() {
 fn s20_a_helper_not_kept_by_absolute_path_is_refused() {
     let s = Store::open(Kind::Dir);
     s.ok(&["insert", "k"], Some("v"));
-    let cfg = walk(&s.e.home)
-        .into_iter()
-        .find(|p| p.ends_with("pazz/config.toml"))
-        .unwrap();
+    let cfg = config(&s);
     let text = fs::read_to_string(&cfg).unwrap();
     let helper = s.helper.as_ref().unwrap().0.as_str();
     assert!(text.contains(helper), "{text}");
@@ -779,4 +784,71 @@ fn s20_a_helper_not_kept_by_absolute_path_is_refused() {
         "{}",
         r.err
     );
+}
+
+fn config(s: &Store) -> PathBuf {
+    walk(&s.e.home)
+        .into_iter()
+        .find(|p| p.ends_with("pazz/config.toml"))
+        .unwrap()
+}
+
+#[test]
+fn s20_a_helper_that_changed_since_it_was_pinned_is_refused_until_re_pinned() {
+    use sha2::{Digest, Sha256};
+    let s = mangled();
+    s.ok(&["insert", "k"], Some("v"));
+    let wrapper = s.e.home.join("mangled");
+    let hash: String = Sha256::digest(fs::read(&wrapper).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let text = fs::read_to_string(config(&s)).unwrap();
+    assert!(text.contains(&format!("sha256 = \"{hash}\"")), "{text}");
+
+    // closed at once: Linux refuses to exec a file still open for writing
+    writeln!(fs::OpenOptions::new().append(true).open(&wrapper).unwrap(), "# changed").unwrap();
+    let before = s.requests("hello").len();
+    let r = s.human(&["run", "--", "echo", "ran"], None);
+    assert!(
+        !r.ok
+            && !r.out.contains("ran")
+            && r.err.contains("changed since it was pinned")
+            && r.err.contains("pazz vault pin team"),
+        "{}",
+        r.err
+    );
+    assert_eq!(s.requests("hello").len(), before, "the changed helper ran");
+
+    let r = s.agent(&["vault", "pin", "team"], None);
+    assert!(!r.ok, "{}", r.out);
+    assert!(
+        s.human(&["run", "--", "true"], None)
+            .err
+            .contains("changed since it was pinned")
+    );
+
+    s.ok(&["vault", "pin", "team"], None);
+    assert_eq!(s.ok(&["run", "--", "sh", "-c", "echo ${#K}"], None), "1\n");
+}
+
+#[test]
+fn s20_a_helper_without_a_pin_is_refused() {
+    let s = mangled();
+    let cfg = config(&s);
+    let text: String = fs::read_to_string(&cfg)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("sha256"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&cfg, text).unwrap();
+    let r = s.human(&["run", "--", "echo", "ran"], None);
+    assert!(
+        !r.ok && r.err.contains("is not pinned") && r.err.contains("pazz vault pin team"),
+        "{}",
+        r.err
+    );
+    s.ok(&["vault", "pin", "team"], None);
+    s.ok(&["run", "--", "true"], None);
 }

@@ -220,10 +220,16 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             let backend = backend
                 .map(|c| pazz_store_helper::resolve_command(&c))
                 .transpose()?
-                .map(|command| pazz_store_helper::Backend {
-                    command,
-                    args: backend_args,
-                });
+                .map(|command| {
+                    anyhow::Ok(pazz_store_helper::Backend {
+                        sha256: (command != "vault")
+                            .then(|| pazz_store_helper::sha256(&command))
+                            .transpose()?,
+                        command,
+                        args: backend_args,
+                    })
+                })
+                .transpose()?;
             if let Some(b) = &backend {
                 // reach the store once now, so a wrong address or a missing sign-in shows here
                 let cx = &Ctx::new(
@@ -248,6 +254,22 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 vault::register(&name, vault::VaultCfg { path, backend: None })?;
                 eprintln!("registered {name}; create it with `pazz init --vault {name}`");
             }
+        }
+        VaultCmd::Pin { name } => {
+            let mut cfg = vault::load()?;
+            let b = cfg
+                .vaults
+                .get_mut(&name)
+                .with_context(|| format!("unknown vault {name}"))?
+                .backend
+                .as_mut()
+                .filter(|b| b.command != "vault")
+                .with_context(|| format!("vault {name} has no backend helper to pin"))?;
+            let h = pazz_store_helper::sha256(&b.command)?;
+            let msg = format!("pinned {name}'s backend helper {} (sha256 {h})", b.command);
+            b.sha256 = Some(h);
+            vault::save(&cfg)?;
+            eprintln!("{msg}");
         }
         VaultCmd::Ls => {
             let cfg = vault::load()?;

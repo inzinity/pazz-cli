@@ -330,7 +330,7 @@ fn serving_needs_a_project_directory_and_a_human() {
 }
 
 #[test]
-fn agents_inside_the_container_start_with_the_hook_and_without_prompts() {
+fn agents_inside_the_container_start_with_the_hook_and_instructions_and_without_prompts() {
     let e = seeded();
     let h = serve(&e, None);
     let bin = e.dir("agentbin");
@@ -342,7 +342,7 @@ fn agents_inside_the_container_start_with_the_hook_and_without_prompts() {
         &claude,
         // saves a reply under the session id pazz gave it, as Claude Code does
         format!(
-            "#!/bin/sh\ncp \"$2\" {o}/settings.json\necho \"$4\" > {o}/id\nmkdir -p \"$HOME/.claude/projects/p\"\necho '{{\"type\":\"assistant\"}}' > \"$HOME/.claude/projects/p/$4.jsonl\"\n",
+            "#!/bin/sh\ncp \"$2\" {o}/settings.json\nprintf '%s' \"$3\" > {o}/instructions\necho \"$6\" > {o}/id\nmkdir -p \"$HOME/.claude/projects/p\"\necho '{{\"type\":\"assistant\"}}' > \"$HOME/.claude/projects/p/$6.jsonl\"\n",
             o = out.display()
         ),
     )
@@ -364,6 +364,10 @@ fn agents_inside_the_container_start_with_the_hook_and_without_prompts() {
     let s = fs::read_to_string(out.join("settings.json")).unwrap();
     assert!(s.contains("pazz run:*") && s.contains(" hook"), "{s}");
     assert!(!s.contains("\"sandbox\""), "{s}");
+    assert_eq!(
+        fs::read_to_string(out.join("instructions")).unwrap(),
+        "--append-system-prompt"
+    );
     // Claude Code's own resume line names the settings file, gone after the session; pazz's works
     let id = fs::read_to_string(out.join("id")).unwrap();
     let err = String::from_utf8_lossy(&o.stderr);

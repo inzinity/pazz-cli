@@ -30,6 +30,8 @@ cleanup() {
   "$ENGINE" rm -f "$SIDE" "$AGENT" >/dev/null 2>&1
   "$ENGINE" volume rm -f "$VOL" >/dev/null 2>&1
   [ -f "$WORK/kube.yaml" ] && "$ENGINE" kube down "$WORK/kube.yaml" >/dev/null 2>&1
+  # kube down leaves the volume podman makes for the pod's Secret
+  "$ENGINE" volume rm -f "$KPOD-token" >/dev/null 2>&1
   "$PAZZ" lock --all >/dev/null 2>&1
   rm -rf ~/.pazz-store "$CFG" "/tmp/pazz-$(id -u)" "/tmp/pazz-broker-$(id -u)" "$WORK"
   echo "cleaned up"

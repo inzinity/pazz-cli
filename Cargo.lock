@@ -1471,6 +1471,7 @@ dependencies = [
  "pazz-proxy",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "zeroize",
 ]

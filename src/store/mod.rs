@@ -42,7 +42,10 @@ pub fn pubkey_path(v: &Vault) -> PathBuf {
 /// helper. Every read and write goes through `Guarded`, which also holds the agent write rules.
 pub fn guarded(cx: &Ctx) -> Guarded<'_, Box<dyn Store + '_>> {
     let store: Box<dyn Store + '_> = match &cx.vault.backend {
-        Some(b) => Box::new(pazz_store_helper::Helper(b)),
+        Some(b) => Box::new(pazz_store_helper::Helper {
+            vault: &cx.vault.name,
+            backend: b,
+        }),
         None => Box::new(&cx.age),
     };
     Guarded::new(store, cx.caller, &cx.store)

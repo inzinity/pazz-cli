@@ -10,7 +10,7 @@ Tests marked "pins current behaviour, see core-policy.md RTn" in their comments 
 
 | # | Tests |
 |---|---|
-| S1 | each store: `s1_a_helper_says_hello_in_version_1` (helpers); core: `s1_unknown_hello_fields_are_ignored_and_another_version_refused` |
+| S1 | each store: `s1_a_helper_says_hello_in_version_1` (helpers); core: `s1_unknown_hello_fields_are_ignored_and_another_version_or_kind_refused` (`kind:"store"` accepted, `kind:"issuer"` refused) |
 | S2 | each store: `s2_values_round_trip`; `backend.rs::a_backend_vault_stores_lists_and_runs_with_values_from_its_store` |
 | S3 | each store: `s3_a_missing_name_is_omitted_not_an_error`; core: `s3_a_listed_name_the_store_gives_no_value_for_is_skipped` |
 | S4 | each store: `s4_hundreds_of_names_in_one_run` (500 names); core: `s4_a_run_asks_for_every_value_in_one_request` |
@@ -29,7 +29,7 @@ Tests marked "pins current behaviour, see core-policy.md RTn" in their comments 
 | S17 | `backend.rs::an_agent_session_cannot_reach_the_store_s_data_or_credentials` (Claude); `conformance_sandbox.rs::x5_codex_is_denied_the_store_s_data_and_credentials` (Codex) |
 | S18 | each store: `s18_agents_cannot_delete_move_or_overwrite` (age-git allows it, pinned, plugin-protocol.md open question 7; the rule itself moved to `Guarded`, RT12); `backend.rs::agents_cannot_remove_from_a_store`, `agents_cannot_move_or_overwrite_in_a_store`, `agents_cannot_overwrite_a_store_value_through_another_case` |
 | S19 | `backend.rs::a_store_cannot_send_a_tagged_secret_to_any_host` |
-| S20 | path: `s20_a_helper_not_kept_by_absolute_path_is_refused`, `backend.rs::the_helper_is_kept_by_absolute_path`; hash pinning: not implemented yet (spec step 11) |
+| S20 | path: `s20_a_helper_not_kept_by_absolute_path_is_refused`, `backend.rs::the_helper_is_kept_by_absolute_path`; hash pin: `s20_a_helper_that_changed_since_it_was_pinned_is_refused_until_re_pinned` (pinned at `vault add`, a changed helper never runs, agents can't re-pin, `vault pin` re-pins), `s20_a_helper_without_a_pin_is_refused` |
 
 Real stores: `scripts/e2e-backend.sh` (OpenBao), `scripts/e2e-1password.sh` (`OP_REAL=1`), `scripts/e2e-himitsu.sh`.
 

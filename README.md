@@ -417,8 +417,8 @@ rm key.txt
 | `insert NAME [-m] [-e] [-f] [-k KW] [-d DESC]` | add a secret from a hidden prompt or stdin |
 | `import [FILE…] [-f] [--dry-run]` | move `.env` files into the vault (`.env.<env>` to that environment) |
 | `request NAME [-f] [-k] [-d]` | ask the person at this machine for a value in a dialog; for agents |
-| `allow host NAME…`, `allow tls-compat`, `allow local-ports`, `allow rm KIND [VALUE]`, `allow ls` | what this project's `pazz claude` sessions may do beyond the defaults: reach a host, use Claude Code's weaker network isolation so `gh` can verify TLS, or listen on local ports for a dev server. Yours to set; an agent can't |
-| `request-access [host NAME]… [tls-compat] [local-ports] [-w WHY]` | from a sandboxed session: ask you to allow those in one dialog; when you exit, `pazz claude` offers to resume the conversation with them |
+| `allow host NAME…`, `allow tls-compat`, `allow local-ports`, `allow rm KIND [VALUE]`, `allow ls` | what this project's `pazz claude` sessions may do beyond the defaults: reach a host, use Claude Code's weaker network isolation so `gh` can verify TLS, or listen on local ports for a dev server. Each lasts 30 days unless you give `--days N` or `--forever`; `allow ls` shows until when. Yours to set; an agent can't |
+| `request-access [host NAME]… [tls-compat] [local-ports] [-w WHY]` | from a sandboxed session: ask you to allow those in one dialog (for 30 days); when you exit, `pazz claude` offers to resume the conversation with them |
 | `generate NAME [LEN] [-n] [-i] [-f] [-q] [-k] [-d]` | random secret (25 characters by default; `-n` no symbols, `-i` replace the first line only) |
 | `edit NAME` | `$EDITOR` on a private temp file |
 | `find`, `info`, `tag [-r] [--host H] [--expires D] [--exposed W]` | discovery and metadata; `--host` makes the secret a placeholder for agents, usable only with that host |

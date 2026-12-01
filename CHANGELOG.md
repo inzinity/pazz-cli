@@ -25,6 +25,7 @@ No release yet. What exists now:
 - Vaults in another store work on native Windows: the built-in Vault/OpenBao client, and helpers, with a script helper such as the Himitsu one run through the Python launcher and stopped together with whatever it starts.
 
 ### Agents
+- Sandbox grants (`pazz allow`, `request-access`) expire after 30 days instead of lasting until `allow rm`, so access an agent needed once doesn't stay open; `pazz allow ... --days N` or `--forever` sets another lifetime, and `allow ls` shows it. An expired grant is not applied, and the agent asks again in a dialog. Grants made before this get 30 days from the first run that sees them.
 - A placeholder works only through the `pazz run` it was issued to: the broker binds each token to the uid and process that received it and refuses it on any other tunnel, where any process that could reach the broker could use a leaked token while its run lasted.
 - The unlock agent drops a connection that hasn't sent its request within 5 seconds (macOS, Linux), instead of keeping a thread for it forever. On Windows its pipe is open to your user only, and pazz refuses to talk to an agent pipe another user created.
 - A session broker checks that the process whose ancestry it walked is still the one that connected, so a process outside the session can't pass by exiting and having its pid reused by one inside. On Linux without pidfds (before 5.3) a session broker now refuses every caller.

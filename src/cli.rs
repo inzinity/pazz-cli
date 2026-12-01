@@ -489,17 +489,23 @@ pub enum AllowCmd {
         /// Directory the grant covers, with everything below it (default: this project)
         #[arg(long)]
         path: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        lifetime: Lifetime,
     },
     /// Use Claude Code's weaker network isolation, so Go programs such as `gh` can verify TLS (macOS)
     TlsCompat {
         #[arg(long)]
         path: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        lifetime: Lifetime,
     },
     /// Let servers listen on local ports (a dev server). Commands can then also connect to any port on
     /// this machine, and other machines on the network to those servers
     LocalPorts {
         #[arg(long)]
         path: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        lifetime: Lifetime,
     },
     /// Remove a grant: `rm host NAME`, `rm tls-compat` or `rm local-ports`
     Rm {
@@ -510,6 +516,16 @@ pub enum AllowCmd {
     },
     /// All grants
     Ls,
+}
+
+#[derive(clap::Args)]
+pub struct Lifetime {
+    /// Days the grant lasts (default: 30)
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..), conflicts_with = "forever")]
+    pub days: Option<u32>,
+    /// Never expire
+    #[arg(long)]
+    pub forever: bool,
 }
 
 #[derive(Subcommand)]

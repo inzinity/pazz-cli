@@ -10,9 +10,13 @@ pub fn git_setup(g: &AgeGit) -> Result<()> {
     let cur = fs::read_to_string(&attrs).unwrap_or_default();
     if !cur.contains(".pazz-manifest merge=pazz-manifest") {
         let trusted = pin_matches(g);
+        // a format 2 manifest signs .gitattributes too, so it is re-signed with the pin
+        let signed = trusted && manifest::load_for_reseal(g).is_ok_and(|m| m.trust.is_some());
         let line = ".pazz-manifest merge=pazz-manifest\n.pazz-manifest.sig merge=pazz-manifest\n";
         write_private(&attrs, (cur + line).as_bytes())?;
-        if trusted {
+        if signed {
+            trust_and_reseal(g)?;
+        } else if trusted {
             set_pin(g)?;
         }
     }

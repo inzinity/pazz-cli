@@ -339,7 +339,7 @@ fn warn_expiry(cx: &Ctx, m: &pazz_store_age::manifest::Manifest) {
 fn still_valid(cx: &Ctx, t: &Token) -> Result<()> {
     let m = crate::store::manifest(cx)?;
     check_state(t, &m)?;
-    if !pazz_store_age::manifest::covers(&pazz_store_age::manifest::acked(&cx.age), &m.clock) {
+    if !pazz_store_age::manifest::covers(&pazz_store_age::manifest::acked(&cx.age)?, &m.clock) {
         pazz_store_age::manifest::ack(&cx.age, &m.clock).context("recording the vault state this deployment uses")?;
     }
     // the checkout must be at least as new as the vault was when the token was made: someone who
@@ -422,8 +422,24 @@ fn refresh_checkout(cx: &Ctx) -> Result<()> {
     }
     warn_expiry(cx, &new);
     let _moving = pazz_broker::CHECKOUT.write().unwrap_or_else(|e| e.into_inner());
+    let before = git(&["rev-parse", "HEAD"])?;
+    let before = String::from_utf8_lossy(&before).trim().to_string();
     git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
     pazz_store_age::manifest::invalidate(&cx.age);
+    // the files must match the manifest just verified; checked while no request can read them, so a
+    // tampered tree is never served and the last good one stays
+    let problems = match crate::store::manifest(cx) {
+        Ok(m) => pazz_store_age::manifest::audit(&cx.age, &m),
+        Err(e) => vec![format!("{e:#}")],
+    };
+    if !problems.is_empty() {
+        git(&["reset", "-q", "--hard", &before])?;
+        pazz_store_age::manifest::invalidate(&cx.age);
+        bail!(
+            "the remote's files don't match its signed manifest ({}); not using it",
+            pazz_core::clean(&problems.join("; "))
+        );
+    }
     eprintln!("[pazz deploy] serving the vault repo as it is now");
     Ok(())
 }

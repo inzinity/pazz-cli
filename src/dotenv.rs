@@ -1,5 +1,6 @@
 //! `pazz import`: moves the secrets of `.env` files into the vault, where they are encrypted, signed
 //! and scoped, and no longer sit in plaintext next to the code an agent reads.
+use crate::ctx::Ctx;
 use crate::{envs, guard, ops, store};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
@@ -144,7 +145,7 @@ fn hint(files: &[std::path::PathBuf]) {
     }
 }
 
-pub fn import(files: &[std::path::PathBuf], force: bool, dry: bool) -> Result<()> {
+pub fn import(cx: &Ctx, files: &[std::path::PathBuf], force: bool, dry: bool) -> Result<()> {
     for file in files {
         let (env, pairs) = read(file)?;
         let (mut done, mut skipped) = (Vec::new(), Vec::new());
@@ -153,17 +154,20 @@ pub fn import(files: &[std::path::PathBuf], force: bool, dry: bool) -> Result<()
             let n = secret_name(k);
             // `.env` holds shared values and `.env.<env>` that environment, whatever this
             // directory's default environment is (as through the broker)
-            let t = ops::scoped(match &env {
-                Some(e) => store::target(&format!("@{e}/{n}"))?,
-                None => store::target_without_env(&n)?,
-            })?;
+            let t = ops::scoped(
+                cx,
+                match &env {
+                    Some(e) => store::target(cx, &format!("@{e}/{n}"))?,
+                    None => store::target_without_env(&n)?,
+                },
+            )?;
             if guard::agent_session() {
-                envs::check_shared_write(&t)?;
+                envs::check_shared_write(cx, &t)?;
             } else if done.is_empty() && skipped.is_empty() && !dry {
                 // one question per file: its values all go to the same level
-                envs::confirm_shared_write(&t)?;
+                envs::confirm_shared_write(cx, &t)?;
             }
-            if store::exists(&t) && !force {
+            if store::exists(cx, &t) && !force {
                 skipped.push(t);
             } else {
                 done.push(t.clone());
@@ -173,15 +177,18 @@ pub fn import(files: &[std::path::PathBuf], force: bool, dry: bool) -> Result<()
         let mut hints = Vec::new();
         if !dry {
             for (t, v) in writes {
-                store::write(&t, v.as_bytes())?;
-                store::rotated(&t)?;
-                hints.extend(ops::host_hint(&t, v.as_str()));
+                store::write(cx, &t, v.as_bytes())?;
+                store::rotated(cx, &t)?;
+                hints.extend(ops::host_hint(cx, &t, v.as_str()));
             }
-            store::commit(&format!(
-                "import {} from {}",
-                done.len(),
-                file.file_name().unwrap_or_default().to_string_lossy()
-            ));
+            store::commit(
+                cx,
+                &format!(
+                    "import {} from {}",
+                    done.len(),
+                    file.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            );
         }
         report(file, &env, &done, &skipped, dry);
         for h in hints {

@@ -9,6 +9,7 @@
 //!
 //! What the agent account still gets: the values of the allowed scopes, as env vars in a process it
 //! controls. That is inherent to letting code use a secret.
+use crate::ctx::Ctx;
 use crate::proxy::Placeholder;
 use crate::{guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
@@ -154,7 +155,7 @@ pub struct Policy {
     pub map: Vec<(PathBuf, PathBuf)>,
     /// A deployment: serve exactly this folder, read-only, wherever the caller is.
     #[cfg(unix)]
-    pub fixed: Option<String>,
+    pub fixed: Option<(String, vault::Vault)>,
     /// Allowed directories that are linked git worktrees, as (worktree, main project). Settled when
     /// the broker starts, before any agent runs, and never read from the disk again: a session
     /// that rewrites its own `.git` file changes nothing.
@@ -224,12 +225,12 @@ fn trusted_path(path: &std::ffi::OsStr, writable: &[PathBuf]) -> Vec<PathBuf> {
 
 #[cfg(unix)]
 pub fn serve(o: Options) -> Result<()> {
-    // first: the watchdog below may lock the vault before any request has selected it, and the
-    // vault's own protected environments count from the start
-    if let Ok(v) = vault::resolve(o.vault.as_deref(), false) {
-        vault::use_vault(v);
-    }
-    let protected = crate::envs::protected(&vault::load()?);
+    // first: the watchdog below locks this vault, and its own protected environments count from
+    // the start
+    let started = vault::resolve(o.vault.as_deref(), false)
+        .ok()
+        .map(|v| Ctx::new(v, None));
+    let protected = crate::envs::protected(&vault::load()?, started.as_ref());
     if !o.allow_protected.is_empty() && o.confirm == Confirm::Off {
         bail!("--allow-protected needs --confirm: every release of a protected environment is approved");
     }
@@ -286,8 +287,11 @@ pub fn serve(o: Options) -> Result<()> {
                 std::thread::sleep(Duration::from_millis(500));
             }
             let _ = std::fs::remove_file(&sock);
-            if lock && !crate::agent::other_sessions(pid as u32) {
-                let _ = crate::agent::lock();
+            if lock
+                && let Some(cx) = &started
+                && !crate::agent::other_sessions(cx, pid as u32)
+            {
+                let _ = crate::agent::lock(cx);
             }
             std::process::exit(0);
         });
@@ -329,29 +333,24 @@ pub(crate) fn serve_connections(listener: &UnixListener, policy: &Policy, who: &
     });
 }
 
-/// Answering switches the process-wide vault and environment, so answers never overlap, except
-/// while one waits for the person (`outside_answer`).
+/// Answers never overlap, except while one waits for the person (`dialog`).
 static ANSWER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 thread_local! {
     static HELD: std::cell::RefCell<Option<std::sync::MutexGuard<'static, ()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Runs `f` (a dialog that may take minutes) without holding up other answers, then takes the
-/// answer lock back and restores this answer's vault and environment.
-fn outside_answer<T>(f: impl FnOnce() -> T) -> T {
-    let (vault, env) = (vault::current(), crate::envs::current());
+/// Runs `f`, a dialog that may take minutes, without holding up other answers, then takes the
+/// answer lock back. The vault may change meanwhile (a sync, another answer's write), so what
+/// this answer read before is read again afterwards.
+fn dialog<T>(cx: &Ctx, f: impl FnOnce() -> T) -> T {
     let held = HELD.with(|h| h.borrow_mut().take()).is_some();
     let out = f();
     if held {
         let g = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
         HELD.with(|h| *h.borrow_mut() = Some(g));
     }
-    vault::use_vault(vault);
-    crate::envs::set(env);
-    // another answer may have filled the caches from another vault meanwhile
-    crate::backend::invalidate();
-    crate::manifest::invalidate();
+    cx.forget();
     out
 }
 
@@ -494,7 +493,9 @@ fn proxy(mut conn: UnixStream, policy: &Policy, op: &str, owner: crate::proxy::O
         return refuse(&mut conn, "this broker issues no placeholders");
     };
     // an expired or rolled-back deployment stops here as it does for `run`
-    if let Err(e) = crate::deploy::serving_still_valid() {
+    if let Some((_, v)) = &policy.fixed
+        && let Err(e) = crate::deploy::serving_still_valid(&Ctx::new(v.clone(), None))
+    {
         return refuse(&mut conn, &format!("{e:#}"));
     }
     let pool = if op == "pg" {
@@ -533,13 +534,11 @@ pub fn worktree_homes(allow: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
 /// Decides one request. `who` names the caller in the log. Shared by the local socket and the
 /// container relay, so both enforce exactly the same rules.
 pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
-    // the vault may have changed since the last request: written by you, pulled by a sync,
-    // rotated or newly tagged in another store
-    crate::backend::invalidate();
-    crate::manifest::invalidate();
+    // a new context for every request: the vault may have changed since the last one (written by
+    // you, pulled by a sync, rotated or newly tagged in another store)
     #[cfg(unix)]
-    if let Some(folder) = &policy.fixed {
-        return answer_fixed(who, &req, folder, policy);
+    if let Some((folder, v)) = &policy.fixed {
+        return answer_fixed(&Ctx::new(v.clone(), None), who, &req, folder, policy);
     }
     let requested = if policy.map.is_empty() {
         req.cwd.clone()
@@ -576,16 +575,18 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         Some((wt, main)) => main.join(p.strip_prefix(wt).unwrap_or(Path::new(""))),
         None => p.to_path_buf(),
     };
-    vault::use_vault(vault::resolve_at(policy.vault.as_deref(), false, &project_of(&cwd))?);
+    let v = vault::resolve_at(policy.vault.as_deref(), false, &project_of(&cwd))?;
     // only environments explicitly allowed on the broker; directory defaults are ignored here
-    match &req.env {
-        Some(e) if !policy.envs.contains(e) => bail!("environment {e:?} is not allowed by this broker"),
-        e => crate::envs::set(e.clone()),
+    if let Some(e) = &req.env
+        && !policy.envs.contains(e)
+    {
+        bail!("environment {e:?} is not allowed by this broker");
     }
+    let cx = &Ctx::new(v, req.env.clone());
     // a protected environment opened to this session (`--allow-protected`) is for running with. It
     // may gain new entries the user approves one by one, so credentials can get into it, but nothing
     // in it is replaced or removed: that would let an agent quietly redirect production
-    let protected_env = crate::envs::current().filter(|e| crate::envs::is_protected(e));
+    let protected_env = cx.env.clone().filter(|e| crate::envs::is_protected(Some(cx), e));
     // the start-up check knew only the vault resolved there, if any; a request's vault may protect
     // more. `--allow-protected` forces approval on, so without it this one came in by `--allow-env`
     if let Some(e) = &protected_env
@@ -630,27 +631,27 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     };
     match req.op.as_str() {
         "env" => {
-            let all = runner::scope_entries(&scope, &floor)?;
-            store::prefetch_meta(&all.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
+            let all = runner::scope_entries(cx, &scope, &floor)?;
+            store::prefetch_meta(cx, &all.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
             let entries = runner::select(all, &req.only)?;
             let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
             let paths: Vec<&str> = entries.iter().map(|(_, p)| p.as_str()).collect();
             // where tagged keys are placeholders, a setting can't send them elsewhere; untagged ones
             // the command could send anywhere itself
             if policy.placeholders.is_none() {
-                crate::settings::reviewed_at(&cwd, crate::envs::current().as_deref())?;
+                crate::settings::reviewed_at(&cwd, cx.env.as_deref())?;
             }
             // decided before anything is decrypted
-            if !approved(policy, who, &scope, &req.argv, &names, &paths)? {
+            if !approved(cx, policy, who, &scope, &req.argv, &names, &paths)? {
                 bail!("the user declined");
             }
-            store::prefetch(&paths)?;
-            let notes: Vec<String> = entries.iter().flat_map(|(k, p)| store::warnings(p, k)).collect();
-            let (secrets, placeholders) = release(&entries, policy, &req.only)?;
+            store::prefetch(cx, &paths)?;
+            let notes: Vec<String> = entries.iter().flat_map(|(k, p)| store::warnings(cx, p, k)).collect();
+            let (secrets, placeholders) = release(cx, &entries, policy, &req.only)?;
             eprintln!(
                 "[pazz broker] {who} vault {} scope {scope:?} env {:?} run {:?}: released {}",
-                vault::current().name,
-                crate::envs::current().unwrap_or_default(),
+                cx.vault.name,
+                cx.env.clone().unwrap_or_default(),
                 log_argv(&req.argv),
                 names.join(", ")
             );
@@ -664,7 +665,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         }
         // the variables `env` would release, without values: for `pazz needs`
         "names" => {
-            let all = runner::scope_entries(&scope, &floor)?;
+            let all = runner::scope_entries(cx, &scope, &floor)?;
             Ok(Resp {
                 ok: true,
                 names: all
@@ -679,24 +680,26 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         }
         "ls" => Ok(Resp {
             ok: true,
-            names: store::all_secrets(&scope),
+            names: store::all_secrets(cx, &scope),
             ..Default::default()
         }),
         // what this session may use, and what exists here that it may not
         "envs" => {
             let mut names = vec![format!(
                 "current  {}",
-                crate::envs::current().unwrap_or_else(|| "shared values only (choose one with --env)".into())
+                cx.env
+                    .clone()
+                    .unwrap_or_else(|| "shared values only (choose one with --env)".into())
             )];
             for e in &policy.envs {
-                let note = if crate::envs::is_protected(e) {
+                let note = if crate::envs::is_protected(Some(cx), e) {
                     " (run, and add new entries; each approved)"
                 } else {
                     ""
                 };
                 names.push(format!("allowed  {e}{note}"));
             }
-            let present: std::collections::BTreeSet<String> = store::all_secrets(&scope)
+            let present: std::collections::BTreeSet<String> = store::all_secrets(cx, &scope)
                 .iter()
                 .filter_map(|p| crate::envs::of_path(p).map(String::from))
                 .collect();
@@ -711,18 +714,18 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         }
         "find" => Ok(Resp {
             ok: true,
-            names: store::all_secrets(&scope)
+            names: store::all_secrets(cx, &scope)
                 .into_iter()
-                .filter(|s| store::matches(s, &req.name))
-                .map(|s| format!("{}{}", guard::clean(&s), ops::describe(&s)))
+                .filter(|s| store::matches(cx, s, &req.name))
+                .map(|s| format!("{}{}", guard::clean(&s), ops::describe(cx, &s)))
                 .collect(),
             ..Default::default()
         }),
         "info" => {
-            let p = existing(&scope, &req.name)?;
+            let p = existing(cx, &scope, &req.name)?;
             let leaf = p.rsplit('/').next().unwrap_or(&p).to_string();
-            let mut names = vec![format!("{}{}", guard::clean(&p), ops::describe(&p))];
-            for o in store::all_secrets(&scope) {
+            let mut names = vec![format!("{}{}", guard::clean(&p), ops::describe(cx, &p))];
+            for o in store::all_secrets(cx, &scope) {
                 if o != p && o.ends_with(&format!("/{leaf}")) && strip_env(&o) == strip_env(&p) {
                     names.push(format!("  also: {}", guard::clean(&o)));
                 }
@@ -734,18 +737,18 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             })
         }
         "request" => {
-            let t = target(&scope, &req.name)?;
-            crate::envs::check_shared_write(&t)?;
-            if store::exists(&t) && !req.force {
+            let t = target(cx.env.as_deref(), &scope, &req.name)?;
+            crate::envs::check_shared_write(cx, &t)?;
+            if store::exists(cx, &t) && !req.force {
                 bail!("{} exists (use -f to ask for a new value)", guard::clean(&t));
             }
             if protected_env.is_some() {
-                still_free(&scope, &req.name, &t)?;
+                still_free(cx, &scope, &req.name, &t)?;
             }
             check_quiet(policy)?;
             eprintln!("[pazz broker] {who} asks the user for {}", guard::clean(&t));
             ops::check_meta(&req.keywords, req.description.as_deref(), None)?;
-            let v = match outside_answer(|| ops::ask_human(&t, req.description.as_deref())) {
+            let v = match dialog(cx, || ops::ask_human(&t, req.description.as_deref())) {
                 Ok(v) => v,
                 Err(e) => {
                     set_quiet(policy);
@@ -753,9 +756,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 }
             };
             if protected_env.is_some() {
-                still_free(&scope, &req.name, &t)?;
+                still_free(cx, &scope, &req.name, &t)?;
             }
-            ops::store_requested(&t, &v, &req.keywords, req.description.clone())?;
+            ops::store_requested(cx, &t, &v, &req.keywords, req.description.clone())?;
             eprintln!("[pazz broker] {who} request {}: stored", guard::clean(&t));
             Ok(Resp {
                 ok: true,
@@ -780,8 +783,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 "[pazz broker] {who} asks for access: {:?}",
                 req.argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>()
             );
-            let granted =
-                outside_answer(|| crate::grants::request(&project_of(&cwd), &req.argv, req.description.as_deref()));
+            let granted = dialog(cx, || {
+                crate::grants::request(&project_of(&cwd), &req.argv, req.description.as_deref())
+            });
             let msg = match granted {
                 Ok(m) => m,
                 Err(e) if e.to_string() == ops::NO_ANSWER => return Err(e),
@@ -797,16 +801,16 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             })
         }
         "generate" | "insert" => {
-            let t = target(&scope, &req.name)?;
-            crate::envs::check_shared_write(&t)?;
-            if store::exists(&t) && !req.force {
+            let t = target(cx.env.as_deref(), &scope, &req.name)?;
+            crate::envs::check_shared_write(cx, &t)?;
+            if store::exists(cx, &t) && !req.force {
                 bail!("{} exists (use -f to overwrite)", guard::clean(&t));
             }
             // another store may keep no earlier version to go back to
-            if vault::current().backend.is_some() && crate::backend::taken(&t)? {
+            if cx.vault.backend.is_some() && crate::backend::taken(cx, &t)? {
                 bail!(
                     "replacing a value in {}'s store is for the user, not an agent",
-                    vault::current().name
+                    cx.vault.name
                 );
             }
             let value = if req.op == "generate" {
@@ -819,13 +823,13 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 req.value.clone().context("no value given")?
             };
             if let Some(e) = &protected_env {
-                still_free(&scope, &req.name, &t)?;
-                if !approved_write(policy, who, e, &t)? {
+                still_free(cx, &scope, &req.name, &t)?;
+                if !approved_write(cx, policy, who, e, &t)? {
                     bail!("the user declined");
                 }
-                still_free(&scope, &req.name, &t)?;
+                still_free(cx, &scope, &req.name, &t)?;
             }
-            ops::store_value(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
+            ops::store_value(cx, &t, &value, &req.keywords, req.description.clone(), &req.op)?;
             eprintln!("[pazz broker] {who} {} {}", req.op, guard::clean(&t));
             Ok(Resp {
                 ok: true,
@@ -834,9 +838,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             })
         }
         "tag" => {
-            let p = existing(&scope, &req.name)?;
-            ops::apply_meta(&p, &req.keywords, req.description.clone(), None)?;
-            store::commit(&format!("tag {p}"));
+            let p = existing(cx, &scope, &req.name)?;
+            ops::apply_meta(cx, &p, &req.keywords, req.description.clone(), None)?;
+            store::commit(cx, &format!("tag {p}"));
             eprintln!("[pazz broker] {who} tag {}", guard::clean(&p));
             Ok(Resp {
                 ok: true,
@@ -844,16 +848,13 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             })
         }
         "rm" => {
-            if vault::current().backend.is_some() {
-                bail!(
-                    "removing from {}'s store is for the user, not an agent",
-                    vault::current().name
-                );
+            if cx.vault.backend.is_some() {
+                bail!("removing from {}'s store is for the user, not an agent", cx.vault.name);
             }
-            let p = existing(&scope, &req.name)?;
-            crate::envs::check_shared_write(&p)?;
-            store::remove(&p)?;
-            store::commit(&format!("remove {p}"));
+            let p = existing(cx, &scope, &req.name)?;
+            crate::envs::check_shared_write(cx, &p)?;
+            store::remove(cx, &p)?;
+            store::commit(cx, &format!("remove {p}"));
             eprintln!("[pazz broker] {who} rm {}", guard::clean(&p));
             Ok(Resp {
                 ok: true,
@@ -867,9 +868,9 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
 /// A deployment: one folder, read-only. It has no signing key, so it couldn't write anyway; refusing
 /// up front gives a clear answer instead of a failed signature.
 #[cfg(unix)]
-fn answer_fixed(who: &str, req: &Req, folder: &str, policy: &Policy) -> Result<Resp> {
+fn answer_fixed(cx: &Ctx, who: &str, req: &Req, folder: &str, policy: &Policy) -> Result<Resp> {
     let _checkout = crate::deploy::CHECKOUT.read().unwrap_or_else(|e| e.into_inner());
-    crate::deploy::serving_still_valid()?;
+    crate::deploy::serving_still_valid(cx)?;
     if req.env.is_some() {
         bail!(
             "this deployment serves exactly one folder ({}); --env doesn't apply",
@@ -878,13 +879,13 @@ fn answer_fixed(who: &str, req: &Req, folder: &str, policy: &Policy) -> Result<R
     }
     match req.op.as_str() {
         "env" => {
-            let entries = runner::select(runner::folder_entries(folder)?, &req.only)?;
+            let entries = runner::select(runner::folder_entries(cx, folder)?, &req.only)?;
             eprintln!(
                 "[pazz deploy] {who} folder {folder:?} run {:?}: released {}",
                 log_argv(&req.argv),
                 entries.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
             );
-            let (env, placeholders) = release(&entries, policy, &req.only)?;
+            let (env, placeholders) = release(cx, &entries, policy, &req.only)?;
             Ok(Resp {
                 ok: true,
                 env,
@@ -895,12 +896,15 @@ fn answer_fixed(who: &str, req: &Req, folder: &str, policy: &Policy) -> Result<R
         // exactly what `env` would release
         "names" => Ok(Resp {
             ok: true,
-            names: runner::folder_entries(folder)?.into_iter().map(|(k, _)| k).collect(),
+            names: runner::folder_entries(cx, folder)?
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect(),
             ..Default::default()
         }),
         "ls" => Ok(Resp {
             ok: true,
-            names: store::all_secrets(folder)
+            names: store::all_secrets(cx, folder)
                 .into_iter()
                 .filter(|s| !s[folder.len() + 1..].contains('/'))
                 .collect(),
@@ -918,15 +922,15 @@ type Released = (Vec<(String, Zeroizing<String>)>, Vec<Placeholder>);
 
 /// Values for `(variable, store path)` entries; host-tagged ones as placeholders where this broker
 /// issues them.
-fn release(entries: &[(String, String)], policy: &Policy, only: &[String]) -> Result<Released> {
-    store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
+fn release(cx: &Ctx, entries: &[(String, String)], policy: &Policy, only: &[String]) -> Result<Released> {
+    store::prefetch_meta(cx, &entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     let (mut env, mut issue, mut withheld) = (Vec::new(), Vec::new(), Vec::new());
     // every check first; tokens are issued only once nothing can fail
     for (k, p) in entries {
-        let hosts = store::try_read_meta(p)?.hosts;
+        let hosts = store::try_read_meta(cx, p)?.hosts;
         // in a Claude session its own proxy holds tagged API keys; only databases come from here
         if (policy.no_hosted || policy.held.is_some()) && !hosts.is_empty() {
-            match runner::value_if_readable(p)? {
+            match runner::value_if_readable(cx, p)? {
                 Some(v) if crate::pg::is_url(&v) => {}
                 _ if policy.held.as_ref().is_some_and(|h| !h.contains(p)) => bail!(
                     "{} is tagged with a host, and Claude Code holds only the host-tagged secrets of this project's own scope and the session's environment; start `pazz claude` with that environment, or from that directory",
@@ -952,7 +956,7 @@ fn release(entries: &[(String, String)], policy: &Policy, only: &[String]) -> Re
                         guard::clean(p)
                     );
                 };
-                if let Some(v) = runner::value_if_readable(p)? {
+                if let Some(v) = runner::value_if_readable(cx, p)? {
                     if crate::pg::is_url(&v) && crate::pg::parse(&v)?.host != *host {
                         bail!(
                             "{} connects to another host than the one it is tagged with",
@@ -962,7 +966,7 @@ fn release(entries: &[(String, String)], policy: &Policy, only: &[String]) -> Re
                     issue.push((k.clone(), v, host.clone()));
                 }
             }
-            _ => env.extend(runner::value_if_readable(p)?.map(|v| (k.clone(), v))),
+            _ => env.extend(runner::value_if_readable(cx, p)?.map(|v| (k.clone(), v))),
         }
     }
     // asked for by name, a secret Claude Code holds is reported, not silently left out
@@ -1048,13 +1052,13 @@ fn strip_env(p: &str) -> String {
 
 /// Where a name lives in this scope (and the requested environment). Names are always relative:
 /// no `/` prefix, no `@env` part (the environment comes only from the allowed `--env`).
-fn target(scope: &str, name: &str) -> Result<String> {
+fn target(env: Option<&str>, scope: &str, name: &str) -> Result<String> {
     let name = name.trim_end_matches('/');
     if name.is_empty() || name.starts_with('/') || name.split('/').any(|c| c.starts_with('@')) {
         bail!("give a name relative to this directory; choose the environment with --env");
     }
     let mut parts: Vec<String> = scope.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
-    if let Some(e) = crate::envs::current() {
+    if let Some(e) = env {
         parts.push(format!("@{e}"));
     }
     parts.push(name.to_string());
@@ -1064,18 +1068,14 @@ fn target(scope: &str, name: &str) -> Result<String> {
 }
 
 /// An existing entry: the selected environment's first, then the shared one.
-fn existing(scope: &str, name: &str) -> Result<String> {
-    let t = target(scope, name)?;
-    if store::exists(&t) {
+fn existing(cx: &Ctx, scope: &str, name: &str) -> Result<String> {
+    let t = target(cx.env.as_deref(), scope, name)?;
+    if store::exists(cx, &t) {
         return Ok(t);
     }
-    if crate::envs::current().is_some() {
-        let saved = crate::envs::current();
-        crate::envs::set(None);
-        let shared = target(scope, name);
-        crate::envs::set(saved);
-        let shared = shared?;
-        if store::exists(&shared) {
+    if cx.env.is_some() {
+        let shared = target(None, scope, name)?;
+        if store::exists(cx, &shared) {
             return Ok(shared);
         }
     }
@@ -1101,31 +1101,49 @@ fn set_quiet(policy: &Policy) {
 
 /// `paths` are what would be released (their names shown as `names`).
 #[cfg_attr(not(unix), allow(unused_variables))]
-fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&str], paths: &[&str]) -> Result<bool> {
-    approve(policy, paths, |session_ok| match policy.confirm {
+fn approved(
+    cx: &Ctx,
+    policy: &Policy,
+    who: &str,
+    scope: &str,
+    argv: &[String],
+    names: &[&str],
+    paths: &[&str],
+) -> Result<bool> {
+    let protected = policy.confirm != Confirm::Off
+        && cx
+            .env
+            .as_deref()
+            .is_some_and(|e| crate::envs::is_protected(Some(cx), e));
+    approve(policy, paths, protected, |session_ok| match policy.confirm {
         Confirm::Off => Ok(ops::Approval::Once),
         #[cfg(unix)]
-        Confirm::Terminal => outside_answer(|| ask(who, scope, argv, names, session_ok)),
+        Confirm::Terminal => dialog(cx, || ask(cx, who, scope, argv, names, session_ok)),
         Confirm::Dialog => {
             // names first: they're what's at stake; the command is only what the agent says
             let msg = format!(
                 "An agent session asks for these secrets:\n  {}\n\nEnvironment: {}\nScope: {}\n\nIt says they are for (not verified):\n  {}\n\nAllowing releases the values to the agent's process.",
                 ops::dialog_text(&names.join(", "), 400),
-                crate::envs::current().unwrap_or_else(|| "shared values only".into()),
+                cx.env.clone().unwrap_or_else(|| "shared values only".into()),
                 ops::dialog_text(scope, 120),
                 ops::dialog_text(
                     &argv.iter().take(12).map(String::as_str).collect::<Vec<_>>().join(" "),
                     160
                 ),
             );
-            Ok(outside_answer(|| ops::ask_approval(&msg, session_ok)))
+            Ok(dialog(cx, || ops::ask_approval(&msg, session_ok)))
         }
     })
 }
 
 /// The rules every way of asking shares: entries allowed for the session pass, no asking again
 /// soon after a "no", and never for the session in a protected environment.
-fn approve(policy: &Policy, paths: &[&str], ask: impl FnOnce(bool) -> Result<ops::Approval>) -> Result<bool> {
+fn approve(
+    policy: &Policy,
+    paths: &[&str],
+    protected: bool,
+    ask: impl FnOnce(bool) -> Result<ops::Approval>,
+) -> Result<bool> {
     if policy.confirm == Confirm::Off {
         return Ok(true);
     }
@@ -1136,7 +1154,6 @@ fn approve(policy: &Policy, paths: &[&str], ask: impl FnOnce(bool) -> Result<ops
         }
     }
     check_quiet(policy)?;
-    let protected = crate::envs::current().is_some_and(|e| crate::envs::is_protected(&e));
     Ok(match ask(!protected)? {
         ops::Approval::Session => {
             let mut ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
@@ -1155,14 +1172,14 @@ fn approve(policy: &Policy, paths: &[&str], ask: impl FnOnce(bool) -> Result<ops
 /// An agent adding the new entry `path` to protected environment `env`, opened to this session:
 /// asked every time, never for the rest of the session.
 #[cfg_attr(not(unix), allow(unused_variables))]
-fn approved_write(policy: &Policy, who: &str, env: &str, path: &str) -> Result<bool> {
+fn approved_write(cx: &Ctx, policy: &Policy, who: &str, env: &str, path: &str) -> Result<bool> {
     check_quiet(policy)?;
     let answer = match policy.confirm {
         // unreachable: `--allow-protected` forces approval on
         Confirm::Off => return Ok(false),
         #[cfg(unix)]
         Confirm::Terminal => {
-            let yes = outside_answer(|| ask_write(who, env, path))?;
+            let yes = dialog(cx, || ask_write(who, env, path))?;
             if !yes {
                 set_quiet(policy);
             }
@@ -1174,7 +1191,7 @@ fn approved_write(policy: &Policy, who: &str, env: &str, path: &str) -> Result<b
                 ops::dialog_text(env, 40),
                 ops::dialog_text(path, 160),
             );
-            outside_answer(|| ops::ask_approval(&msg, false))
+            dialog(cx, || ops::ask_approval(&msg, false))
         }
     };
     match answer {
@@ -1191,8 +1208,8 @@ fn approved_write(policy: &Policy, who: &str, env: &str, path: &str) -> Result<b
 /// free, and so must the variable it becomes wherever it would be run, since a new `database-url`
 /// would override `DATABASE_URL`, and a new `@prod` entry the shared or parent value prod used
 /// until then. Checked before the dialog and again after: other requests run while it is open.
-fn still_free(scope: &str, name: &str, path: &str) -> Result<()> {
-    if store::exists(path) || (vault::current().backend.is_some() && crate::backend::taken(path)?) {
+fn still_free(cx: &Ctx, scope: &str, name: &str, path: &str) -> Result<()> {
+    if store::exists(cx, path) || (cx.vault.backend.is_some() && crate::backend::taken(cx, path)?) {
         bail!("{} exists; nothing replaced", guard::clean(path));
     }
     let (sub, leaf) = name.trim_end_matches('/').rsplit_once('/').unwrap_or(("", name));
@@ -1203,7 +1220,7 @@ fn still_free(scope: &str, name: &str, path: &str) -> Result<()> {
         .collect::<Vec<_>>()
         .join("/");
     let var = runner::env_name(leaf);
-    if let Some((_, used)) = runner::scope_entries(&at, "")?.into_iter().find(|(k, _)| *k == var) {
+    if let Some((_, used)) = runner::scope_entries(cx, &at, "")?.into_iter().find(|(k, _)| *k == var) {
         bail!(
             "{} would override {var}, which runs here already use from {}; nothing replaced",
             guard::clean(path),
@@ -1227,13 +1244,13 @@ fn ask_write(who: &str, env: &str, path: &str) -> Result<bool> {
 }
 
 #[cfg(unix)]
-fn ask(who: &str, scope: &str, argv: &[String], names: &[&str], session_ok: bool) -> Result<ops::Approval> {
+fn ask(cx: &Ctx, who: &str, scope: &str, argv: &[String], names: &[&str], session_ok: bool) -> Result<ops::Approval> {
     let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     write!(
         tty,
         "[pazz broker] {who} wants {} for scope {scope:?} env {:?} to run {:?}. Allow? [y/N{}] ",
         names.join(", "),
-        crate::envs::current().unwrap_or_else(|| "none".into()),
+        cx.env.clone().unwrap_or_else(|| "none".into()),
         argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>(),
         if session_ok { ", a = for this session" } else { "" }
     )?;
@@ -1414,18 +1431,18 @@ mod tests {
             placeholders: None,
         };
         let never = |_| -> Result<ops::Approval> { panic!("asked again") };
-        assert!(!approve(&p, &["a"], |_| Ok(ops::Approval::Deny)).unwrap());
-        let e = approve(&p, &["a"], never).unwrap_err();
+        assert!(!approve(&p, &["a"], false, |_| Ok(ops::Approval::Deny)).unwrap());
+        let e = approve(&p, &["a"], false, never).unwrap_err();
         assert!(e.to_string().contains("declined a moment ago"), "{e}");
         *p.quiet_until.lock().unwrap() = None;
         assert!(
-            approve(&p, &["a"], |session_ok| {
+            approve(&p, &["a"], false, |session_ok| {
                 assert!(session_ok);
                 Ok(ops::Approval::Session)
             })
             .unwrap()
         );
-        assert!(approve(&p, &["a"], never).unwrap());
+        assert!(approve(&p, &["a"], false, never).unwrap());
     }
 }
 

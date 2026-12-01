@@ -1,38 +1,39 @@
+use crate::ctx::Ctx;
 use crate::{guard, store, vault};
 use anyhow::{Result, bail};
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
 
-pub fn ls(path: Option<String>) -> Result<()> {
+pub fn ls(cx: &Ctx, path: Option<String>) -> Result<()> {
     let prefix = match path.as_deref() {
         None => store::scope_prefix(),
         Some("/") => String::new(),
-        Some(p) => store::target_dir(p)?,
+        Some(p) => store::target_dir(cx, p)?,
     };
     if guard::agent_session() && !store::within_scope(&prefix) {
         bail!("agents can only list this scope and below; run `pazz ls` without a path");
     }
     // a vault that can't be verified must say so, not list as empty
-    crate::manifest::load()?;
-    store::print_tree(&prefix);
+    crate::manifest::load(cx)?;
+    store::print_tree(cx, &prefix);
     Ok(())
 }
 
-pub fn show(name: &str) -> Result<()> {
+pub fn show(cx: &Ctx, name: &str) -> Result<()> {
     guard::require_reveal("show")?;
-    let path = match store::resolve_any(name) {
+    let path = match store::resolve_any(cx, name) {
         Ok(p) => p,
         Err(e) => {
-            let t = store::target(name)?;
-            if store::is_dir(&t) {
-                store::print_tree(&t);
+            let t = store::target(cx, name)?;
+            if store::is_dir(cx, &t) {
+                store::print_tree(cx, &t);
                 return Ok(());
             }
             return Err(e);
         }
     };
-    let pt = store::read(&scoped(path)?)?;
+    let pt = store::read(cx, &scoped(cx, path)?)?;
     std::io::stdout().write_all(&pt)?;
     if !pt.ends_with(b"\n") && std::io::stdout().is_terminal() {
         println!();
@@ -83,8 +84,8 @@ pub fn confirm(q: &str) -> Result<bool> {
 
 /// Agents may only reach the current scope, its parents and its children, never sibling projects,
 /// even with store-absolute `/paths`. Humans are unrestricted.
-pub fn scoped(path: String) -> Result<String> {
-    crate::envs::check_agent_path(&path)?;
+pub fn scoped(cx: &Ctx, path: String) -> Result<String> {
+    crate::envs::check_agent_path(cx, &path)?;
     if guard::agent_session() && !store::is_visible(&path) {
         bail!(
             "{} is outside this directory's scope; agents can only reach secrets of this scope, its parents and its children",
@@ -94,8 +95,8 @@ pub fn scoped(path: String) -> Result<String> {
     Ok(path)
 }
 
-pub fn describe(path: &str) -> String {
-    let m = store::read_meta(path);
+pub fn describe(cx: &Ctx, path: &str) -> String {
+    let m = store::read_meta(cx, path);
     let mut out = String::new();
     if !m.keywords.is_empty() {
         out += &format!("  [{}]", guard::clean(&m.keywords.join(", ")));
@@ -129,12 +130,18 @@ pub fn check_meta(keywords: &[String], description: Option<&str>, value: Option<
     Ok(())
 }
 
-pub fn apply_meta(path: &str, keywords: &[String], description: Option<String>, value: Option<&str>) -> Result<()> {
+pub fn apply_meta(
+    cx: &Ctx,
+    path: &str,
+    keywords: &[String],
+    description: Option<String>,
+    value: Option<&str>,
+) -> Result<()> {
     if keywords.is_empty() && description.is_none() {
         return Ok(());
     }
     check_meta(keywords, description.as_deref(), value)?;
-    let mut m = store::try_read_meta(path)?;
+    let mut m = store::try_read_meta(cx, path)?;
     for k in store::split_keywords(keywords) {
         if !m.keywords.contains(&k) {
             m.keywords.push(k);
@@ -143,7 +150,7 @@ pub fn apply_meta(path: &str, keywords: &[String], description: Option<String>, 
     if let Some(d) = description {
         m.description = d;
     }
-    store::write_meta(path, &m)
+    store::write_meta(cx, path, &m)
 }
 
 /// A hostname, optionally with a leading `*.` wildcard.
@@ -167,6 +174,7 @@ pub fn check_host(h: &str) -> Result<()> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn tag(
+    cx: &Ctx,
     name: &str,
     keywords: &[String],
     description: Option<String>,
@@ -176,7 +184,7 @@ pub fn tag(
     expires: Option<String>,
     exposed: Option<String>,
 ) -> Result<()> {
-    let p = scoped(store::resolve_any(name)?)?;
+    let p = scoped(cx, store::resolve_any(cx, name)?)?;
     // validate everything before writing, so a refused tag changes nothing
     if let Some(d) = &expires
         && d != "none"
@@ -194,11 +202,11 @@ pub fn tag(
             check_host(h)?;
         }
     }
-    let mut m = store::try_read_meta(&p)?;
+    let mut m = store::try_read_meta(cx, &p)?;
     if !reach.is_empty() {
         // letting the sandbox connect somewhere new is an access decision too
         guard::require_human("tag --reach")?;
-        if store::on_backend() {
+        if store::on_backend(cx) {
             bail!("this vault's backend keeps no reach hosts");
         }
         for h in reach {
@@ -254,13 +262,14 @@ pub fn tag(
         }
     }
     if changed {
-        store::write_meta(&p, &m)?;
+        store::write_meta(cx, &p, &m)?;
     }
-    store::commit(&format!("tag {p}"));
+    store::commit(cx, &format!("tag {p}"));
     Ok(())
 }
 
 pub fn insert(
+    cx: &Ctx,
     name: &str,
     multiline: bool,
     echo: bool,
@@ -268,18 +277,18 @@ pub fn insert(
     keywords: &[String],
     description: Option<String>,
 ) -> Result<()> {
-    let t = scoped(store::target(name)?)?;
+    let t = scoped(cx, store::target(cx, name)?)?;
     if guard::agent_session() {
-        crate::envs::check_shared_write(&t)?;
+        crate::envs::check_shared_write(cx, &t)?;
     } else {
-        crate::envs::confirm_shared_write(&t)?;
+        crate::envs::confirm_shared_write(cx, &t)?;
     }
-    if store::exists(&t) && !force && !confirm(&format!("{t} exists, overwrite?"))? {
+    if store::exists(cx, &t) && !force && !confirm(&format!("{t} exists, overwrite?"))? {
         bail!("not overwritten (use -f)");
     }
     let v = read_value(multiline, echo)?;
-    store_value(&t, &v, keywords, description, "add")?;
-    if let Some(h) = host_hint(&t, &v) {
+    store_value(cx, &t, &v, keywords, description, "add")?;
+    if let Some(h) = host_hint(cx, &t, &v) {
         eprintln!("[pazz] {h}");
     }
     Ok(())
@@ -303,8 +312,8 @@ const KNOWN_KEYS: &[(&str, &str, &str)] = &[
 
 /// For a value that looks like a known API key not yet tied to a host: how to make agents get it
 /// only as a placeholder.
-pub fn host_hint(t: &str, v: &str) -> Option<String> {
-    if !store::read_meta(t).hosts.is_empty() {
+pub fn host_hint(cx: &Ctx, t: &str, v: &str) -> Option<String> {
+    if !store::read_meta(cx, t).hosts.is_empty() {
         return None;
     }
     if v.trim().starts_with("AKIA") || v.trim().starts_with("ASIA") {
@@ -322,14 +331,14 @@ pub fn host_hint(t: &str, v: &str) -> Option<String> {
     ))
 }
 
-pub fn edit(name: &str) -> Result<()> {
+pub fn edit(cx: &Ctx, name: &str) -> Result<()> {
     guard::require_reveal("edit")?;
-    let t = scoped(store::resolve(name).or_else(|_| store::target(name))?)?;
+    let t = scoped(cx, store::resolve(cx, name).or_else(|_| store::target(cx, name))?)?;
     if guard::agent_session() {
-        crate::envs::check_shared_write(&t)?;
+        crate::envs::check_shared_write(cx, &t)?;
     }
-    let old = if store::exists(&t) {
-        store::read(&t)?
+    let old = if store::exists(cx, &t) {
+        store::read(cx, &t)?
     } else {
         Zeroizing::new(Vec::new())
     };
@@ -361,9 +370,9 @@ pub fn edit(name: &str) -> Result<()> {
         eprintln!("no changes");
         return Ok(());
     }
-    store::write(&t, &new)?;
-    store::rotated(&t)?;
-    store::commit(&format!("edit {t}"));
+    store::write(cx, &t, &new)?;
+    store::rotated(cx, &t)?;
+    store::commit(cx, &format!("edit {t}"));
     Ok(())
 }
 
@@ -640,50 +649,58 @@ $script:answer
 /// Asks the person for `t` and stores what they type. The agent chose the keywords and description,
 /// so they are checked before the dialog and never compared with the value: an answer that depended
 /// on the value would let the agent test guesses of it.
-fn request_into(t: &str, keywords: &[String], description: Option<String>) -> Result<()> {
+fn request_into(cx: &Ctx, t: &str, keywords: &[String], description: Option<String>) -> Result<()> {
     check_meta(keywords, description.as_deref(), None)?;
     let v = ask_human(t, description.as_deref())?;
-    store_requested(t, &v, keywords, description)
+    store_requested(cx, t, &v, keywords, description)
 }
 
 /// Stores what the person typed. The agent's keywords are never compared with it: an answer would
 /// tell the agent whether it guessed the value.
-pub fn store_requested(t: &str, v: &str, keywords: &[String], description: Option<String>) -> Result<()> {
-    store::write(t, v.as_bytes())?;
-    store::rotated(t)?;
-    apply_meta(t, keywords, description, None)?;
-    store::commit(&format!("add {t}"));
+pub fn store_requested(cx: &Ctx, t: &str, v: &str, keywords: &[String], description: Option<String>) -> Result<()> {
+    store::write(cx, t, v.as_bytes())?;
+    store::rotated(cx, t)?;
+    apply_meta(cx, t, keywords, description, None)?;
+    store::commit(cx, &format!("add {t}"));
     Ok(())
 }
 
 /// `pazz request`: an agent asks for a value it needs; the person types it into a dialog.
-pub fn request(name: &str, force: bool, keywords: &[String], description: Option<String>) -> Result<()> {
-    let t = scoped(store::target(name)?)?;
+pub fn request(cx: &Ctx, name: &str, force: bool, keywords: &[String], description: Option<String>) -> Result<()> {
+    let t = scoped(cx, store::target(cx, name)?)?;
     if guard::agent_session() {
-        crate::envs::check_shared_write(&t)?;
+        crate::envs::check_shared_write(cx, &t)?;
     } else {
-        crate::envs::confirm_shared_write(&t)?;
+        crate::envs::confirm_shared_write(cx, &t)?;
     }
-    if store::exists(&t) && !force {
+    if store::exists(cx, &t) && !force {
         bail!("{t} exists (use -f to ask for a new value)");
     }
-    request_into(&t, keywords, description)?;
+    request_into(cx, &t, keywords, description)?;
     eprintln!("stored {t}");
     Ok(())
 }
 
 /// Writes a new value with its metadata and commits; the caller has checked the path and overwrite.
-pub fn store_value(t: &str, value: &str, keywords: &[String], description: Option<String>, verb: &str) -> Result<()> {
+pub fn store_value(
+    cx: &Ctx,
+    t: &str,
+    value: &str,
+    keywords: &[String],
+    description: Option<String>,
+    verb: &str,
+) -> Result<()> {
     check_meta(keywords, description.as_deref(), Some(value))?;
-    store::write(t, value.as_bytes())?;
-    store::rotated(t)?;
-    apply_meta(t, keywords, description, Some(value))?;
-    store::commit(&format!("{verb} {t}"));
+    store::write(cx, t, value.as_bytes())?;
+    store::rotated(cx, t)?;
+    apply_meta(cx, t, keywords, description, Some(value))?;
+    store::commit(cx, &format!("{verb} {t}"));
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn generate(
+    cx: &Ctx,
     name: &str,
     len: usize,
     no_symbols: bool,
@@ -696,19 +713,19 @@ pub fn generate(
     if !(1..=1024).contains(&len) {
         bail!("length must be between 1 and 1024");
     }
-    let t = scoped(store::target(name)?)?;
+    let t = scoped(cx, store::target(cx, name)?)?;
     if guard::agent_session() {
-        crate::envs::check_shared_write(&t)?;
+        crate::envs::check_shared_write(cx, &t)?;
     } else {
-        crate::envs::confirm_shared_write(&t)?;
+        crate::envs::confirm_shared_write(cx, &t)?;
     }
-    let exists = store::exists(&t);
+    let exists = store::exists(cx, &t);
     if exists && !force && !in_place && !confirm(&format!("{t} exists, overwrite?"))? {
         bail!("not overwritten (use -f)");
     }
     let pw = random_value(len, no_symbols);
     let content = if in_place && exists {
-        let old = store::read(&t)?;
+        let old = store::read(cx, &t)?;
         let old = Zeroizing::new(String::from_utf8_lossy(&old).to_string());
         let rest = old.split_once('\n').map(|x| x.1).unwrap_or("");
         Zeroizing::new(format!("{}\n{rest}", *pw))
@@ -716,10 +733,10 @@ pub fn generate(
         Zeroizing::new(pw.to_string())
     };
     check_meta(keywords, description.as_deref(), Some(&pw))?;
-    store::write(&t, content.as_bytes())?;
-    store::rotated(&t)?;
-    apply_meta(&t, keywords, description, Some(&pw))?;
-    store::commit(&format!("generate {t}"));
+    store::write(cx, &t, content.as_bytes())?;
+    store::rotated(cx, &t)?;
+    apply_meta(cx, &t, keywords, description, Some(&pw))?;
+    store::commit(cx, &format!("generate {t}"));
     if !quiet {
         if guard::can_reveal() {
             println!("{}", *pw);
@@ -732,11 +749,11 @@ pub fn generate(
 
 /// The entry a destructive command acts on: exactly this scope's, never a parent's that `show` or
 /// `run` would fall back to (other projects inherit it). A parent's needs its /absolute path.
-fn here(name: &str) -> Result<String> {
-    let t = store::target_dir(name)?;
-    if !store::exists(&t)
-        && !store::is_dir(&t)
-        && let Ok(found) = store::resolve(name)
+fn here(cx: &Ctx, name: &str) -> Result<String> {
+    let t = store::target_dir(cx, name)?;
+    if !store::exists(cx, &t)
+        && !store::is_dir(cx, &t)
+        && let Ok(found) = store::resolve(cx, name)
     {
         bail!(
             "{} isn't in this scope; the one in use here is {}, which other directories may share. To change it, name it: /{}",
@@ -748,31 +765,31 @@ fn here(name: &str) -> Result<String> {
     Ok(t)
 }
 
-pub fn rm(name: &str, recursive: bool, force: bool) -> Result<()> {
+pub fn rm(cx: &Ctx, name: &str, recursive: bool, force: bool) -> Result<()> {
     if name.trim_matches('/').is_empty() {
         bail!("refusing to remove the whole vault");
     }
-    let t = scoped(here(name)?)?;
+    let t = scoped(cx, here(cx, name)?)?;
     if guard::agent_session() {
-        crate::envs::check_shared_write(&t)?;
+        crate::envs::check_shared_write(cx, &t)?;
     }
     if !force && !confirm(&format!("remove {t}?"))? {
         bail!("aborted (use -f)");
     }
-    if store::exists(&t) {
-        store::remove(&t)?;
-    } else if store::is_dir(&t) {
+    if store::exists(cx, &t) {
+        store::remove(cx, &t)?;
+    } else if store::is_dir(cx, &t) {
         if !recursive {
             bail!("{t} is a directory (use -r)");
         }
         if guard::agent_session() {
             bail!("agents cannot remove directories; ask the user");
         }
-        store::remove_dir(&t)?;
+        store::remove_dir(cx, &t)?;
     } else {
         bail!("{name} not found");
     }
-    store::commit(&format!("remove {t}"));
+    store::commit(cx, &format!("remove {t}"));
     Ok(())
 }
 
@@ -787,22 +804,22 @@ pub fn split_spec(s: &str) -> (Option<vault::Vault>, String) {
 
 /// A move onto itself would write and then delete the same entry; an existing destination is
 /// only replaced with `-f`, like `insert`.
-fn check_destinations<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>, force: bool) -> Result<()> {
+fn check_destinations<'a>(cx: &Ctx, pairs: impl Iterator<Item = (&'a str, &'a str)>, force: bool) -> Result<()> {
     for (s, d) in pairs {
         if s == d {
             bail!("{} is already there", guard::clean(d));
         }
-        if !force && store::exists(d) {
+        if !force && store::exists(cx, d) {
             bail!("{} exists (use -f to replace it)", guard::clean(d));
         }
     }
     Ok(())
 }
 
-pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
+pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
     let (sv, from_p) = split_spec(from);
     let (dv, to_p) = split_spec(to);
-    let cur = vault::current();
+    let cur = cx.vault.clone();
     // naming another vault is choosing it, which needs you, as `--vault` does
     if (sv.as_ref().is_some_and(|v| v.name != cur.name) || dv.as_ref().is_some_and(|v| v.name != cur.name))
         && guard::agent_session()
@@ -810,69 +827,78 @@ pub fn transfer(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
         bail!("agents use the vault this directory is bound to; copying from or into another one is for you");
     }
     let (sv, dv) = (sv.unwrap_or(cur.clone()), dv.unwrap_or(cur));
+    // another vault named here gets its own context; the environment stays the one selected
+    let own = |v: &vault::Vault| (v.name != cx.vault.name).then(|| Ctx::new(v.clone(), cx.env.clone()));
+    let src_own = own(&sv);
+    let selected = cx;
+    let scx = src_own.as_ref().unwrap_or(selected);
     if sv.name == dv.name {
-        vault::use_vault(sv);
-        return transfer_within(&from_p, &to_p, remove, force);
+        return transfer_within(scx, &from_p, &to_p, remove, force);
     }
     let verb = if remove { "move" } else { "copy" };
     if !confirm(&format!("{verb} from vault {} to vault {}?", sv.name, dv.name))? {
         bail!("cross-vault {verb} needs a terminal and your confirmation");
     }
-    vault::use_vault(sv.clone());
+    let cx = scx;
     let src = if from_p.trim_matches('/').is_empty() {
         String::new()
     } else {
-        store::resolve(&from_p).unwrap_or(store::target(&from_p)?)
+        store::resolve(cx, &from_p).unwrap_or(store::target(cx, &from_p)?)
     };
     let mut items: Vec<(String, Zeroizing<Vec<u8>>, store::Meta)> = Vec::new();
-    if store::exists(&src) {
-        items.push((String::new(), store::read(&src)?, store::try_read_meta(&src)?));
-    } else if store::is_dir(&src) {
-        for s in store::all_secrets(&src) {
-            items.push((rel(&s, &src).to_string(), store::read(&s)?, store::try_read_meta(&s)?));
+    if store::exists(cx, &src) {
+        items.push((String::new(), store::read(cx, &src)?, store::try_read_meta(cx, &src)?));
+    } else if store::is_dir(cx, &src) {
+        for s in store::all_secrets(cx, &src) {
+            items.push((
+                rel(&s, &src).to_string(),
+                store::read(cx, &s)?,
+                store::try_read_meta(cx, &s)?,
+            ));
         }
     } else {
         bail!("{from_p} not found in vault {}", sv.name);
     }
-    vault::use_vault(dv.clone());
-    let dst = store::target(&to_p)?;
+    let dst_own = own(&dv);
+    let cx = dst_own.as_ref().unwrap_or(selected);
+    let dst = store::target(cx, &to_p)?;
     let dests: Vec<String> = items
         .iter()
-        .map(|(suffix, _, _)| match (suffix.is_empty(), store::is_dir(&dst)) {
+        .map(|(suffix, _, _)| match (suffix.is_empty(), store::is_dir(cx, &dst)) {
             (true, true) => format!("{dst}/{}", src.rsplit('/').next().unwrap()),
             (true, false) => dst.clone(),
             _ => format!("{dst}/{suffix}"),
         })
         .collect();
     // different vaults: the same path is a different entry, so only existence matters
-    check_destinations(dests.iter().map(|d| ("", d.as_str())), force)?;
+    check_destinations(cx, dests.iter().map(|d| ("", d.as_str())), force)?;
     // a host tag that couldn't follow would turn a placeholder-only key into a plain value
-    if dv.backend.is_some() && items.iter().any(|(_, _, m)| !m.is_empty()) && !crate::backend::caps()?.meta {
+    if dv.backend.is_some() && items.iter().any(|(_, _, m)| !m.is_empty()) && !crate::backend::caps(cx)?.meta {
         bail!(
             "vault {} keeps no keywords, descriptions or hosts; these secrets have some",
             dv.name
         );
     }
     for ((_, pt, meta), d) in items.iter().zip(&dests) {
-        store::write(d, pt)?;
+        store::write(cx, d, pt)?;
         if !meta.is_empty()
-            && let Err(e) = store::write_meta(d, meta)
+            && let Err(e) = store::write_meta(cx, d, meta)
         {
-            let _ = store::remove(d);
+            let _ = store::remove(cx, d);
             return Err(e.context(format!(
                 "{d}: its metadata couldn't be stored, so the value was taken out again"
             )));
         }
     }
-    store::commit(&format!("import from vault {}", sv.name));
+    store::commit(cx, &format!("import from vault {}", sv.name));
     if remove {
-        vault::use_vault(sv);
-        if store::exists(&src) {
-            store::remove(&src)?;
+        let cx = scx;
+        if store::exists(cx, &src) {
+            store::remove(cx, &src)?;
         } else if !src.is_empty() {
-            store::remove_dir(&src)?;
+            store::remove_dir(cx, &src)?;
         }
-        store::commit(&format!("move {src} out"));
+        store::commit(cx, &format!("move {src} out"));
     }
     Ok(())
 }
@@ -882,69 +908,69 @@ fn rel<'a>(s: &'a str, dir: &str) -> &'a str {
     if dir.is_empty() { s } else { &s[dir.len() + 1..] }
 }
 
-pub fn transfer_within(from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
+pub fn transfer_within(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Result<()> {
     // copying from a parent scope is fine; moving one away would take it from everyone
-    let src = scoped(if remove {
-        here(from)?
-    } else if from.trim_matches('/').is_empty() {
-        // the whole vault, copied somewhere
-        String::new()
-    } else {
-        store::resolve(from).unwrap_or(store::target(from)?)
-    })?;
-    let dst = scoped(store::target(to)?)?;
-    if guard::agent_session() {
-        crate::envs::check_shared_write(&dst)?;
+    let src = scoped(
+        cx,
         if remove {
-            crate::envs::check_shared_write(&src)?;
+            here(cx, from)?
+        } else if from.trim_matches('/').is_empty() {
+            // the whole vault, copied somewhere
+            String::new()
+        } else {
+            store::resolve(cx, from).unwrap_or(store::target(cx, from)?)
+        },
+    )?;
+    let dst = scoped(cx, store::target(cx, to)?)?;
+    if guard::agent_session() {
+        crate::envs::check_shared_write(cx, &dst)?;
+        if remove {
+            crate::envs::check_shared_write(cx, &src)?;
         }
     }
-    let pairs: Vec<(String, String)> = if store::exists(&src) {
-        let d = if store::is_dir(&dst) {
+    let pairs: Vec<(String, String)> = if store::exists(cx, &src) {
+        let d = if store::is_dir(cx, &dst) {
             format!("{dst}/{}", src.rsplit('/').next().unwrap())
         } else {
             dst.clone()
         };
         vec![(src.clone(), d)]
-    } else if store::is_dir(&src) {
-        store::all_secrets(&src)
+    } else if store::is_dir(cx, &src) {
+        store::all_secrets(cx, &src)
             .into_iter()
             .map(|s| (s.clone(), format!("{dst}/{}", rel(&s, &src))))
             .collect()
     } else {
         bail!("{from} not found");
     };
-    check_destinations(pairs.iter().map(|(s, d)| (s.as_str(), d.as_str())), force)?;
-    if guard::agent_session() && remove && !store::exists(&src) {
+    check_destinations(cx, pairs.iter().map(|(s, d)| (s.as_str(), d.as_str())), force)?;
+    if guard::agent_session() && remove && !store::exists(cx, &src) {
         bail!("agents cannot move directories; ask the user");
     }
     // a move removes the original, which agents may not do in another store
-    if guard::agent_session() && remove && vault::current().backend.is_some() {
-        bail!(
-            "moving within {}'s store is for you, not an agent",
-            vault::current().name
-        );
+    if guard::agent_session() && remove && cx.vault.backend.is_some() {
+        bail!("moving within {}'s store is for you, not an agent", cx.vault.name);
     }
     // a directory names only its top: every entry it carries (sibling projects under a shared
     // parent, environment levels) must be reachable too
     for (s, d) in &pairs {
-        scoped(s.clone())?;
-        scoped(d.clone())?;
+        scoped(cx, s.clone())?;
+        scoped(cx, d.clone())?;
     }
     for (s, d) in &pairs {
-        let pt = store::read(s)?;
-        store::write(d, &pt)?;
-        let m = store::try_read_meta(s)?;
+        let pt = store::read(cx, s)?;
+        store::write(cx, d, &pt)?;
+        let m = store::try_read_meta(cx, s)?;
         // a store without metadata has none to carry over, and would refuse the write
         if !m.is_empty() {
-            store::write_meta(d, &m)?;
+            store::write_meta(cx, d, &m)?;
         }
     }
     if remove {
         for (s, _) in &pairs {
-            store::remove(s)?;
+            store::remove(cx, s)?;
         }
     }
-    store::commit(&format!("{} {src} to {dst}", if remove { "move" } else { "copy" }));
+    store::commit(cx, &format!("{} {src} to {dst}", if remove { "move" } else { "copy" }));
     Ok(())
 }

@@ -1,3 +1,4 @@
+use crate::ctx::Ctx;
 use crate::{agent, crypto, manifest};
 use age::secrecy::SecretString;
 use age::x25519;
@@ -19,19 +20,19 @@ pub use meta::*;
 pub use names::*;
 pub use trust::*;
 
-pub fn store_dir() -> PathBuf {
-    crate::vault::current().store
+pub fn store_dir(cx: &Ctx) -> PathBuf {
+    cx.vault.store.clone()
 }
 
-pub fn identity_path() -> PathBuf {
-    crate::vault::current().identity
+pub fn identity_path(cx: &Ctx) -> PathBuf {
+    cx.vault.identity.clone()
 }
 
 pub const STORE_IDENTITY: &str = ".identity.age";
 pub const STORE_PUBKEY: &str = ".identity.pub";
 
-pub fn pubkey_path() -> PathBuf {
-    crate::vault::current().pubkey
+pub fn pubkey_path(cx: &Ctx) -> PathBuf {
+    cx.vault.pubkey.clone()
 }
 pub const RECIPIENTS: &str = ".age-recipients";
 /// Largest recipients or signers file read; they come from the remote, so they're bounded.
@@ -43,49 +44,49 @@ pub const PROTECTED: &str = ".pazz-protected";
 /// Secrets are small; refuse anything big a hostile remote might plant to exhaust memory.
 const MAX_SECRET_FILE: u64 = 1 << 20;
 
-pub fn file(path: &str) -> PathBuf {
-    store_dir().join(format!("{path}.age"))
+pub fn file(cx: &Ctx, path: &str) -> PathBuf {
+    store_dir(cx).join(format!("{path}.age"))
 }
 
 /// Reads these entries' values and metadata in one go where that saves round trips (a backend).
-pub fn prefetch(paths: &[&str]) -> Result<()> {
-    if on_backend() {
-        crate::backend::prefetch(&paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
+pub fn prefetch(cx: &Ctx, paths: &[&str]) -> Result<()> {
+    if on_backend(cx) {
+        crate::backend::prefetch(cx, &paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
     }
     Ok(())
 }
 
 /// Reads these entries' metadata now, failing if the store can't say: whether a secret is host-tagged
 /// decides whether an agent gets it as a placeholder.
-pub fn prefetch_meta(paths: &[&str]) -> Result<()> {
-    if on_backend() {
-        crate::backend::prefetch_meta(&paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
+pub fn prefetch_meta(cx: &Ctx, paths: &[&str]) -> Result<()> {
+    if on_backend(cx) {
+        crate::backend::prefetch_meta(cx, &paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
     }
     Ok(())
 }
 
-pub fn on_backend() -> bool {
-    crate::vault::current().backend.is_some()
+pub fn on_backend(cx: &Ctx) -> bool {
+    cx.vault.backend.is_some()
 }
 
-pub fn exists(path: &str) -> bool {
-    if on_backend() {
-        return crate::backend::paths().is_ok_and(|p| p.iter().any(|x| x == path));
+pub fn exists(cx: &Ctx, path: &str) -> bool {
+    if on_backend(cx) {
+        return crate::backend::paths(cx).is_ok_and(|p| p.iter().any(|x| x == path));
     }
     // symlink_metadata: a symlinked entry (from a hostile remote) is never treated as a secret
-    fs::symlink_metadata(file(path)).is_ok_and(|m| m.is_file())
+    fs::symlink_metadata(file(cx, path)).is_ok_and(|m| m.is_file())
 }
 
-pub fn is_dir(path: &str) -> bool {
-    if on_backend() {
+pub fn is_dir(cx: &Ctx, path: &str) -> bool {
+    if on_backend(cx) {
         let d = format!("{path}/");
-        return crate::backend::paths().is_ok_and(|p| path.is_empty() || p.iter().any(|x| x.starts_with(&d)));
+        return crate::backend::paths(cx).is_ok_and(|p| path.is_empty() || p.iter().any(|x| x.starts_with(&d)));
     }
-    store_dir().join(path).is_dir()
+    store_dir(cx).join(path).is_dir()
 }
 
-pub fn read_capped(p: &Path, cap: u64) -> Result<Vec<u8>> {
-    reject_symlinks(p)?;
+pub fn read_capped(cx: &Ctx, p: &Path, cap: u64) -> Result<Vec<u8>> {
+    reject_symlinks(cx, p)?;
     let m = fs::symlink_metadata(p).with_context(|| format!("{} missing", p.display()))?;
     if m.len() > cap {
         bail!("{} is larger than {cap} bytes; refusing", p.display());
@@ -95,21 +96,16 @@ pub fn read_capped(p: &Path, cap: u64) -> Result<Vec<u8>> {
 
 /// One change at a time per vault, across processes: a scheduled sync and a write by you or an
 /// agent would otherwise interleave, and the sync would reset away the write as "unexpected".
-/// Held for each write and commit, and for a whole sync; nested calls in one process share it.
-pub struct VaultLock(bool);
+/// Held for each write and commit, and for a whole sync; nested calls with one context share it.
+/// Each context opens the file itself, so two requests a broker answers at once take turns.
+pub struct VaultLock<'a>(Option<&'a Ctx>);
 
-static VAULT_LOCK: std::sync::Mutex<Option<(PathBuf, fs::File, usize)>> = std::sync::Mutex::new(None);
-
-pub fn vault_lock() -> VaultLock {
-    let path = crate::vault::current().identity.with_file_name("vault.lock");
-    let mut g = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    match g.as_mut() {
-        Some((p, _, depth)) if *p == path => {
-            *depth += 1;
-            return VaultLock(true);
-        }
-        Some(_) => return VaultLock(false),
-        None => {}
+pub fn vault_lock(cx: &Ctx) -> VaultLock<'_> {
+    let path = cx.vault.identity.with_file_name("vault.lock");
+    let mut g = cx.lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, depth)) = g.as_mut() {
+        *depth += 1;
+        return VaultLock(Some(cx));
     }
     let _ = fs::create_dir_all(path.parent().unwrap_or(Path::new("/")));
     let Ok(f) = fs::OpenOptions::new()
@@ -118,7 +114,7 @@ pub fn vault_lock() -> VaultLock {
         .write(true)
         .open(&path)
     else {
-        return VaultLock(false);
+        return VaultLock(None);
     };
     #[cfg(unix)]
     {
@@ -127,18 +123,18 @@ pub fn vault_lock() -> VaultLock {
     }
     // whoever held the lock before may have changed the manifest: build on what's on disk now,
     // never on a copy a long-running broker read earlier
-    crate::manifest::invalidate();
-    *g = Some((path, f, 1));
-    VaultLock(true)
+    crate::manifest::invalidate(cx);
+    *g = Some((f, 1));
+    VaultLock(Some(cx))
 }
 
-impl Drop for VaultLock {
+impl Drop for VaultLock<'_> {
     fn drop(&mut self) {
-        if !self.0 {
+        let Some(cx) = self.0 else {
             return;
-        }
-        let mut g = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, _, depth)) = g.as_mut() {
+        };
+        let mut g = cx.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, depth)) = g.as_mut() {
             *depth -= 1;
             if *depth == 0 {
                 // closing the file releases the lock
@@ -148,99 +144,99 @@ impl Drop for VaultLock {
     }
 }
 
-pub fn write(path: &str, plaintext: &[u8]) -> Result<()> {
-    if on_backend() {
-        return crate::backend::put(path, plaintext);
+pub fn write(cx: &Ctx, path: &str, plaintext: &[u8]) -> Result<()> {
+    if on_backend(cx) {
+        return crate::backend::put(cx, path, plaintext);
     }
-    let _lock = vault_lock();
-    let ct = crypto::encrypt(&recipients_for(path)?, plaintext)?;
-    let f = file(path);
-    reject_symlinks(&f)?;
+    let _lock = vault_lock(cx);
+    let ct = crypto::encrypt(&recipients_for(cx, path)?, plaintext)?;
+    let f = file(cx, path);
+    reject_symlinks(cx, &f)?;
     // signing the new value also signs its metadata: only metadata the vault already vouched for
     // carries over. Anything else (e.g. `hosts` pushed by someone else) is dropped, not adopted.
-    let meta = if verify_entry(path).is_ok() {
-        meta_bytes(path)?
+    let meta = if verify_entry(cx, path).is_ok() {
+        meta_bytes(cx, path)?
     } else {
-        let _ = fs::remove_file(meta_file(path));
+        let _ = fs::remove_file(meta_file(cx, path));
         Vec::new()
     };
-    let mut m = manifest::load()?;
+    let mut m = manifest::load(cx)?;
     m.entries.insert(path.to_string(), manifest::entry_hash(&ct, &meta));
-    let sealed = manifest::seal(m)?;
+    let sealed = manifest::seal(cx, m)?;
     fs::create_dir_all(f.parent().context("bad path")?)?;
-    reject_symlinks(&f)?;
+    reject_symlinks(cx, &f)?;
     write_private(&f, &ct)?;
-    manifest::store_sealed(sealed)
+    manifest::store_sealed(cx, sealed)
 }
 
-pub fn remove(path: &str) -> Result<()> {
-    if on_backend() {
-        return crate::backend::delete(path);
+pub fn remove(cx: &Ctx, path: &str) -> Result<()> {
+    if on_backend(cx) {
+        return crate::backend::delete(cx, path);
     }
-    let _lock = vault_lock();
-    remove_many(&[path.to_string()])
+    let _lock = vault_lock(cx);
+    remove_many(cx, &[path.to_string()])
 }
 
 /// Removes every entry below `prefix` (never the vault root).
-pub fn remove_dir(prefix: &str) -> Result<()> {
-    let _lock = vault_lock();
+pub fn remove_dir(cx: &Ctx, prefix: &str) -> Result<()> {
+    let _lock = vault_lock(cx);
     if prefix.is_empty() {
         bail!("refusing to remove the whole vault");
     }
-    if on_backend() {
-        for p in all_secrets(prefix) {
-            crate::backend::delete(&p)?;
+    if on_backend(cx) {
+        for p in all_secrets(cx, prefix) {
+            crate::backend::delete(cx, &p)?;
         }
         return Ok(());
     }
     // the folder may hold its own recipient list: removing it is your change, not a stranger's
-    let trusted = pin_matches();
-    remove_many(&all_secrets(prefix))?;
-    let dir = store_dir().join(prefix);
-    reject_symlinks(&dir)?;
+    let trusted = pin_matches(cx);
+    remove_many(cx, &all_secrets(cx, prefix))?;
+    let dir = store_dir(cx).join(prefix);
+    reject_symlinks(cx, &dir)?;
     let _ = fs::remove_dir_all(dir);
     if trusted {
-        trust_and_reseal()?;
+        trust_and_reseal(cx)?;
     }
     Ok(())
 }
 
-fn remove_many(paths: &[String]) -> Result<()> {
-    let mut m = manifest::load()?;
+fn remove_many(cx: &Ctx, paths: &[String]) -> Result<()> {
+    let mut m = manifest::load(cx)?;
     for p in paths {
-        reject_symlinks(&file(p))?;
+        reject_symlinks(cx, &file(cx, p))?;
         m.entries.remove(p);
     }
-    let sealed = manifest::seal(m)?;
+    let sealed = manifest::seal(cx, m)?;
     for p in paths {
-        fs::remove_file(file(p))?;
-        let _ = fs::remove_file(meta_file(p));
+        fs::remove_file(file(cx, p))?;
+        let _ = fs::remove_file(meta_file(cx, p));
     }
-    manifest::store_sealed(sealed)
+    manifest::store_sealed(cx, sealed)
 }
 
 /// Re-signs the vault as it is on disk now. Only after a human has reviewed it.
-pub fn reseal_from_disk() -> Result<()> {
-    let cur = manifest::load_for_reseal().unwrap_or_default();
+pub fn reseal_from_disk(cx: &Ctx) -> Result<()> {
+    let cur = manifest::load_for_reseal(cx).unwrap_or_default();
     let mut m = manifest::Manifest {
-        clock: manifest::merge_clocks(&cur.clock, &manifest::acked()),
+        clock: manifest::merge_clocks(&cur.clock, &manifest::acked(cx)),
         vault: cur.vault,
         window: cur.window,
         ..Default::default()
     };
-    for p in disk_entries("") {
-        m.entries.insert(p.clone(), entry_hash_on_disk(&p)?);
+    for p in disk_entries(cx, "") {
+        m.entries.insert(p.clone(), entry_hash_on_disk(cx, &p)?);
     }
-    manifest::invalidate();
-    manifest::store_sealed(manifest::seal(m)?)
+    manifest::invalidate(cx);
+    manifest::store_sealed(cx, manifest::seal(cx, m)?)
 }
 
 /// Trusts the trust files as they are now and signs them into the manifest: after pazz changed one
 /// itself, or a human reviewed the change with `pazz trust`.
-pub fn trust_and_reseal() -> Result<()> {
-    set_pin()?;
-    let m = manifest::load_for_reseal()?;
-    manifest::store_sealed(manifest::seal(m)?)
+pub fn trust_and_reseal(cx: &Ctx) -> Result<()> {
+    set_pin(cx)?;
+    let m = manifest::load_for_reseal(cx)?;
+    manifest::store_sealed(cx, manifest::seal(cx, m)?)
 }
 
 /// Writes via an exclusively-created random temp file (0600) and renames over the target, so a
@@ -254,8 +250,8 @@ pub fn write_private(p: &Path, data: &[u8]) -> Result<()> {
 }
 
 /// Refuses to touch anything below the store root that is a symlink.
-fn reject_symlinks(path: &Path) -> Result<()> {
-    let root = store_dir();
+fn reject_symlinks(cx: &Ctx, path: &Path) -> Result<()> {
+    let root = store_dir(cx);
     let Ok(rel) = path.strip_prefix(&root) else {
         return Ok(());
     };
@@ -269,12 +265,12 @@ fn reject_symlinks(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn read(path: &str) -> Result<Zeroizing<Vec<u8>>> {
-    if on_backend() {
-        return Ok(Zeroizing::new(crate::backend::get(path)?.as_bytes().to_vec()));
+pub fn read(cx: &Ctx, path: &str) -> Result<Zeroizing<Vec<u8>>> {
+    if on_backend(cx) {
+        return Ok(Zeroizing::new(crate::backend::get(cx, path)?.as_bytes().to_vec()));
     }
-    let ct = verify_entry(path)?;
-    decrypt(&ct)
+    let ct = verify_entry(cx, path)?;
+    decrypt(cx, &ct)
 }
 
 static NO_PROMPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -299,17 +295,17 @@ pub fn prompt_passphrase(prompt: &str) -> Result<SecretString> {
     Ok(SecretString::from(p))
 }
 
-pub fn load_identity() -> Result<x25519::Identity> {
-    let wrapped = fs::read(identity_path()).context("no identity; run `pazz init`")?;
+pub fn load_identity(cx: &Ctx) -> Result<x25519::Identity> {
+    let wrapped = fs::read(identity_path(cx)).context("no identity; run `pazz init`")?;
     let id = crypto::unwrap_identity(
         &wrapped,
-        prompt_passphrase(&format!("Passphrase ({}): ", crate::vault::current().name))?,
+        prompt_passphrase(&format!("Passphrase ({}): ", cx.vault.name))?,
     )?;
     // the wrapped key came from the remote at clone; a format 1 manifest doesn't sign it
-    if fs::read_to_string(pubkey_path()).is_ok_and(|p| p.trim() != id.to_public().to_string()) {
+    if fs::read_to_string(pubkey_path(cx)).is_ok_and(|p| p.trim() != id.to_public().to_string()) {
         bail!(
             "the wrapped key ({}) is not the key of this vault's public key; it was swapped on the remote. Not using it",
-            identity_path().display()
+            identity_path(cx).display()
         );
     }
     Ok(id)
@@ -318,48 +314,48 @@ pub fn load_identity() -> Result<x25519::Identity> {
 static LOCAL_IDENTITY: std::sync::Mutex<Option<(String, x25519::Identity)>> = std::sync::Mutex::new(None);
 
 /// Lets `init` use the identity it just created without asking for the passphrase again.
-pub fn cache_identity(id: &x25519::Identity) {
-    *LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = Some((crate::vault::current().name, id.clone()));
+pub fn cache_identity(cx: &Ctx, id: &x25519::Identity) {
+    *LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = Some((cx.vault.name.clone(), id.clone()));
 }
 
 /// The key for this vault when no agent is running: asks once per process.
-pub fn identity() -> Result<x25519::Identity> {
+pub fn identity(cx: &Ctx) -> Result<x25519::Identity> {
     // inside a sandbox the running agent refuses us; say so rather than ask for a passphrase
-    if let Some(e) = agent::refusal() {
+    if let Some(e) = agent::refusal(cx) {
         bail!("{e}");
     }
-    let name = crate::vault::current().name;
+    let name = cx.vault.name.clone();
     let mut g = LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((n, id)) = g.as_ref()
         && *n == name
     {
         return Ok(id.clone());
     }
-    let id = load_identity()?;
+    let id = load_identity(cx)?;
     *g = Some((name, id.clone()));
     Ok(id)
 }
 
-pub fn decrypt(ct: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+pub fn decrypt(cx: &Ctx, ct: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     // a process that holds its own key (a deployment, or right after init) uses that key, never an
     // unlock agent that happens to run on the same machine
     if let Some((n, id)) = LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-        && *n == crate::vault::current().name
+        && *n == cx.vault.name
     {
         return crypto::decrypt(id, ct);
     }
-    if agent::is_unlocked() {
-        return agent::decrypt(ct);
+    if agent::is_unlocked(cx) {
+        return agent::decrypt(cx, ct);
     }
-    crypto::decrypt(&identity()?, ct)
+    crypto::decrypt(&identity(cx)?, ct)
 }
 
 /// Secret files on disk under `prefix`, trusted or not.
-pub fn disk_entries(prefix: &str) -> Vec<String> {
-    if on_backend() {
-        return all_secrets(prefix);
+pub fn disk_entries(cx: &Ctx, prefix: &str) -> Vec<String> {
+    if on_backend(cx) {
+        return all_secrets(cx, prefix);
     }
-    let root = store_dir();
+    let root = store_dir(cx);
     let base = if prefix.is_empty() {
         root.clone()
     } else {
@@ -381,25 +377,29 @@ pub fn disk_entries(prefix: &str) -> Vec<String> {
 }
 
 /// Entries under `prefix` that the signed manifest vouches for and that exist on disk.
-pub fn all_secrets(prefix: &str) -> Vec<String> {
-    if on_backend() {
+pub fn all_secrets(cx: &Ctx, prefix: &str) -> Vec<String> {
+    if on_backend(cx) {
         let under = |p: &str| prefix.is_empty() || p.starts_with(&format!("{prefix}/"));
-        return crate::backend::paths()
+        return crate::backend::paths(cx)
             .map(|v| v.into_iter().filter(|p| under(p)).collect())
             .unwrap_or_else(|e| {
                 eprintln!("[pazz] {e:#}");
                 Vec::new()
             });
     }
-    let Ok(m) = manifest::load() else {
+    let Ok(m) = manifest::load(cx) else {
         return Vec::new();
     };
     let under = |p: &str| prefix.is_empty() || p.starts_with(&format!("{prefix}/"));
-    m.entries.keys().filter(|p| under(p) && exists(p)).cloned().collect()
+    m.entries
+        .keys()
+        .filter(|p| under(p) && exists(cx, p))
+        .cloned()
+        .collect()
 }
 
-pub fn print_tree(prefix: &str) {
-    let secrets = all_secrets(prefix);
+pub fn print_tree(cx: &Ctx, prefix: &str) {
+    let secrets = all_secrets(cx, prefix);
     println!(
         "{}",
         if prefix.is_empty() {

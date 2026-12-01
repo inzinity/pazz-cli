@@ -2,6 +2,7 @@
 //! a container that mounts only this project, served by this host exactly as `pazz container` serves
 //! a dev container. The image (Linux pazz built from this binary's commit, Node, Claude Code and
 //! Codex) is built once and reused.
+use crate::ctx::Ctx;
 use crate::{container, guard, session};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
@@ -305,7 +306,14 @@ impl Drop for Remove<'_> {
     }
 }
 
-pub fn run(tool: Tool, allow_env: &[String], allow_protected: &[String], confirm: bool, args: &[String]) -> Result<()> {
+pub fn run(
+    cx: &Ctx,
+    tool: Tool,
+    allow_env: &[String],
+    allow_protected: &[String],
+    confirm: bool,
+    args: &[String],
+) -> Result<()> {
     guard::require_human(tool.name())?;
     let project = std::env::current_dir()?.canonicalize()?;
     session::project_scope(&project)?;
@@ -335,7 +343,9 @@ pub fn run(tool: Tool, allow_env: &[String], allow_protected: &[String], confirm
         allow_protected: allow_protected.to_vec(),
         lock_on_exit: false,
     };
-    let serving = std::thread::spawn(move || container::connect(options));
+    // serving outlives this call's borrow: it gets its own context on the same vault and environment
+    let serving_cx = Ctx::new(cx.vault.clone(), cx.env.clone());
+    let serving = std::thread::spawn(move || container::connect(&serving_cx, options));
     // the passphrase may be asked first; the agent starts once the relay listens
     loop {
         if serving.is_finished() {

@@ -548,6 +548,13 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
     // may gain new entries the user approves one by one, so credentials can get into it, but nothing
     // in it is replaced or removed: that would let an agent quietly redirect production
     let protected_env = crate::envs::current().filter(|e| crate::envs::is_protected(e));
+    // the start-up check knew only the vault resolved there, if any; a request's vault may protect
+    // more. `--allow-protected` forces approval on, so without it this one came in by `--allow-env`
+    if let Some(e) = &protected_env
+        && policy.confirm == Confirm::Off
+    {
+        bail!("environment {e:?} is protected in this vault; agents get it only with `--allow-protected {e}`");
+    }
     if let Some(e) = &protected_env
         && (matches!(req.op.as_str(), "generate" | "tag" | "rm")
             || (matches!(req.op.as_str(), "insert" | "request") && req.force))
@@ -590,6 +597,11 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             let entries = runner::select(all, &req.only)?;
             let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
             let paths: Vec<&str> = entries.iter().map(|(_, p)| p.as_str()).collect();
+            // where tagged keys are placeholders, a setting can't send them elsewhere; untagged ones
+            // the command could send anywhere itself
+            if policy.placeholders.is_none() {
+                crate::settings::reviewed_at(&cwd, crate::envs::current().as_deref())?;
+            }
             // decided before anything is decrypted
             if !approved(policy, who, &scope, &req.argv, &names, &paths)? {
                 bail!("the user declined");
@@ -615,20 +627,13 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         // the variables `env` would release, without values: for `pazz needs`
         "names" => {
             let all = runner::scope_entries(&scope, &floor)?;
-            store::prefetch_meta(&all.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
             Ok(Resp {
                 ok: true,
                 names: all
                     .into_iter()
-                    // in a Claude session its proxy holds tagged API keys; databases still come from here
-                    .filter(|(_, p)| {
-                        !(policy.no_hosted || policy.held.is_some())
-                            || store::read_meta(p).hosts.is_empty()
-                            || runner::value_if_readable(p)
-                                .ok()
-                                .flatten()
-                                .is_some_and(|v| crate::pg::is_url(&v))
-                    })
+                    // in a Claude session its proxy holds tagged API keys; databases still come from
+                    // here. Known by path, as `pazz claude` settled it: nothing is decrypted unapproved
+                    .filter(|(_, p)| !policy.held.as_ref().is_some_and(|h| h.contains(p)))
                     .map(|(k, _)| k)
                     .collect(),
                 ..Default::default()

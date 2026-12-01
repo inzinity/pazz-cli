@@ -177,7 +177,7 @@ sequenceDiagram
     L->>B: stop, then remove socket and settings
 ```
 
-Settings (`pazz.toml`) aren't secrets and never pass through the broker: `pazz set`, `unset` and `settings` work on the project file directly, and a brokered `run` reads it itself. What the agent can do through the broker: `run` (optionally `--only` some names), `ls`, `find`, `info`, `needs`, `generate`, `insert`, `request`, `import`, `tag` (keywords and description) and `rm` (single entries). These work only for its directory's scope and allowed environments, and only for processes of its own session. Only `run` returns values, to the command it runs.
+Settings (`pazz.toml`) aren't secrets and never pass through the broker: `pazz set`, `unset` and `settings` work on the project file directly, and a brokered `run` reads it itself. For a container, whose commands get tagged values as values, the host first checks that you accepted the file with a direct run. What the agent can do through the broker: `run` (optionally `--only` some names), `ls`, `find`, `info`, `needs`, `generate`, `insert`, `request`, `import`, `tag` (keywords and description) and `rm` (single entries). These work only for its directory's scope and allowed environments, and only for processes of its own session. Only `run` returns values, to the command it runs.
 
 When the session ends, the broker stops. If the session unlocked the vault, the vault is locked again, so no access is left standing.
 

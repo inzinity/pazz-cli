@@ -99,6 +99,8 @@ pub enum Confirm {
 }
 
 pub struct Policy<H> {
+    /// Kernel uids answered on the socket; none answers nobody (a container relay never comes
+    /// through the socket).
     #[cfg(unix)]
     pub uids: Vec<u32>,
     pub allow: Vec<PathBuf>,
@@ -288,7 +290,7 @@ fn handle<H: Host>(mut conn: UnixStream, policy: &Policy<H>) -> Result<()> {
             Code::Refused,
             "this broker serves another agent session; a process detached from it (`( cmd &)`, `nohup`, `setsid`) is refused too, so start a long-running command with the tool's own background mode".into(),
         ).into())
-    } else if policy.uids.is_empty() || policy.uids.contains(&uid) {
+    } else if policy.uids.contains(&uid) {
         match read_request(&mut conn, Instant::now() + Duration::from_secs(5), MAX_REQUEST)
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
             .map_err(|e| Code::BadRequest.on(e))

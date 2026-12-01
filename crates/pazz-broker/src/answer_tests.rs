@@ -460,3 +460,19 @@ fn metadata_that_looks_like_a_secret_is_a_bad_request_checked_before_any_dialog(
         assert_eq!(code(&p, bad(op, name, None)), Code::BadRequest, "{op}");
     }
 }
+
+#[test]
+fn a_broker_with_no_uids_answers_nobody() {
+    let (_t, mut p) = broker(Confirm::Off, &[]);
+    let me = unsafe { libc::getuid() };
+    for (uids, want) in [(vec![], Some(Code::Refused)), (vec![me], None)] {
+        p.uids = uids;
+        let (a, mut b) = UnixStream::pair().unwrap();
+        b.write_all(b"{\"op\":\"hello\",\"version\":1}\n").unwrap();
+        handle(a, &p).unwrap();
+        let mut line = String::new();
+        BufReader::new(b).read_line(&mut line).unwrap();
+        let r: Resp = serde_json::from_str(&line).unwrap();
+        assert_eq!(r.code, want, "{line}");
+    }
+}

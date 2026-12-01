@@ -1325,11 +1325,12 @@ dependencies = [
  "libc",
  "memchr",
  "pazz-core",
+ "pazz-pg",
+ "pazz-proxy",
  "rand 0.10.4",
  "rcgen",
  "rpassword",
  "rust-embed",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -1337,7 +1338,6 @@ dependencies = [
  "toml 1.2.2+spec-1.1.0",
  "toml_edit",
  "walkdir",
- "webpki-roots",
  "zeroize",
 ]
 
@@ -1349,6 +1349,39 @@ dependencies = [
  "base64 0.23.1",
  "serde",
  "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-pg"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "pazz-core",
+ "pazz-proxy",
+ "rand 0.10.4",
+ "rustls",
+ "sha2 0.11.1",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-proxy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "libc",
+ "memchr",
+ "pazz-core",
+ "rand 0.10.4",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "webpki-roots",
  "zeroize",
 ]
 

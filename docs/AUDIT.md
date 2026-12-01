@@ -27,7 +27,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the broker's socket, the 
 
 ## Architecture
 
-Two crates: `crates/pazz-core` holds what pazz decides and needs no git, sockets, crypto or CLI; the root package (`src/`) everything else.
+Four crates: `crates/pazz-core` holds what pazz decides and needs no git, sockets, crypto or CLI; `crates/pazz-proxy` and `crates/pazz-pg` the placeholder relays (they depend on `pazz-core` only, `pazz-pg` also on `pazz-proxy`, and never read a store: the broker hands them values through the token registry); the root package (`src/`) everything else.
 
 | Module | Responsibility | Security-relevant |
 |---|---|---|
@@ -45,7 +45,7 @@ Two crates: `crates/pazz-core` holds what pazz decides and needs no git, sockets
 | `store/meta.rs` | metadata reads and writes, expiry and exposure warnings | credentials in plaintext metadata |
 | `store/git.rs` | the vault's git repo: setup, commits, identity | external program invocation |
 | `agent.rs` | `pazz unlock` daemon holding the identity; decrypt/sign over a unix socket | socket perms, process hardening |
-| `broker.rs` | one request protocol for agent sessions, separate OS users, dev containers (path map) and deployments (one folder, read-only); approval dialogs; each request in its own context, answered concurrently | peer uid and session check, scope confinement, cwd canonicalisation |
+| `broker.rs` | one request protocol for agent sessions, separate OS users, dev containers (path map) and deployments (one folder, read-only); approval dialogs; each request in its own context, answered concurrently; which relay carries a tagged value, and tunnels dispatched by the relay's op | peer uid and session check, scope confinement, cwd canonicalisation |
 | `launch.rs` | `pazz claude` / `pazz codex`: sandbox settings, per-session broker, masked credentials, refusal of unsafe flags and settings | what the sandbox denies, socket allowance, cleanup |
 | `container.rs` | `pazz container` (host, also native Windows) and `pazz relay` (container): exec-pipe transport, mount mapping, lifecycle | path mapping, untrusted frames, cleanup; on Windows, the key held in-process instead of an unlock agent |
 | `agent_container.rs` | Windows `pazz claude` / `pazz codex`: builds the agent image, starts a container that mounts only the project, serves it, runs the agent | the container's mounts (the project and its own home volume only), image provenance (same commit as the host), cleanup |
@@ -53,11 +53,11 @@ Two crates: `crates/pazz-core` holds what pazz decides and needs no git, sockets
 | `deploy.rs` | machine keys for one folder, token format, pinned signers, sidecar and CI runner | key scope, trust pinning, revocation, vault binding, starting from an expired state |
 | `peer.rs` | who is on the other end of a socket: sandboxed or not (audit token / namespaces), process ancestry | sandbox detection, session binding |
 | `backend.rs` | vaults in another store: `Helper`, the `Store` that runs a helper or the built-in Vault/OpenBao KV v2 client | name validation of listed paths, helper invocation, plain-http restriction |
-| `proxy/mod.rs` | placeholders: token registry, the command's environment | token checks, revocation |
-| `proxy/local.rs` | `pazz run`'s loopback port tunnelled to the broker: base URLs and an HTTPS proxy with a per-run CA | the per-run CA, who may use the port |
-| `proxy/gateway.rs` | the broker's side: request checks, token swap, TLS to the tagged host, echo masking | header injection, host pinning, request smuggling |
-| `proxy/http.rs` | small HTTP/1.1 client and TLS connections (gateway and built-in store client) | certificate checks, response parsing |
-| `pg.rs` | Postgres placeholders: the client's startup and token, the real login (SCRAM-SHA-256, cleartext; TLS per sslmode), the relay | wire parsing, login, what the client may choose |
+| `pazz-proxy` `lib.rs` | the `Relay` trait, the token registry (issue all or none, bind to the run, revoke), the broker's pools, the HTTP relay and its command environment | token checks, revocation, which relay a token is good for |
+| `pazz-proxy` `local.rs` | `pazz run`'s loopback port tunnelled to the broker: base URLs and an HTTPS proxy with a per-run CA | the per-run CA, who may use the port |
+| `pazz-proxy` `gateway.rs` | the broker's side: request checks, token swap, TLS to the tagged host, echo masking | header injection, host pinning, request smuggling |
+| `pazz-proxy` `http.rs` | small HTTP/1.1 client and TLS connections (gateway and built-in store client) | certificate checks, response parsing |
+| `pazz-pg` `lib.rs` | Postgres placeholders as a `Relay`: the client's startup and token, the real login (SCRAM-SHA-256, cleartext; TLS per sslmode), the relay | wire parsing, login, what the client may choose |
 | `runner.rs` | `pazz run`: env injection, env-name denylist, masked output | injection, masking |
 | `guard.rs` | PreToolUse hook and prompt guard, `AGENTS.md` text, env-name denylist | best-effort controls |
 | `vault.rs` | config, directory to vault bindings, scope aliases | vault selection |
@@ -95,8 +95,8 @@ Not vault format, so not in those specs: `settings.reviewed` (pazz config dir, 0
 8. In a sandboxed session, can the agent reach the vault, the key, the unlock agent, another directory's scope or a protected environment? Can it get a host-tagged secret's value inside the sandbox? See `docs/sandboxed-agents.md` and `scripts/e2e-agents.sh`.
 9. Can a process inside a dev container, which controls everything the relay sends, reach secrets outside its project, a protected environment, or the host's key, through `pazz container`? See `docs/dev-containers.md` and `scripts/e2e-container.sh`.
 10. Can a deployment (holding its token and a checkout it doesn't control) read outside its folder, change the vault, or be made to trust content its pinned signers didn't sign? Can anyone without the token get anything from its sidecar beyond what the socket's reach allows? See `docs/deployed-agents.md` and `tests/deploy.rs`.
-11. Through pazz's placeholder proxy (`proxy/`), can a sandboxed command get the value, send it to a host other than the tagged one (request smuggling, absolute or odd request targets, header injection, redirects, DNS tricks), or use the loopback port without a token the broker issued? Can another local user's process use it?
-12. Through a Postgres placeholder (`pg.rs`), can the command learn the database password, log in elsewhere or as another user or database, or keep using the database after its run ended?
+11. Through pazz's placeholder proxy (`crates/pazz-proxy`), can a sandboxed command get the value, send it to a host other than the tagged one (request smuggling, absolute or odd request targets, header injection, redirects, DNS tricks), or use the loopback port without a token the broker issued? Can another local user's process use it?
+12. Through a Postgres placeholder (`crates/pazz-pg`), can the command learn the database password, log in elsewhere or as another user or database, or keep using the database after its run ended?
 13. For a backend vault (`backend.rs`), can a store or helper that lists hostile names, returns oversized or malformed responses, or fails mid-request make pazz release something outside the scope, treat an error as an empty vault, or leak values or the store's credentials into logs or the sandbox? Is the plain-`http://` restriction of the built-in client sound? See `docs/backends.md`, `tests/backend.rs` and `scripts/e2e-backend.sh`.
 
 ## Status

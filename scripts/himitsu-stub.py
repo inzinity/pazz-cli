@@ -2,6 +2,7 @@
 
 Response shapes follow https://github.com/sirsjg/himitsu (apps/api/src/index.ts). Not a server to keep secrets in."""
 import json
+import os
 import re
 import sys
 import uuid
@@ -107,4 +108,10 @@ class H(BaseHTTPRequestHandler):
         self.route("DELETE")
 
 
-HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+srv = HTTPServer(("127.0.0.1", int(sys.argv[1])), H)
+# with port 0 and a file to write the port to, no other process can take the port between a
+# caller picking it and the stub binding it
+if len(sys.argv) > 3:
+    open(sys.argv[3] + ".tmp", "w").write(str(srv.server_port))
+    os.rename(sys.argv[3] + ".tmp", sys.argv[3])
+srv.serve_forever()

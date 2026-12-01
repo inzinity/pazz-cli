@@ -13,6 +13,7 @@ use crate::ctx::Ctx;
 use crate::{ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use pazz_core::{Caller, Placeholder, Req, Resp};
+use pazz_proxy::Relay;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
@@ -121,7 +122,7 @@ pub struct Policy {
     pub vault: Option<String>,
     /// Host-tagged secrets go out as placeholders that this broker swaps for the value on the way
     /// to their host; none means they are released like any other (a container relay).
-    pub placeholders: Option<std::sync::Arc<crate::proxy::Registry>>,
+    pub placeholders: Option<std::sync::Arc<pazz_proxy::Registry>>,
 }
 
 impl Policy {
@@ -387,8 +388,10 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         match read_request(&mut conn, Instant::now() + Duration::from_secs(5), MAX_REQUEST)
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
         {
-            Ok(req) if req.op == "proxy" || req.op == "pg" => return proxy(conn, policy, &req.op, owner),
-            Ok(req) => answer(&format!("uid {uid}"), req, policy),
+            Ok(req) => match RELAYS.iter().find(|r| r.op() == req.op) {
+                Some(relay) => return proxy(conn, policy, *relay, owner),
+                None => answer(&format!("uid {uid}"), req, policy),
+            },
             Err(e) => Err(e),
         }
     } else {
@@ -439,10 +442,25 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     Ok(())
 }
 
+/// The placeholder protocols this broker relays. A tagged value goes to the first that claims it;
+/// HTTP, last, claims any.
+static RELAYS: [&dyn Relay; 2] = [&pazz_pg::Postgres, &pazz_proxy::Http];
+
+/// The relay a placeholder came from: the wire names no relay, and only a database's carries a
+/// database name.
+#[cfg(unix)]
+fn relay_of(p: &Placeholder) -> &'static dyn Relay {
+    if p.pg_database.is_some() {
+        &pazz_pg::Postgres
+    } else {
+        &pazz_proxy::Http
+    }
+}
+
 /// A connection from `pazz run`'s local port: accepted, then served on its own thread so a slow
 /// upstream never holds up other requests.
 #[cfg(unix)]
-fn proxy(mut conn: UnixStream, policy: &Policy, op: &str, owner: crate::proxy::Owner) -> Result<()> {
+fn proxy(mut conn: UnixStream, policy: &Policy, relay: &'static dyn Relay, owner: pazz_proxy::Owner) -> Result<()> {
     let refuse = |conn: &mut UnixStream, why: &str| -> Result<()> {
         let r = Resp {
             ok: false,
@@ -461,24 +479,13 @@ fn proxy(mut conn: UnixStream, policy: &Policy, op: &str, owner: crate::proxy::O
     {
         return refuse(&mut conn, &format!("{e:#}"));
     }
-    let pool = if op == "pg" {
-        &crate::proxy::DATABASE
-    } else {
-        &crate::proxy::HTTP
-    };
-    let Some(slot) = crate::proxy::Slot::take(pool) else {
+    let Some(slot) = pazz_proxy::Slot::take(relay.pool()) else {
         return refuse(&mut conn, "too many requests in flight; try again");
     };
     conn.write_all(b"{\"ok\":true}\n")?;
-    let pg = op == "pg";
     std::thread::spawn(move || {
         let _slot = slot;
-        let r = if pg {
-            crate::pg::serve(conn, &reg, owner)
-        } else {
-            crate::proxy::serve(conn, &reg, owner)
-        };
-        if let Err(e) = r {
+        if let Err(e) = relay.serve(conn, &reg, owner) {
             eprintln!("[pazz broker] placeholder request: {e:#}");
         }
     });
@@ -893,7 +900,7 @@ fn release(cx: &Ctx, entries: &[(String, String)], policy: &Policy, only: &[Stri
         // in a Claude session its own proxy holds tagged API keys; only databases come from here
         if (policy.no_hosted || policy.held.is_some()) && !hosts.is_empty() {
             match runner::value_if_readable(cx, p)? {
-                Some(v) if crate::pg::is_url(&v) => {}
+                Some(v) if pazz_pg::is_url(&v) => {}
                 _ if policy.held.as_ref().is_some_and(|h| !h.contains(p)) => bail!(
                     "{} is tagged with a host, and Claude Code holds only the host-tagged secrets of this project's own scope and the session's environment; start `pazz claude` with that environment, or from that directory",
                     pazz_core::clean(p)
@@ -919,13 +926,17 @@ fn release(cx: &Ctx, entries: &[(String, String)], policy: &Policy, only: &[Stri
                     );
                 };
                 if let Some(v) = runner::value_if_readable(cx, p)? {
-                    if crate::pg::is_url(&v) && crate::pg::parse(&v)?.host != *host {
+                    let relay = *RELAYS
+                        .iter()
+                        .find(|r| r.claims(&v))
+                        .context("no relay carries this value")?;
+                    if relay.value_host(&v)?.is_some_and(|h| h != *host) {
                         bail!(
                             "{} connects to another host than the one it is tagged with",
                             pazz_core::clean(p)
                         );
                     }
-                    issue.push((k.clone(), v, host.clone()));
+                    issue.push((k.clone(), v, host.clone(), relay));
                 }
             }
             _ => env.extend(runner::value_if_readable(cx, p)?.map(|v| (k.clone(), v))),
@@ -942,18 +953,10 @@ fn release(cx: &Ctx, entries: &[(String, String)], policy: &Policy, only: &[Stri
             pazz_core::clean(w)
         );
     }
-    let mut ph: Vec<Placeholder> = Vec::new();
-    if let Some(reg) = &policy.placeholders {
-        for (k, v, host) in issue {
-            match reg.issue(&k, v, &host) {
-                Ok(t) => ph.push(t),
-                Err(e) => {
-                    reg.revoke(&ph.iter().map(|p| p.token.clone()).collect::<Vec<_>>());
-                    return Err(e);
-                }
-            }
-        }
-    }
+    let ph = match &policy.placeholders {
+        Some(reg) => reg.issue_all(issue)?,
+        None => Vec::new(),
+    };
     Ok((env, ph))
 }
 
@@ -1302,7 +1305,7 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
     let local = if r.placeholders.is_empty() {
         None
     } else {
-        Some(crate::proxy::listen(sock, &r.placeholders)?)
+        Some(pazz_proxy::listen(sock, &r.placeholders)?)
     };
     let settings = crate::settings::current(env.filter(|e| *e != "none"))?.vars;
     crate::settings::check_against(
@@ -1314,12 +1317,12 @@ pub fn client_run(sock: &Path, cmd: &[String], mask: bool, env: Option<&str>, on
     )?;
     let mut plain: Vec<(String, Zeroizing<String>)> =
         settings.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect();
-    plain.extend(
-        local
-            .as_ref()
-            .map(|l| crate::proxy::command_env(&r.placeholders, l))
-            .unwrap_or_default(),
-    );
+    if let Some(l) = &local {
+        for p in &r.placeholders {
+            plain.extend(relay_of(p).command_env(p, l.port));
+        }
+        plain.extend(l.env());
+    }
     let code = runner::exec(cmd, &r.env, &plain, mask)?;
     // the run's CA goes with it
     drop(local);

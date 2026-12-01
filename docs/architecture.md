@@ -110,7 +110,7 @@ This is the default git vault. A backend vault keeps values elsewhere ([Backend 
 ```
 
 - **Confidentiality** comes from age: X25519 recipients, ChaCha20-Poly1305.
-- **Integrity** comes from the manifest. It lists the SHA-256 of every entry and its metadata, plus a version clock per device, and is signed with a key derived from your age key.
+- **Integrity** comes from the manifest. It lists the SHA-256 of every entry and its metadata, of every file that decides who can read or sign and of the wrapped key, plus a version clock per device, the vault's id and an expiry, and is signed with a key derived from your age key.
 - **Trust changes are pinned.** Each machine pins a digest of the recipients and signers files and the root `.gitattributes` and `.pazz-protected`. A change from outside stops pazz until you review it with `pazz trust`.
 - **What's visible:** names, directory layout, keywords, descriptions and sizes are plaintext to anyone with the repo. Values are not.
 
@@ -249,7 +249,7 @@ sequenceDiagram
     L->>L: refuse if its clocks are older than what this machine already acknowledged (rollback)
     L->>L: expected = three-way merge of base, local, remote manifests
     L->>R: git rebase
-    L->>L: refuse if recipients, signers or .gitattributes changed (trust pin)
+    L->>L: refuse if recipients, signers or .gitattributes changed (trust pin), or the wrapped key without a signature
     L->>L: hash every file on disk, which must equal expected exactly
     alt anything differs
         L->>L: reset to the state before the sync, nothing changed
@@ -291,7 +291,7 @@ The same secret changed differently on two machines is reported, never merged si
 | Log access without logging secrets | Anthropic, Securely deploying AI agents (proxy logging) | The broker logs every release and change, by name only. | |
 | Never print secrets into the conversation | Both vendors' guidance on transcripts and telemetry ("treat tool arguments and outputs as sensitive") | Only `run` returns values, to its command; its output is masked, including common encodings. | Masking can't catch arbitrary transformations; the sandbox, not masking, is the boundary. |
 | Use a standard, reviewed encryption format; don't invent crypto | [age specification](https://age-encryption.org/v1) | Every entry is an age file. `tests/interop.rs` proves the reference tool decrypts the vault. | The Rust `age` crate is 0.x and brings in a large dependency tree (see SECURITY.md). |
-| Treat the sync remote as untrusted | Standard supply-chain practice | Signed manifest, rollback detection, trust pin, verify-before-accept sync. | Trust on first use for `init --remote`, unless you give `--fingerprint` from a machine you trust. |
+| Treat the sync remote as untrusted | Standard supply-chain practice | Signed manifest (entries, trust files, wrapped key, vault id, expiry), rollback detection, trust pin, verify-before-accept sync. | Trust on first use of the signers for `init --remote`, unless you give `--fingerprint` from a machine you trust. A fresh deployment can be served any unexpired state since its token. |
 
 ## References
 

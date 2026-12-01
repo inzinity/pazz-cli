@@ -6,8 +6,19 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 
 No release yet. What exists now:
 
+### Upgrade notes (vault format 2)
+Nothing to do by hand. An existing vault keeps working as it is, and moves to format 2 at its next change, or at the next `pazz sync` on an unlocked machine (autosync does it). The release before this one still reads and syncs a format 2 vault, so machines can be upgraded one at a time; but its own writes drop the new fields until an upgraded machine syncs, and deployment tokens made with this release refuse such a state meanwhile, so upgrade every machine that writes to a vault. Trust pins move to the new digest silently on first use. `pazz trust fingerprint` now prints `v2:…`: re-share it; an old fingerprint is still accepted by `init --remote --fingerprint` in this release. Upgrade deployment sidecars before issuing tokens with this release: a sidecar on the release before can't read a `pazzdeploy2_` token. Old tokens keep working.
+
 ### Vault
 - A refused `pazz tag` changes nothing: `--expires` and `--exposed` were saved before the `--host`/`--reach` checks ran, so an agent's refused tag still altered metadata.
+- Vault format 2: the manifest carries `"format": 2`, and a reader refuses a later format instead of misreading it (spec P1).
+- The trust pin's digest is injective (domain `pazz-trust-v2`, length-prefixed paths and contents, tagged symlinks and oversize files): two different sets of recipients files could hash alike, so a folder's own recipients file could disappear without the pin noticing. Fingerprints are shown as `v2:…` (P2).
+- The manifest signs every recipients and signers file, the root `.gitattributes`, `.pazz-protected`, `.identity.pub` and the wrapped key `.identity.age`: a clone refuses readers, signers or a wrapped key added by someone without the vault key, sync refuses an unsigned swap of the wrapped key, and unlocking refuses a wrapped key that isn't the vault's public key. pazz re-signs after its own trust changes; `pazz trust` signs a hand edit once reviewed (P3).
+- The manifest names its vault; a machine records the id and refuses another vault's manifest, and deployment tokens carry it (P4).
+- Equal version clocks with different entries (two machines sharing a `device.id`) merge as concurrent edits instead of failing as tampering; a deployment's refresh refuses them (P7).
+- Signed states expire after the vault's window (14 days by default; `pazz trust window`). Deployments refuse to start from an expired state (`pazz deploy serve --allow-expired` for an emergency, by a person, logged); a running sidecar keeps serving and refuses a newer expired state. Any sync that can sign re-signs a state past half its window, so autosync keeps the vault fresh; `status`, `doctor`, `sync` and sidecars warn under 3 days left (P11).
+- Deployment tokens are `pazzdeploy2_` with the vault id and, for a vault in format 2, a refusal of format 1 states; `pazzdeploy1_` tokens are still accepted (P9).
+- Test vectors for the signing key, a manifest signature and the trust digest (with the collision the old digest allowed) in `tests/vectors/`, and a vault made by the previous release in `tests/fixtures/format1/`.
 - Signed metadata that doesn't parse is an error, not empty metadata: read as empty, a host-tagged secret went to agents as its value instead of a placeholder, and a tag wrote it back without its hosts.
 - `pazz run` loads a setting kept with `pazz set --force`, instead of refusing it as it did, which made `--force` pointless; the exact name and value are remembered on this machine. Host names such as `s08ae.syd6.example.net` no longer read as random tokens.
 - Secrets as age files in a git repo you own, readable with the reference `age` tool (`tests/interop.rs`); the key is wrapped with your passphrase (scrypt work factor 18).

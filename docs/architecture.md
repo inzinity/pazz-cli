@@ -302,7 +302,7 @@ flowchart LR
 |---|---|
 | [threat-model.md](spec/threat-model.md) | assets, actors, boundaries, controls, the new core/plugin boundary |
 | [core-policy.md](spec/core-policy.md) | every decision the core owns, as tables |
-| [broker-protocol.md](spec/broker-protocol.md) | the broker's wire protocol today, and the proposed frozen v1 |
+| [broker-protocol.md](spec/broker-protocol.md) | pazz broker protocol v1, the broker's wire protocol |
 | [plugin-protocol.md](spec/plugin-protocol.md) | the four seams, their traits and failure rules, and the step order |
 | [age-git-format.md](spec/age-git-format.md) | the git vault format, exactly |
 

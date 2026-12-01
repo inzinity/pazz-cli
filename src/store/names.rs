@@ -1,5 +1,7 @@
 //! Where a secret lives: scopes from directories, names, environments, and what an agent may reach.
 use super::*;
+use pazz_store_age::slash;
+use std::path::Path;
 
 /// Store-relative prefix for the current directory: a scope alias from the user's config if one
 /// covers it, otherwise the path relative to $HOME.
@@ -23,13 +25,6 @@ pub fn scope_prefix_at(dir: &Path) -> String {
         .map(|h| h.canonicalize().unwrap_or(h))
         .and_then(|h| dir.strip_prefix(h).ok().map(slash))
         .unwrap_or_default()
-}
-
-pub(super) fn slash(p: &Path) -> String {
-    p.components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 pub(super) fn join(a: &str, b: &str) -> String {

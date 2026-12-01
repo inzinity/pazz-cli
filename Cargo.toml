@@ -22,21 +22,19 @@ members = ["crates/*"]
 pazz-core = { path = "crates/pazz-core" }
 pazz-pg = { path = "crates/pazz-pg" }
 pazz-proxy = { path = "crates/pazz-proxy" }
+pazz-store-age = { path = "crates/pazz-store-age" }
+pazz-store-helper = { path = "crates/pazz-store-helper" }
 age ={ version = "0.12.1", features = ["armor"] }
 anyhow = "1.0.104"
 base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 clap_complete = "4.6.11"
 dirs = "7.0.0"
-ed25519-dalek = "3.0.0"
 interprocess = "2.4.8"
 libc = "0.2.191"
 memchr = "2.8.3"
 rand = "0.10.3"
 rpassword = "7.5.5"
-# age's error messages come from translation files; debug builds would otherwise read them from the
-# build machine's disk at runtime, and panic on any machine without them (e.g. a deployment)
-rust-embed = { version = "8.14.0", features = ["debug-embed"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
@@ -50,7 +48,8 @@ zeroize = { version = "1.9.1", features = ["serde"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 
 [features]
-# Tests only: a cheap scrypt work factor so the suite runs in minutes. Never enable it for a build
-# that holds real secrets; such a binary warns on every key it wraps.
-fast-kdf = []
+# Tests only: a cheap scrypt work factor so the suite runs in minutes, and a movable clock (both in
+# pazz-store-age). Never enable it for a build that holds real secrets; such a binary warns on every
+# key it wraps.
+fast-kdf = ["pazz-store-age/fast-kdf"]
 

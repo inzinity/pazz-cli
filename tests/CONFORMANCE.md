@@ -24,7 +24,7 @@ Tests marked "pins current behaviour, see core-policy.md RTn" in their comments 
 | S12 | core: `s12_a_store_without_metadata_cannot_be_tagged` |
 | S13 | core: `s13_a_failing_list_is_an_error_not_an_empty_vault`; `backend.rs::a_failing_helper_is_an_error_not_an_empty_vault` |
 | S14 | core: `s14_an_answer_that_is_not_json_is_an_error` |
-| S15 | core: `s15_what_a_helper_leaves_running_is_stopped`; the 2-minute deadline: `s15_a_helper_that_never_answers_is_stopped_after_two_minutes` (ignored, slow: `cargo test --features fast-kdf --test conformance_store -- --ignored s15`); Windows job object: unit tests `backend::windows_tests` |
+| S15 | core: `s15_what_a_helper_leaves_running_is_stopped`; the 2-minute deadline: `s15_a_helper_that_never_answers_is_stopped_after_two_minutes` (ignored, slow: `cargo test --features fast-kdf --test conformance_store -- --ignored s15`); Windows job object: unit tests `pazz_store_helper::windows_tests` |
 | S16 | core: `s16_a_helper_s_error_never_reaches_an_agent_through_the_broker` |
 | S17 | `backend.rs::an_agent_session_cannot_reach_the_store_s_data_or_credentials` (Claude); `conformance_sandbox.rs::x5_codex_is_denied_the_store_s_data_and_credentials` (Codex) |
 | S18 | each store: `s18_agents_cannot_delete_move_or_overwrite` (age-git allows it, pinned, plugin-protocol.md open question 7; the rule itself moved to `Guarded`, RT12); `backend.rs::agents_cannot_remove_from_a_store`, `agents_cannot_move_or_overwrite_in_a_store`, `agents_cannot_overwrite_a_store_value_through_another_case` |

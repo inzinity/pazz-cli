@@ -65,7 +65,7 @@ impl Drop for Session<'_> {
             let _ = std::fs::remove_file(s);
         }
         if let Some(cx) = self.relock.0
-            && !agent::other_sessions(cx, std::process::id())
+            && !agent::other_sessions(&cx.vault, std::process::id())
         {
             eprintln!("[pazz] session ended; vault locked again");
         }
@@ -83,7 +83,7 @@ fn private_paths(cx: &Ctx) -> Result<Vec<PathBuf>> {
         ];
         if let Some(b) = &vt.backend {
             ps.extend(
-                crate::backend::private(b)
+                pazz_store_helper::private(b)
                     .with_context(|| format!("asking vault {}'s backend", vt.name))?
                     .0,
             );
@@ -96,7 +96,7 @@ fn private_paths(cx: &Ctx) -> Result<Vec<PathBuf>> {
         }
     }
     // also covers the config when no vault is named `default` (its identity lives elsewhere)
-    for p in [vault::config_root(), agent::sock_dir(cx)] {
+    for p in [vault::config_root(), agent::sock_dir(&cx.vault)] {
         let p = p.canonicalize().unwrap_or(p);
         if !v.contains(&p) {
             v.push(p);
@@ -947,12 +947,12 @@ pub fn run(
         Kind::Codex => check_codex_config(&project)?,
     }
     // no standing access: if the vault was locked, it is locked again when the session ends
-    let lock = !agent::is_unlocked(cx);
+    let lock = !agent::is_unlocked(&cx.vault);
     if lock {
-        let id = store::load_identity(cx)?;
-        agent::unlock(cx, &id, Duration::from_secs(12 * 3600))?;
+        let id = store::load_identity(&cx.vault)?;
+        agent::unlock(&cx.vault, &id, Duration::from_secs(12 * 3600))?;
     }
-    let _mark = agent::SessionMark::new(cx)?;
+    let _mark = agent::SessionMark::new(&cx.vault)?;
     // any failure before the session starts must not leave the vault unlocked
     let relock = crate::container::Relock(lock.then_some(cx));
     check_protected(cx, allow_protected)?;
@@ -1059,7 +1059,7 @@ pub fn run(
         // a backend's credentials in this environment (a store token) stay out of the agent's
         for vt in vault::all()? {
             if let Some(b) = &vt.backend {
-                for e in crate::backend::private(b)?.1 {
+                for e in pazz_store_helper::private(b)?.1 {
                     c.env_remove(e);
                 }
             }

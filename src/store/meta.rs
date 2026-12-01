@@ -2,13 +2,6 @@
 use super::*;
 use pazz_core::Meta;
 
-pub(super) fn meta_bytes(cx: &Ctx, path: &str) -> Result<Vec<u8>> {
-    match fs::symlink_metadata(meta_file(cx, path)) {
-        Ok(_) => read_capped(cx, &meta_file(cx, path), 64 << 10),
-        Err(_) => Ok(Vec::new()),
-    }
-}
-
 /// What to tell whoever uses this secret: exposed, expired, or expiring within two weeks. Names only.
 pub fn warnings(cx: &Ctx, path: &str, var: &str) -> Vec<String> {
     let m = read_meta(cx, path);
@@ -38,10 +31,6 @@ pub fn rotated(cx: &Ctx, path: &str) -> Result<()> {
         write_meta(cx, path, &m)?;
     }
     Ok(())
-}
-
-pub fn meta_file(cx: &Ctx, path: &str) -> PathBuf {
-    store_dir(cx).join(format!("{path}.meta"))
 }
 
 /// For display: metadata a store failed to give reads as empty. Never write this back, or decide

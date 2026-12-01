@@ -1,8 +1,9 @@
 use crate::cli::{EnvCmd, ScopeCmd, Side, VaultCmd};
 use crate::ctx::Ctx;
-use crate::{agent, crypto, envs, manifest, store, vault};
+use crate::{agent, envs, store, vault};
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, bail};
+use pazz_store_age::{crypto, manifest};
 use std::process::Command;
 use std::time::Duration;
 
@@ -115,8 +116,8 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             if !list.contains(&env) {
                 list.push(env.clone());
             }
-            store::set_vault_protected(cx, &list)?;
-            store::commit(cx, &format!("protect {env} for everyone"));
+            store::set_vault_protected(&cx.age, &list)?;
+            store::commit(&cx.age, &format!("protect {env} for everyone"));
             eprintln!(
                 "{env} is protected for everyone using vault {}; push it with `pazz sync`",
                 cx.vault.name
@@ -127,8 +128,8 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             let cx = &team_vault()?;
             let mut list = store::vault_protected(cx);
             list.retain(|e| *e != env);
-            store::set_vault_protected(cx, &list)?;
-            store::commit(cx, &format!("unprotect {env} for everyone"));
+            store::set_vault_protected(&cx.age, &list)?;
+            store::commit(&cx.age, &format!("unprotect {env} for everyone"));
             eprintln!(
                 "{env} is no longer protected by vault {}'s policy; teammates review the change with `pazz trust` at their next sync",
                 cx.vault.name
@@ -170,7 +171,7 @@ pub fn status() -> Result<()> {
         let name = v.name.clone();
         let backend = v.backend.is_some();
         let cx = &Ctx::new(v, None);
-        let state = match agent::remaining(cx) {
+        let state = match agent::remaining(&cx.vault) {
             _ if backend => "signs in through its store".to_string(),
             Some(d) => format!("unlocked ({}m left)", d.as_secs() / 60),
             None => "locked".to_string(),
@@ -186,10 +187,10 @@ pub fn status() -> Result<()> {
             println!("{state}");
         }
         if !backend
-            && let Some(w) = manifest::load(cx)
+            && let Some(w) = store::manifest(cx)
                 .ok()
                 .as_ref()
-                .and_then(|m| manifest::expiry_warning(cx, m))
+                .and_then(|m| manifest::expiry_warning(&cx.age, m))
         {
             eprintln!("warning: {w}");
         }
@@ -217,9 +218,9 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 bail!("vault {name} already exists");
             }
             let backend = backend
-                .map(|c| crate::backend::resolve_command(&c))
+                .map(|c| pazz_store_helper::resolve_command(&c))
                 .transpose()?
-                .map(|command| crate::backend::Backend {
+                .map(|command| pazz_store_helper::Backend {
                     command,
                     args: backend_args,
                 });
@@ -311,15 +312,15 @@ pub fn init(
         }
         // anything that fails from here leaves nothing behind, so the clone can simply be retried
         let set_up = || -> Result<()> {
-            store::keep_bytes_exact(cx)?;
-            if !store::git(cx, &["reset", "-q", "--hard"])? {
+            store::keep_bytes_exact(&cx.age)?;
+            if !store::git(&cx.age, &["reset", "-q", "--hard"])? {
                 bail!("the remote has no vault to check out");
             }
             // whoever can push to the remote could add their own signer before this machine ever saw
             // the vault; the fingerprint from a machine you trust settles who is meant to be there
-            let found = store::fingerprint(cx);
+            let found = store::fingerprint(&cx.age);
             match &fingerprint {
-                Some(want) if !store::fingerprint_matches(cx, want) => {
+                Some(want) if !store::fingerprint_matches(&cx.age, want) => {
                     bail!(
                         "this vault's signers and readers don't match the fingerprint you gave (it has {found}); not using it. Check `pazz trust fingerprint` on your other machine, and who can push to the remote"
                     );
@@ -329,32 +330,32 @@ pub fn init(
                     "fingerprint {found}: compare it with `pazz trust fingerprint` on a machine you trust (or clone with --fingerprint)"
                 ),
             }
-            let wrapped = store::read_capped(cx, &dir.join(store::STORE_IDENTITY), store::TRUST_CAP)
+            let wrapped = store::read_capped(&cx.age, &dir.join(store::STORE_IDENTITY), store::TRUST_CAP)
                 .context("remote store has no identity")?;
-            let idp = store::identity_path(cx);
+            let idp = store::identity_path(&cx.vault);
             vault::create_private_dir(idp.parent().unwrap())?;
             store::write_private(&idp, &wrapped)?;
-            let public = store::read_capped(cx, &dir.join(store::STORE_PUBKEY), store::TRUST_CAP)
+            let public = store::read_capped(&cx.age, &dir.join(store::STORE_PUBKEY), store::TRUST_CAP)
                 .context("remote store has no public key")?;
-            store::write_private(&store::pubkey_path(cx), &public)?;
+            store::write_private(&store::pubkey_path(&cx.vault), &public)?;
             // trust on first use: whoever is in the cloned signer/recipient lists now, and the manifest they signed
-            store::set_pin(cx)?;
-            store::git_setup(cx)?;
-            let m = manifest::load(cx)?;
-            let problems = manifest::audit(cx, &m);
+            store::set_pin(&cx.age)?;
+            store::git_setup(&cx.age)?;
+            let m = store::manifest(cx)?;
+            let problems = manifest::audit(&cx.age, &m);
             if !problems.is_empty() {
                 bail!(
                     "cloned vault is inconsistent with its signed manifest:\n{}",
                     problems.join("\n")
                 );
             }
-            manifest::ack(cx, &m.clock)?;
+            manifest::ack(&cx.age, &m.clock)?;
             Ok(())
         };
         if let Err(e) = set_up() {
             let _ = std::fs::remove_dir_all(&dir);
-            let _ = std::fs::remove_file(store::identity_path(cx));
-            let _ = std::fs::remove_file(store::pubkey_path(cx));
+            let _ = std::fs::remove_file(store::identity_path(&cx.vault));
+            let _ = std::fs::remove_file(store::pubkey_path(&cx.vault));
             return Err(e);
         }
         eprintln!("store cloned; run `pazz unlock`");
@@ -368,7 +369,7 @@ pub fn init(
         let sub = store::target_without_env(&sub)?;
         store::check_pin(cx)?;
         // always keep our own key so re-encrypting can't lock us out
-        let own = std::fs::read_to_string(store::pubkey_path(cx)).context("no identity; run `pazz init`")?;
+        let own = std::fs::read_to_string(store::pubkey_path(&cx.vault)).context("no identity; run `pazz init`")?;
         let mut all = vec![crypto::parse_recipient(&own)?.to_string()];
         for r in &recipients {
             let r = crypto::parse_recipient(r)?.to_string();
@@ -377,12 +378,16 @@ pub fn init(
             }
         }
         // deployments of this folder keep their access; `pazz deploy rm` revokes them
-        store::set_folder_recipients(cx, &sub, &(all.join("\n") + "\n" + &store::own_deploy_lines(cx, &sub)))?;
-        store::commit(cx, &format!("set recipients for {sub}"));
+        store::set_folder_recipients(
+            cx,
+            &sub,
+            &(all.join("\n") + "\n" + &store::own_deploy_lines(&cx.age, &sub)),
+        )?;
+        store::commit(&cx.age, &format!("set recipients for {sub}"));
         return Ok(());
     }
 
-    let idp = store::identity_path(cx);
+    let idp = store::identity_path(&cx.vault);
     if idp.exists() {
         bail!("identity already exists at {}", idp.display());
     }
@@ -406,7 +411,7 @@ pub fn init(
     store::write_private(&dir.join(store::STORE_IDENTITY), &wrapped)?;
     let public = id.to_public().to_string();
     store::write_private(&dir.join(store::STORE_PUBKEY), public.as_bytes())?;
-    store::write_private(&store::pubkey_path(cx), public.as_bytes())?;
+    store::write_private(&store::pubkey_path(&cx.vault), public.as_bytes())?;
     let mut recips = vec![public];
     recips.extend(recipients);
     store::write_private(&dir.join(store::RECIPIENTS), (recips.join("\n") + "\n").as_bytes())?;
@@ -420,13 +425,13 @@ pub fn init(
         (envs::defaults().join("\n") + "\n").as_bytes(),
     )?;
     if !dir.join(".git").exists() {
-        store::git(cx, &["init", "-q", "-b", "main"])?;
+        store::git(&cx.age, &["init", "-q", "-b", "main"])?;
     }
-    store::set_pin(cx)?;
-    store::cache_identity(cx, &id);
-    store::git_setup(cx)?;
-    manifest::store_sealed(cx, manifest::seal(cx, manifest::Manifest::default())?)?;
-    store::commit(cx, "init pazz store");
+    store::set_pin(&cx.age)?;
+    store::cache_identity(&cx.vault, &id);
+    store::git_setup(&cx.age)?;
+    manifest::store_sealed(&cx.age, manifest::seal(&cx.age, manifest::Manifest::default())?)?;
+    store::commit(&cx.age, "init pazz store");
     if let Some(repo) = github {
         // one repo per vault, named for it so several can share an account or organisation
         let repo = repo.unwrap_or_else(|| format!("pazz-{}", cx.vault.name));
@@ -568,9 +573,9 @@ pub fn restore(cx: &Ctx, name: &str, rev: &str) -> Result<()> {
             pazz_core::clean(rev)
         );
     }
-    let value = store::decrypt(cx, &ct)?;
+    let value = store::decrypt(&cx.vault, &ct)?;
     store::write(cx, &p, &value)?;
-    store::commit(cx, &format!("restore {p} from {rev}"));
+    store::commit(&cx.age, &format!("restore {p} from {rev}"));
     eprintln!(
         "restored {} as it was at {}",
         pazz_core::clean(&p),
@@ -617,7 +622,7 @@ fn manifest_at(cx: &Ctx, rev: &str) -> Result<Option<manifest::Manifest>> {
     } else {
         String::new()
     };
-    manifest::parse_verified(cx, json.as_bytes(), sig.as_bytes()).map(Some)
+    manifest::parse_verified(&cx.age, json.as_bytes(), sig.as_bytes()).map(Some)
 }
 
 /// `-X ours/theirs` settles conflicting edits but not an edit against a delete: take the preferred
@@ -668,13 +673,13 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     if git_out(cx, &["remote"])?.trim().is_empty() {
         bail!("no remote; add one with `pazz git remote add origin <url>`");
     }
-    let _lock = store::vault_lock(cx);
-    store::git_setup(cx)?;
-    let local = manifest::load(cx)?;
+    let _lock = store::vault_lock(&cx.age);
+    store::git_setup(&cx.age)?;
+    let local = store::manifest(cx)?;
     // a change whose commit failed earlier would block the rebase and then be reset away
-    if store::pending_changes(cx) {
-        store::commit(cx, "changes not committed earlier");
-        if store::pending_changes(cx) {
+    if store::pending_changes(&cx.age) {
+        store::commit(&cx.age, "changes not committed earlier");
+        if store::pending_changes(&cx.age) {
             bail!("the vault has changes git couldn't commit; see `pazz git status`, commit them, then sync");
         }
     }
@@ -682,15 +687,15 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     if git_out(cx, &["rev-parse", "--verify", "-q", "@{u}"]).is_err() {
         // first push of this vault
         git_out(cx, &["push", "-q", "-u", "origin", "HEAD"])?;
-        return manifest::ack(cx, &local.clock);
+        return manifest::ack(&cx.age, &local.clock);
     }
     let remote = match manifest_at(cx, "@{u}")? {
         Some(r) => r,
-        None if manifest::acked(cx).is_empty() => manifest::Manifest::default(),
+        None if manifest::acked(&cx.age).is_empty() => manifest::Manifest::default(),
         None => bail!("the remote no longer has a signed manifest (tampered?). Not syncing"),
     };
-    manifest::check_not_rolled_back(cx, &remote)?;
-    manifest::check_vault(cx, &remote)?;
+    manifest::check_not_rolled_back(&cx.age, &remote)?;
+    manifest::check_vault(&cx.age, &remote)?;
     let mb = git_out(cx, &["merge-base", "HEAD", "@{u}"]).context("local and remote history are unrelated")?;
     let base = manifest_at(cx, mb.trim())?.unwrap_or_default();
     let expected = match manifest::expected_after_sync(&base, &local, &remote) {
@@ -717,7 +722,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     let restore = |why: anyhow::Error| -> anyhow::Error {
         let _ = git_out(cx, &["rebase", "--abort"]);
         let _ = git_out(cx, &["reset", "-q", "--hard", before]);
-        manifest::invalidate(cx);
+        manifest::invalidate(&cx.age);
         why
     };
     // during a rebase "ours" is the remote side and "theirs" the local commits being replayed
@@ -736,7 +741,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
             pazz_core::clean(files.trim())
         )));
     }
-    manifest::invalidate(cx);
+    manifest::invalidate(&cx.age);
     if !store::pin_matches(cx) {
         return Err(restore(anyhow::anyhow!(
             "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review with `pazz git log -p @{{u}}`, then `pazz trust` if expected"
@@ -746,7 +751,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     // each trust file must be as one side signed it
     let signed: Vec<_> = [&local.trust, &remote.trust].into_iter().flatten().collect();
     if !signed.is_empty()
-        && let Some((k, _)) = store::trust_map(cx)
+        && let Some((k, _)) = store::trust_map(&cx.age)
             .into_iter()
             .find(|(k, v)| !signed.iter().any(|t| t.get(k) == Some(v)))
     {
@@ -757,7 +762,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     }
     let mut disk = std::collections::BTreeMap::new();
     for p in store::disk_entries(cx, "") {
-        let h = store::entry_hash_on_disk(cx, &p).map_err(restore)?;
+        let h = store::entry_hash_on_disk(&cx.age, &p).map_err(restore)?;
         disk.insert(p, h);
     }
     if disk != expected {
@@ -776,13 +781,13 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
             diff.join(", ")
         )));
     }
-    let on_disk = manifest::load(cx).ok();
+    let on_disk = store::manifest(cx).ok();
     let current = on_disk.as_ref().is_some_and(|m| {
         m.entries == expected && manifest::covers(&m.clock, &manifest::merge_clocks(&local.clock, &remote.clock))
     });
     // keeps the vault fresh for deployments with no one re-signing by hand: autosync runs this.
     // Only with the key at hand, so a locked machine still syncs
-    let renew = on_disk.as_ref().is_none_or(manifest::needs_renewal) && agent::is_unlocked(cx);
+    let renew = on_disk.as_ref().is_none_or(manifest::needs_renewal) && agent::is_unlocked(&cx.vault);
     if !current || renew {
         let merged = manifest::Manifest {
             clock: manifest::merge_clocks(&local.clock, &remote.clock),
@@ -796,18 +801,18 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
             },
             ..Default::default()
         };
-        manifest::invalidate(cx);
-        manifest::seal(cx, merged)
-            .and_then(|s| manifest::store_sealed(cx, s))
+        manifest::invalidate(&cx.age);
+        manifest::seal(&cx.age, merged)
+            .and_then(|s| manifest::store_sealed(&cx.age, s))
             .map_err(restore)?;
-        store::commit(cx, "merge vault manifest");
+        store::commit(&cx.age, "merge vault manifest");
     }
-    manifest::ack(cx, &remote.clock)?;
+    manifest::ack(&cx.age, &remote.clock)?;
     git_out(cx, &["push", "-q"])?;
-    let now = manifest::load(cx)?;
-    manifest::ack(cx, &now.clock)?;
+    let now = store::manifest(cx)?;
+    manifest::ack(&cx.age, &now.clock)?;
     report_incoming(cx, &local.entries, &now.entries);
-    if let Some(w) = manifest::expiry_warning(cx, &now) {
+    if let Some(w) = manifest::expiry_warning(&cx.age, &now) {
         eprintln!("[pazz] {w}");
     }
     Ok(())
@@ -847,11 +852,11 @@ fn report_incoming(
 }
 
 pub fn verify(cx: &Ctx) -> Result<()> {
-    let (m, mut problems) = match manifest::load(cx) {
+    let (m, mut problems) = match store::manifest(cx) {
         Ok(m) => (m, Vec::new()),
         Err(e) => (manifest::Manifest::default(), vec![format!("manifest: {e:#}")]),
     };
-    problems.extend(manifest::audit(cx, &m));
+    problems.extend(manifest::audit(&cx.age, &m));
     for p in &problems {
         println!("{}", pazz_core::clean(p));
     }
@@ -867,7 +872,7 @@ pub fn verify(cx: &Ctx) -> Result<()> {
 }
 
 pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
-    let diff = store::trust_diff(cx);
+    let diff = store::trust_diff(&cx.age);
     let changed = !diff.is_empty() || !store::pin_matches(cx);
     if changed {
         println!("Changes to who can read or sign vault {}:", cx.vault.name);
@@ -877,15 +882,15 @@ pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
         if !yes && !crate::ops::confirm("Trust these changes?")? {
             bail!("not trusted (review, then run `pazz trust` in a terminal or with --yes)");
         }
-        store::set_pin(cx)?;
+        store::set_pin(&cx.age)?;
         eprintln!("trusted");
     }
     // files the manifest doesn't sign as they are now: changed by hand, or without the key
-    let signed = manifest::load_for_reseal(cx)
+    let signed = manifest::load_for_reseal(&cx.age)
         .ok()
         .and_then(|m| m.trust)
         .unwrap_or_default();
-    let now = store::trust_map(cx);
+    let now = store::trust_map(&cx.age);
     let unsigned: std::collections::BTreeSet<&String> = if signed.is_empty() {
         Default::default()
     } else {
@@ -908,8 +913,8 @@ pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
     if !yes && !crate::ops::confirm("Sign them?")? {
         bail!("not signed (review, then run `pazz trust` in a terminal or with --yes)");
     }
-    store::trust_and_reseal(cx)?;
-    store::commit(cx, "sign reviewed trust changes");
+    store::trust_and_reseal(&cx.age)?;
+    store::commit(&cx.age, "sign reviewed trust changes");
     eprintln!("signed");
     Ok(())
 }
@@ -919,17 +924,17 @@ pub fn window(cx: &Ctx, days: Option<u32>) -> Result<()> {
         bail!("a vault in another store has no signed manifest");
     }
     let Some(days) = days else {
-        println!("{}", manifest::load(cx)?.window.unwrap_or(manifest::DEFAULT_WINDOW));
+        println!("{}", store::manifest(cx)?.window.unwrap_or(manifest::DEFAULT_WINDOW));
         return Ok(());
     };
     if !(1..=365).contains(&days) {
         bail!("the window is 1 to 365 days");
     }
-    let _lock = store::vault_lock(cx);
-    let mut m = manifest::load(cx)?;
+    let _lock = store::vault_lock(&cx.age);
+    let mut m = store::manifest(cx)?;
     m.window = Some(days);
-    manifest::store_sealed(cx, manifest::seal(cx, m)?)?;
-    store::commit(cx, &format!("signed states stay valid for {days} days"));
+    manifest::store_sealed(&cx.age, manifest::seal(&cx.age, m)?)?;
+    store::commit(&cx.age, &format!("signed states stay valid for {days} days"));
     eprintln!(
         "each signed state of vault {} now stays valid for {days} days; `pazz sync` publishes it",
         cx.vault.name
@@ -941,8 +946,8 @@ pub fn resign(cx: &Ctx, yes: bool) -> Result<()> {
     // resign re-pins the trust files below: changes to them go through `pazz trust`
     store::check_pin(cx)?;
     // resign vouches for whatever is on disk: show exactly what that adds
-    let problems = crate::manifest::load_for_reseal(cx)
-        .map(|m| crate::manifest::audit(cx, &m))
+    let problems = pazz_store_age::manifest::load_for_reseal(&cx.age)
+        .map(|m| pazz_store_age::manifest::audit(&cx.age, &m))
         .unwrap_or_else(|_| {
             store::disk_entries(cx, "")
                 .into_iter()
@@ -960,7 +965,7 @@ pub fn resign(cx: &Ctx, yes: bool) -> Result<()> {
     if !yes && !crate::ops::confirm(&q)? {
         bail!("not signed");
     }
-    let own = store::own_signer(cx)?;
+    let own = store::own_signer(&cx.age)?;
     let f = store::store_dir(cx).join(store::SIGNERS);
     let cur = std::fs::read_to_string(&f).unwrap_or_default();
     if !cur.lines().any(|l| l.trim() == own) {
@@ -971,9 +976,9 @@ pub fn resign(cx: &Ctx, yes: bool) -> Result<()> {
         };
         store::write_private(&f, (cur + sep + &own + "\n").as_bytes())?;
     }
-    store::set_pin(cx)?;
-    store::reseal_from_disk(cx)?;
-    store::commit(cx, "resign all secrets");
+    store::set_pin(&cx.age)?;
+    store::reseal_from_disk(&cx.age)?;
+    store::commit(&cx.age, "resign all secrets");
     eprintln!("signed every entry in vault {}", cx.vault.name);
     Ok(())
 }

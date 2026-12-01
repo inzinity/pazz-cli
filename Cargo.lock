@@ -1320,17 +1320,17 @@ dependencies = [
  "clap",
  "clap_complete",
  "dirs",
- "ed25519-dalek",
  "interprocess",
  "libc",
  "memchr",
  "pazz-core",
  "pazz-pg",
  "pazz-proxy",
+ "pazz-store-age",
+ "pazz-store-helper",
  "rand 0.10.4",
  "rcgen",
  "rpassword",
- "rust-embed",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -1382,6 +1382,41 @@ dependencies = [
  "serde_json",
  "tempfile",
  "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-store-age"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "anyhow",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "libc",
+ "pazz-core",
+ "rand 0.10.4",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "walkdir",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-store-helper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "libc",
+ "pazz-core",
+ "pazz-proxy",
+ "serde",
+ "serde_json",
+ "tempfile",
  "zeroize",
 ]
 

@@ -8,11 +8,12 @@
 //! no signing key, and it trusts the signers pinned in its token rather than whatever the checked-out
 //! repo lists, so a compromised repo cannot change what it believes.
 use crate::ctx::Ctx;
-use crate::{broker, crypto, runner, store, vault};
+use crate::{broker, runner, store, vault};
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use pazz_store_age::crypto;
 use serde::{Deserialize, Serialize};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -31,7 +32,7 @@ struct Token {
     key: String,
     signers: Vec<String>,
     /// The vault's version clock when the token was made: a checkout older than this is a rollback
-    floor: crate::manifest::Clock,
+    floor: pazz_store_age::manifest::Clock,
     /// Last day (days since 1970) the token is used; none means it never expires
     until: Option<i64>,
     /// The vault the token was made for (v2 tokens): another vault's signed state is refused
@@ -62,7 +63,7 @@ fn list(cx: &Ctx) -> Vec<(String, String, String)> {
             .and_then(|p| p.strip_prefix(&root).ok())
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
-        let text = store::read_capped(cx, e.path(), store::TRUST_CAP)
+        let text = store::read_capped(&cx.age, e.path(), store::TRUST_CAP)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
         let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -120,8 +121,8 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
     let made = (|| -> Result<Zeroizing<String>> {
         let id = age::x25519::Identity::generate();
         // its own file, if it has one; otherwise a file with just this key, so the folder keeps
-        // following its parent's members (see store::recipient_lines)
-        let (file, text) = store::folder_recipients(cx, &folder)?;
+        // following its parent's members (see pazz_store_age::recipient_lines)
+        let (file, text) = store::folder_recipients(&cx.age, &folder)?;
         let text = if file == store::store_dir(cx).join(&folder).join(store::RECIPIENTS) {
             text.trim_end().to_string() + "\n"
         } else {
@@ -129,14 +130,14 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
         };
         let text = format!("{text}{MARK}{name}\n{}\n", id.to_public());
         store::set_folder_recipients(cx, &folder, &text)?;
-        store::commit(cx, &format!("deploy {name}: may read {folder}"));
+        store::commit(&cx.age, &format!("deploy {name}: may read {folder}"));
         let signers = std::fs::read_to_string(store::store_dir(cx).join(store::SIGNERS))?
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(String::from)
             .collect();
-        let m = crate::manifest::load(cx)?;
+        let m = crate::store::manifest(cx)?;
         Ok(Zeroizing::new(format!(
             "{TOKEN_PREFIX}{}",
             B64.encode(serde_json::to_vec(&Token {
@@ -218,7 +219,7 @@ pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
         );
         store::set_folder_recipients(cx, folder, &(kept.join("\n") + "\n"))?;
     }
-    store::commit(cx, &format!("deploy {name}: revoked"));
+    store::commit(&cx.age, &format!("deploy {name}: revoked"));
     eprintln!("[pazz] revoked {name}; run `pazz sync`. It could read, so rotate:");
     for s in readable {
         eprintln!("  {}", pazz_core::clean(&s));
@@ -270,7 +271,7 @@ fn machine(allow_expired: bool) -> Result<(Token, Ctx)> {
             .collect::<Result<_>>()?,
     );
     let id = age::x25519::Identity::from_str(&t.key).map_err(|e| anyhow::anyhow!("deployment key: {e}"))?;
-    store::cache_identity(cx, &id);
+    store::cache_identity(&cx.vault, &id);
     check_name(&t.name)?;
     if t.folder.is_empty() {
         bail!("damaged deployment token");
@@ -278,17 +279,17 @@ fn machine(allow_expired: bool) -> Result<(Token, Ctx)> {
     pazz_core::check_name(&t.folder)?;
     // verify the checkout against the pinned signers now: a vault it can't trust, or a checkout
     // with its manifest deleted, must stop the deployment, not look like an empty folder
-    if !store::store_dir(cx).join(crate::manifest::FILE).exists() {
+    if !store::store_dir(cx).join(pazz_store_age::manifest::FILE).exists() {
         bail!(
             "{} has no signed manifest; is PAZZ_DIR a checkout of the vault?",
             store::store_dir(cx).display()
         );
     }
     still_valid(cx, &t)?;
-    let m = crate::manifest::load(cx)?;
+    let m = crate::store::manifest(cx)?;
     // a fresh container remembers no newer state: only a signature that expires says this one isn't
     // an old one served again
-    if crate::manifest::expired(&m) {
+    if pazz_store_age::manifest::expired(&m) {
         let when = m.expires.clone().unwrap_or_default();
         if !allow_expired {
             bail!(
@@ -303,7 +304,7 @@ fn machine(allow_expired: bool) -> Result<(Token, Ctx)> {
 
 /// Not about time, so checked on every request too: the vault the token is for, and no state from
 /// before the vault's manifests expired.
-fn check_state(t: &Token, m: &crate::manifest::Manifest) -> Result<()> {
+fn check_state(t: &Token, m: &pazz_store_age::manifest::Manifest) -> Result<()> {
     if (t.vault.is_some() || t.requires_expiry) && m.format.is_none() {
         bail!(
             "this checkout's manifest is in the format before vault format 2 (no expiry, no vault id), though the vault's had them when the token was made: an older state served again, or one signed by an older pazz on a machine that writes to the vault (upgrade it, then `pazz sync`); not using it"
@@ -318,13 +319,13 @@ fn check_state(t: &Token, m: &crate::manifest::Manifest) -> Result<()> {
 }
 
 /// At most once an hour, so a sidecar refreshing every minute doesn't flood its log.
-fn warn_expiry(cx: &Ctx, m: &crate::manifest::Manifest) {
+fn warn_expiry(cx: &Ctx, m: &pazz_store_age::manifest::Manifest) {
     static LAST: std::sync::Mutex<i64> = std::sync::Mutex::new(i64::MIN);
-    let Some(w) = crate::manifest::expiry_warning(cx, m) else {
+    let Some(w) = pazz_store_age::manifest::expiry_warning(&cx.age, m) else {
         return;
     };
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let now = crate::manifest::now();
+    let now = pazz_store_age::manifest::now();
     if now.saturating_sub(*last) >= 3600 {
         *last = now;
         eprintln!("[pazz deploy] {w}");
@@ -336,10 +337,10 @@ fn warn_expiry(cx: &Ctx, m: &crate::manifest::Manifest) {
 /// the moment it started. The newest state used is remembered, as on a developer's machine, so a
 /// restart can't be served an older one: `manifest::load` refuses anything below it.
 fn still_valid(cx: &Ctx, t: &Token) -> Result<()> {
-    let m = crate::manifest::load(cx)?;
+    let m = crate::store::manifest(cx)?;
     check_state(t, &m)?;
-    if !crate::manifest::covers(&crate::manifest::acked(cx), &m.clock) {
-        crate::manifest::ack(cx, &m.clock).context("recording the vault state this deployment uses")?;
+    if !pazz_store_age::manifest::covers(&pazz_store_age::manifest::acked(&cx.age), &m.clock) {
+        pazz_store_age::manifest::ack(&cx.age, &m.clock).context("recording the vault state this deployment uses")?;
     }
     // the checkout must be at least as new as the vault was when the token was made: someone who
     // can push can't serve the deployment a state from before it existed (e.g. a value since rotated)
@@ -406,18 +407,18 @@ fn refresh_checkout(cx: &Ctx) -> Result<()> {
     }
     let json = git(&["show", "FETCH_HEAD:.pazz-manifest"])?;
     let sig = git(&["show", "FETCH_HEAD:.pazz-manifest.sig"])?;
-    let new = crate::manifest::parse_verified(cx, &json, &sig)?;
-    let current = crate::manifest::load(cx)?;
+    let new = pazz_store_age::manifest::parse_verified(&cx.age, &json, &sig)?;
+    let current = crate::store::manifest(cx)?;
     if new.clock == current.clock && new.entries == current.entries {
         warn_expiry(cx, &current);
         return Ok(());
     }
     // equal clocks with different entries are concurrent states, neither newer
-    if new.clock == current.clock || !crate::manifest::covers(&new.clock, &current.clock) {
+    if new.clock == current.clock || !pazz_store_age::manifest::covers(&new.clock, &current.clock) {
         bail!("the remote's vault is older than the one served (rolled back?); not using it");
     }
     check_state(SERVING.get().context("deployment token")?, &new)?;
-    if crate::manifest::expired(&new) {
+    if pazz_store_age::manifest::expired(&new) {
         bail!(
             "the remote's vault state expired at {}; still serving the one verified before",
             new.expires.unwrap_or_default()
@@ -426,7 +427,7 @@ fn refresh_checkout(cx: &Ctx) -> Result<()> {
     warn_expiry(cx, &new);
     let _moving = CHECKOUT.write().unwrap_or_else(|e| e.into_inner());
     git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
-    crate::manifest::invalidate(cx);
+    pazz_store_age::manifest::invalidate(&cx.age);
     eprintln!("[pazz deploy] serving the vault repo as it is now");
     Ok(())
 }

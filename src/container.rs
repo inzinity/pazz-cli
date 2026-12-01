@@ -402,25 +402,40 @@ pub fn connect(o: Options) -> Result<()> {
     let mut to_relay = relay.stdin.take().context("relay stdin")?;
     let mut from_relay = BufReader::new(relay.stdout.take().context("relay stdout")?);
     let who = format!("container {short}");
+    let failed = |err: String| broker::Resp {
+        ok: false,
+        err,
+        ..Default::default()
+    };
     loop {
-        let mut line = String::new();
+        let mut line = Vec::new();
         // any read failure ends the session the same way, so the vault is still locked again
-        if !matches!((&mut from_relay).take(MAX_FRAME).read_line(&mut line), Ok(n) if n > 0) {
+        if !matches!((&mut from_relay).take(MAX_FRAME).read_until(b'\n', &mut line), Ok(n) if n > 0) {
             break;
         }
-        let ask: Ask<broker::Req> = match serde_json::from_str(&line) {
-            Ok(a) => a,
-            Err(_) => {
-                eprintln!("[pazz] unreadable request from container {short}; stopping");
-                break;
-            }
+        // any process in the container can send anything: a bad request gets an error, never ends
+        // serving; one without an id gets id 0, which the relay never waits for
+        let (id, resp) = match serde_json::from_slice::<Ask<serde_json::Value>>(&line) {
+            Ok(ask) => (
+                ask.id,
+                serde_json::from_value::<broker::Req>(ask.req)
+                    .context("bad request")
+                    .and_then(|req| broker::answer(&who, req, &policy))
+                    .unwrap_or_else(|e| failed(format!("{e:#}"))),
+            ),
+            Err(_) => (0, failed("bad request".into())),
         };
-        let resp = broker::answer(&who, ask.req, &policy).unwrap_or_else(|e| broker::Resp {
-            ok: false,
-            err: format!("{e:#}"),
-            ..Default::default()
-        });
-        let mut out = zeroize::Zeroizing::new(serde_json::to_string(&Reply { id: ask.id, resp })?);
+        let mut out = zeroize::Zeroizing::new(serde_json::to_string(&Reply { id, resp })?);
+        // the relay reads at most MAX_FRAME; many large values must not end the session
+        if out.len() as u64 >= MAX_FRAME {
+            out = zeroize::Zeroizing::new(serde_json::to_string(&Reply {
+                id,
+                resp: failed(format!(
+                    "reply too large for the container pipe ({} bytes, limit {MAX_FRAME}); ask for fewer secrets (`pazz run --only`)",
+                    out.len()
+                )),
+            })?);
+        }
         out.push('\n');
         if to_relay
             .write_all(out.as_bytes())
@@ -534,15 +549,22 @@ pub fn relay(socket: Option<PathBuf>) -> Result<()> {
                 ask.push('\n');
                 host_in.write_all(ask.as_bytes())?;
                 host_in.flush()?;
-                let mut line = zeroize::Zeroizing::new(String::new());
-                if (&mut host_out).take(MAX_FRAME).read_line(&mut line)? == 0 {
+                // only the reply carrying this id answers this connection; anything else on the
+                // pipe (an answer to a frame without an id, or bytes written into it) is skipped
+                let reply = loop {
+                    let mut line = zeroize::Zeroizing::new(Vec::new());
+                    if (&mut host_out).take(MAX_FRAME).read_until(b'\n', &mut line)? == 0 {
+                        break None;
+                    }
+                    match serde_json::from_slice::<Reply<serde_json::Value>>(&line) {
+                        Ok(r) if r.id == id => break Some(r),
+                        _ => continue,
+                    }
+                };
+                let Some(reply) = reply else {
                     let _ = conn.write_all(b"{\"ok\":false,\"err\":\"the host stopped serving this container\"}\n");
                     break;
-                }
-                let reply: Reply<serde_json::Value> = serde_json::from_str(&line).context("bad reply from host")?;
-                if reply.id != id {
-                    bail!("reply out of order");
-                }
+                };
                 zeroize::Zeroizing::new(serde_json::to_string(&reply.resp)?)
             }
             Err(e) => zeroize::Zeroizing::new(serde_json::to_string(

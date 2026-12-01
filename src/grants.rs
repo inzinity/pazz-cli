@@ -254,8 +254,8 @@ pub fn request(project: &Path, words: &[String], why: Option<&str>) -> Result<St
     let list = wanted.iter().map(describe).collect::<Vec<_>>().join("\n  ");
     let msg = format!(
         "An agent session asks to let this project's sandboxed sessions:\n  {list}\n\nProject: {}\n\nIt says this is for (not verified):\n  {}\n\nApplies when you exit this session: `pazz claude` then offers to resume the conversation with it. Lasts until {}; `pazz allow rm` ends it sooner.",
-        ops::dialog_text(&project.display().to_string(), 160),
-        ops::dialog_text(why.unwrap_or("(no reason given)"), 200),
+        pazz_core::dialog_text(&project.display().to_string(), 160),
+        pazz_core::dialog_text(why.unwrap_or("(no reason given)"), 200),
         expiry(None),
     );
     match ops::ask_choice(&msg, "Allow for this project", None) {

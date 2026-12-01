@@ -2,7 +2,7 @@
 //! `[settings]` are plain values every `pazz run` gets (ports, URLs, flags), shared or per environment;
 //! `[needs]` names the secrets the project needs. Secrets never go here: a value that looks like one is
 //! refused when it is set and when it is loaded, so the file stays safe to commit.
-use crate::{guard, runner};
+use crate::guard;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, value};
@@ -73,7 +73,7 @@ pub fn read() -> Result<Option<DocumentMut>> {
 
 /// A setting is an environment variable: `PORT`, `APP_URL` (`app-url` is taken to mean `APP_URL`).
 fn check_name(name: &str) -> Result<String> {
-    let n = runner::env_name(name);
+    let n = pazz_core::env_name(name);
     if n.is_empty() || n.starts_with(|c: char| c.is_ascii_digit()) || !guard::env_allowed(&n) {
         bail!("{:?} can't be a setting", pazz_core::clean(name));
     }

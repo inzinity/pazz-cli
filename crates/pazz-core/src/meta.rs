@@ -1,4 +1,5 @@
 //! Keywords, descriptions, hosts and dates kept next to each secret.
+use crate::clean;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,106 @@ impl Meta {
             && self.expires.is_empty()
             && self.exposed.is_empty()
     }
+
+    /// What to tell whoever uses this secret, as variable `var`: exposed, expired, or expiring
+    /// within two weeks. Names only.
+    pub fn warnings(&self, var: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.exposed.is_empty() {
+            out.push(format!(
+                "{var} was exposed ({}); rotate it and store the new value",
+                clean(&self.exposed)
+            ));
+        }
+        if let Some(day) = parse_date(&self.expires) {
+            let left = day - today();
+            if left < 0 {
+                out.push(format!("{var} expired on {}", self.expires));
+            } else if left <= 14 {
+                out.push(format!("{var} expires on {} ({left} days)", self.expires));
+            }
+        }
+        out
+    }
+
+    /// One line's tail for listings: keywords, description, hosts, reach, expiry, exposure.
+    pub fn describe(&self) -> String {
+        let mut out = String::new();
+        if !self.keywords.is_empty() {
+            out += &format!("  [{}]", clean(&self.keywords.join(", ")));
+        }
+        if !self.description.is_empty() {
+            out += &format!("  {}", clean(&self.description));
+        }
+        if !self.hosts.is_empty() {
+            out += &format!("  (sent to {})", clean(&self.hosts.join(", ")));
+        }
+        if !self.reach.is_empty() {
+            out += &format!("  (reaches {})", clean(&self.reach.join(", ")));
+        }
+        if !self.expires.is_empty() {
+            out += &format!("  (expires {})", clean(&self.expires));
+        }
+        if !self.exposed.is_empty() {
+            out += &format!("  (EXPOSED: {})", clean(&self.exposed));
+        }
+        out
+    }
+
+    /// Whether the entry at `path` with this metadata matches a search for `query`.
+    pub fn matches(&self, path: &str, query: &str) -> bool {
+        let q = query.to_lowercase();
+        path.to_lowercase().contains(&q)
+            || self.description.to_lowercase().contains(&q)
+            || self.keywords.iter().any(|k| k.contains(&q))
+    }
+}
+
+/// Metadata is plaintext in git: never let a secret slip into it.
+pub fn check_meta(keywords: &[String], description: Option<&str>, value: Option<&str>) -> Result<()> {
+    for t in keywords.iter().map(String::as_str).chain(description) {
+        let leaks_value = value.is_some_and(|v| v.len() >= 4 && t.contains(v));
+        if leaks_value || looks_secret(t) {
+            bail!("keywords and descriptions are stored in plaintext; that text looks like a secret");
+        }
+    }
+    Ok(())
+}
+
+/// Descriptions and keywords are stored in plaintext, so refuse anything that looks like a credential.
+fn looks_secret(text: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "sk-",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "xox",
+        "AKIA",
+        "AIza",
+        "eyJ",
+        "-----BEGIN",
+        "glpat-",
+    ];
+    text.split_whitespace().any(|w| {
+        let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+        let url_creds = w.contains("://") && w.contains('@');
+        let known = PREFIXES.iter().any(|p| w.starts_with(p)) && w.len() >= 12;
+        let classes = [
+            w.chars().any(|c| c.is_ascii_lowercase()),
+            w.chars().any(|c| c.is_ascii_uppercase()),
+            w.chars().any(|c| c.is_ascii_digit()),
+            w.chars().any(|c| !c.is_ascii_alphanumeric()),
+        ]
+        .iter()
+        .filter(|b| **b)
+        .count();
+        url_creds || known || (w.len() >= 20 && classes >= 3)
+    }) || text.contains("://")
+        && text.contains('@')
+        && text
+            .split("://")
+            .nth(1)
+            .is_some_and(|r| r.split('@').next().is_some_and(|c| c.contains(':')))
 }
 
 /// A host a tagged secret may be sent to or reach: a plain hostname, or `*.` and one.

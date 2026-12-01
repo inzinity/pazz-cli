@@ -9,8 +9,8 @@ mod store;
 mod wire;
 
 pub use mask::{Masker, mask_bytes, mask_needles};
-pub use meta::{Meta, check_host, check_hosts, date_string, parse_date, split_keywords, today};
-pub use name::{Name, check_env, check_name, check_word, clean, env_of};
+pub use meta::{Meta, check_host, check_hosts, check_meta, date_string, parse_date, split_keywords, today};
+pub use name::{Name, check_env, check_name, check_word, clean, dialog_text, env_name, env_of, random_value, select};
 pub use policy::Caller;
 pub use store::{Cache, Caps, Guarded, Store};
 pub use wire::{Placeholder, Req, Resp};

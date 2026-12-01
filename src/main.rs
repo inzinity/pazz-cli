@@ -43,7 +43,6 @@ use crate::admin::select_for_init;
 use crate::admin::status;
 use crate::admin::sync;
 use crate::admin::vault_cmd;
-use crate::ops::describe;
 use crate::ops::edit;
 use crate::ops::generate;
 use crate::ops::insert;
@@ -395,9 +394,9 @@ fn run() -> Result<()> {
             for s in store::all_secrets(cx(), "")
                 .into_iter()
                 .filter(|s| policy::reach(cx().caller, &scope, s))
-                .filter(|s| store::matches(cx(), s, &pattern))
+                .filter(|s| store::read_meta(cx(), s).matches(s, &pattern))
             {
-                println!("{}{}", pazz_core::clean(&s), describe(cx(), &s));
+                println!("{}{}", pazz_core::clean(&s), store::read_meta(cx(), &s).describe());
             }
             Ok(())
         }
@@ -431,7 +430,7 @@ fn run() -> Result<()> {
         ),
         Some(Cmd::Info { name }) => {
             let p = scoped(cx(), store::resolve_any(cx(), &name)?)?;
-            println!("{}{}", pazz_core::clean(&p), describe(cx(), &p));
+            println!("{}{}", pazz_core::clean(&p), store::read_meta(cx(), &p).describe());
             // the same name in other environments, so an agent can see what exists without guessing
             let leaf = p.rsplit('/').next().unwrap_or(&p);
             let base = p

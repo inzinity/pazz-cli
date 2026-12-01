@@ -607,7 +607,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         "env" => {
             let all = runner::scope_entries(cx, &scope, floor)?;
             store::prefetch_meta(cx, &all.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
-            let entries = runner::select(all, &req.only)?;
+            let entries = pazz_core::select(all, &req.only)?;
             let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
             let paths: Vec<&str> = entries.iter().map(|(_, p)| p.as_str()).collect();
             // where tagged keys are placeholders, a setting can't send them elsewhere; untagged ones
@@ -620,7 +620,10 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 bail!("the user declined");
             }
             store::prefetch(cx, &paths)?;
-            let notes: Vec<String> = entries.iter().flat_map(|(k, p)| store::warnings(cx, p, k)).collect();
+            let notes: Vec<String> = entries
+                .iter()
+                .flat_map(|(k, p)| store::read_meta(cx, p).warnings(k))
+                .collect();
             let (secrets, placeholders) = release(cx, &entries, policy, &req.only)?;
             eprintln!(
                 "[pazz broker] {who} vault {} scope {scope:?} env {:?} run {:?}: released {}",
@@ -690,15 +693,19 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             ok: true,
             names: store::all_secrets(cx, &scope)
                 .into_iter()
-                .filter(|s| store::matches(cx, s, &req.name))
-                .map(|s| format!("{}{}", pazz_core::clean(&s), ops::describe(cx, &s)))
+                .filter(|s| store::read_meta(cx, s).matches(s, &req.name))
+                .map(|s| format!("{}{}", pazz_core::clean(&s), store::read_meta(cx, &s).describe()))
                 .collect(),
             ..Default::default()
         }),
         "info" => {
             let p = existing(cx, &scope, &req.name)?;
             let leaf = p.rsplit('/').next().unwrap_or(&p).to_string();
-            let mut names = vec![format!("{}{}", pazz_core::clean(&p), ops::describe(cx, &p))];
+            let mut names = vec![format!(
+                "{}{}",
+                pazz_core::clean(&p),
+                store::read_meta(cx, &p).describe()
+            )];
             for o in store::all_secrets(cx, &scope) {
                 if o != p && o.ends_with(&format!("/{leaf}")) && strip_env(&o) == strip_env(&p) {
                     names.push(format!("  also: {}", pazz_core::clean(&o)));
@@ -721,7 +728,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             }
             check_quiet(policy)?;
             eprintln!("[pazz broker] {who} asks the user for {}", pazz_core::clean(&t));
-            ops::check_meta(&req.keywords, req.description.as_deref(), None)?;
+            pazz_core::check_meta(&req.keywords, req.description.as_deref(), None)?;
             let v = match dialog(cx, || ops::ask_human(&t, req.description.as_deref())) {
                 Ok(v) => v,
                 Err(e) => {
@@ -785,7 +792,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
                 if !(1..=1024).contains(&len) {
                     bail!("length must be between 1 and 1024");
                 }
-                ops::random_value(len, req.no_symbols)
+                pazz_core::random_value(len, req.no_symbols)
             } else {
                 req.value.clone().context("no value given")?
             };
@@ -849,7 +856,7 @@ fn answer_fixed(cx: &Ctx, who: &str, req: &Req, folder: &str, policy: &Policy) -
     }
     match req.op.as_str() {
         "env" => {
-            let entries = runner::select(runner::folder_entries(cx, folder)?, &req.only)?;
+            let entries = pazz_core::select(runner::folder_entries(cx, folder)?, &req.only)?;
             eprintln!(
                 "[pazz deploy] {who} folder {folder:?} run {:?}: released {}",
                 log_argv(&req.argv),
@@ -945,7 +952,7 @@ fn release(cx: &Ctx, entries: &[(String, String)], policy: &Policy, only: &[Stri
     // asked for by name, a secret Claude Code holds is reported, not silently left out
     if let Some(w) = withheld
         .iter()
-        .find(|w| only.iter().any(|o| runner::env_name(o) == **w))
+        .find(|w| only.iter().any(|o| pazz_core::env_name(o) == **w))
     {
         bail!(
             "no secret {} here: Claude Code holds it as a placeholder; use ${} directly in this session",
@@ -1088,10 +1095,10 @@ fn approved(
             // names first: they're what's at stake; the command is only what the agent says
             let msg = format!(
                 "An agent session asks for these secrets:\n  {}\n\nEnvironment: {}\nScope: {}\n\nIt says they are for (not verified):\n  {}\n\nAllowing releases the values to the agent's process.",
-                ops::dialog_text(&names.join(", "), 400),
+                pazz_core::dialog_text(&names.join(", "), 400),
                 cx.env.clone().unwrap_or_else(|| "shared values only".into()),
-                ops::dialog_text(scope, 120),
-                ops::dialog_text(
+                pazz_core::dialog_text(scope, 120),
+                pazz_core::dialog_text(
                     &argv.iter().take(12).map(String::as_str).collect::<Vec<_>>().join(" "),
                     160
                 ),
@@ -1153,8 +1160,8 @@ fn approved_write(cx: &Ctx, policy: &Policy, who: &str, env: &str, path: &str) -
         Confirm::Dialog => {
             let msg = format!(
                 "An agent session wants to add a new secret to protected environment {}:\n  {}\n\nThe agent supplies the value, so treat it as seen by the agent. It adds a variable runs didn't have, overriding nothing, but code that reads it will use the agent's value: allow it only if you expect it.\n\nAllowing stores it in the vault.",
-                ops::dialog_text(env, 40),
-                ops::dialog_text(path, 160),
+                pazz_core::dialog_text(env, 40),
+                pazz_core::dialog_text(path, 160),
             );
             dialog(cx, || ops::ask_approval(&msg, false))
         }
@@ -1184,7 +1191,7 @@ fn still_free(cx: &Ctx, scope: &str, name: &str, path: &str) -> Result<()> {
         .copied()
         .collect::<Vec<_>>()
         .join("/");
-    let var = runner::env_name(leaf);
+    let var = pazz_core::env_name(leaf);
     if let Some((_, used)) = runner::scope_entries(cx, &at, "")?.into_iter().find(|(k, _)| *k == var) {
         bail!(
             "{} would override {var}, which runs here already use from {}; nothing replaced",

@@ -1,6 +1,6 @@
 //! `[needs]` in `pazz.toml`: the secrets a project needs, by name only, committed with its code. pazz
 //! uses it to say what's missing (and an agent to `pazz request` it), never to choose a vault, scope or value.
-use crate::{runner, settings};
+use crate::settings;
 use anyhow::{Result, bail};
 
 pub struct Need {
@@ -19,7 +19,7 @@ fn need(name: &str, description: &str) -> Result<Need> {
     }
     Ok(Need {
         name: crate::dotenv::secret_name(name),
-        var: runner::env_name(name),
+        var: pazz_core::env_name(name),
         description: description.trim().to_string(),
     })
 }

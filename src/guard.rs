@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::io::Read;
 
 /// A credential pasted into a prompt: a token in a well-known format, a private key, or a URL with a
-/// password for a real host. Stricter than `looks_secret`, because prompts are full of code, paths
+/// password for a real host. Stricter than `pazz_core::check_meta`, because prompts are full of code, paths
 /// and URLs; a false alarm blocks the message, so identifiers like `npm_config_x` must pass.
 pub fn pasted_credential(text: &str) -> bool {
     const TOKENS: &[&str] = &[
@@ -84,42 +84,6 @@ pub fn pasted_credential(text: &str) -> bool {
         !pass.is_empty() && !pass.starts_with('$') && pass != user && !local
     });
     token || jwt || key || webhook || url_password
-}
-
-/// Descriptions and keywords are stored in plaintext, so refuse anything that looks like a credential.
-pub fn looks_secret(text: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "sk-",
-        "ghp_",
-        "gho_",
-        "github_pat_",
-        "xox",
-        "AKIA",
-        "AIza",
-        "eyJ",
-        "-----BEGIN",
-        "glpat-",
-    ];
-    text.split_whitespace().any(|w| {
-        let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
-        let url_creds = w.contains("://") && w.contains('@');
-        let known = PREFIXES.iter().any(|p| w.starts_with(p)) && w.len() >= 12;
-        let classes = [
-            w.chars().any(|c| c.is_ascii_lowercase()),
-            w.chars().any(|c| c.is_ascii_uppercase()),
-            w.chars().any(|c| c.is_ascii_digit()),
-            w.chars().any(|c| !c.is_ascii_alphanumeric()),
-        ]
-        .iter()
-        .filter(|b| **b)
-        .count();
-        url_creds || known || (w.len() >= 20 && classes >= 3)
-    }) || text.contains("://")
-        && text.contains('@')
-        && text
-            .split("://")
-            .nth(1)
-            .is_some_and(|r| r.split('@').next().is_some_and(|c| c.contains(':')))
 }
 
 const DUMPERS: &[&str] = &[

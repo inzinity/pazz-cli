@@ -79,6 +79,7 @@ No release yet. What exists now:
 
 ### Containers and deployments
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.
+- A malformed request from the container, or a reply over the 1 MiB frame cap (many large values), now gets an error instead of ending `pazz container` (and locking the vault with `--lock-on-exit`); the relay skips stray frames rather than exit.
 - `pazz deploy add|ls|rm|serve|run`: machine keys that read one folder, read-only, trusting only the signers pinned in their token, expiring after 90 days by default, revoked by re-encryption.
 - `examples/chatbot`: a runnable demo of a deployed app that never holds its API key, with a script that plays a compromised bot.
 

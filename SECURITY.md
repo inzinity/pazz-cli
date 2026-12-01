@@ -164,7 +164,7 @@ What the manifest guarantees:
 - Requests travel over the container engine's `exec` pipe and are decided on the host by the same broker code (`broker::answer`) with the same rules.
 - Container paths are mapped through the container's bind mounts, and the result is canonicalised and judged on the host. Paths outside the mount, symlinks to other projects, `..` and `@env` directories are refused.
 - Only mounts of the project (or inside it) are mapped. If more than one running container claims the project, you name one. Missing and outside paths get the same answer, so the container can't probe the host.
-- Frames are capped at 1 MiB, and the relay applies the broker's 64 KiB, 5-second request limits.
+- Frames are capped at 1 MiB, and the relay applies the broker's 64 KiB, 5-second request limits. A malformed request or a reply over the cap gets an error; it never stops serving, and the relay answers each connection only with the reply carrying its id.
 - Serving stops when the container stops. If it unlocked the vault, it locks it again.
 - Any process in the container may ask (relay socket mode 0666). Host-tagged secrets reach containers as values, not placeholders: the relay carries one request per line, not a stream.
 

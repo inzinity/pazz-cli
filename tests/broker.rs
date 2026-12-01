@@ -780,13 +780,15 @@ fn a_database_placeholder_logs_in_only_at_its_tagged_host() {
 #[test]
 fn a_reply_larger_than_clients_read_is_refused_by_the_broker() {
     let e = seeded();
-    let big = "x".repeat(600 << 10);
-    e.ok(&["insert", "big-a"], Some(&big));
-    e.ok(&["insert", "big-b"], Some(&big));
+    // each under Linux's 128 KiB limit for one environment variable
+    let big = "x".repeat(120 << 10);
+    for i in 0..9 {
+        e.ok(&["insert", &format!("big-{i}")], Some(&big));
+    }
     let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
     let app = e.dir("proj/app");
     let r = agent(&e, &b, &app, &["run", "--", "true"]);
     assert!(!r.ok && r.err.contains("too large"), "{}", r.err);
-    let r = agent(&e, &b, &app, &["run", "--only", "big-a", "--", "true"]);
+    let r = agent(&e, &b, &app, &["run", "--only", "big-0", "--", "true"]);
     assert!(r.ok, "{}", r.err);
 }

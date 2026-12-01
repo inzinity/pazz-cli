@@ -401,7 +401,10 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     let uid = peer_uid(&conn)?;
     let in_session = policy
         .session
-        .is_none_or(|s| crate::peer::pid(&conn).is_some_and(|p| crate::peer::descends_from(p, s)));
+        // the ancestry is walked by pid, so the peer must still be the one that connected afterwards
+        .is_none_or(|s| {
+            crate::peer::peer(&conn).is_some_and(|p| crate::peer::descends_from(p.pid, s) && p.still_running())
+        });
     let result = if !in_session {
         eprintln!("[pazz broker] refused uid {uid}: not part of this agent session");
         Err(anyhow::anyhow!(

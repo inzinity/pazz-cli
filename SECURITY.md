@@ -125,7 +125,7 @@ What the manifest guarantees:
 - **Codex:** pazz passes a permission profile that denies the same paths. It asks at the terminal before starting if a project's `.codex/config.toml` (in the starting directory or its parents below your home) sets MCP servers or hooks, which Codex runs outside the sandbox, or sandbox, permission, environment or profile settings, which can add to pazz's.
 - **The broker** is started per session, for the user's own uid, with `--allow` set to the starting directory. It:
   - releases unprotected environments only, or only those given with `--allow-env` (a protected one is refused);
-  - answers only processes descending from the launcher (`--session`), so a session can't use another session's broker;
+  - answers only processes descending from the launcher (`--session`), so a session can't use another session's broker. The ancestry is walked by pid, then confirmed to have been about the process that connected (macOS: its audit token's pid version; Linux: a pidfd, from the connection itself on Linux 6.5+, else opened when the connection is taken), so a pid given to another process meanwhile doesn't pass;
   - stops, removes its socket and (if the session unlocked the vault) locks it again, as soon as the launcher is gone.
 - **No standing access.** If the vault was locked when the session started, it is locked again when the session ends.
 - **Host-tagged secrets (Claude Code):** the broker withholds them (`--no-hosted`). They are passed to Claude Code itself as `mask` credentials whose `injectHosts` are the tagged hosts. Setting a host requires a human.

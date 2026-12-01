@@ -25,6 +25,7 @@ No release yet. What exists now:
 - Vaults in another store work on native Windows: the built-in Vault/OpenBao client, and helpers, with a script helper such as the Himitsu one run through the Python launcher and stopped together with whatever it starts.
 
 ### Agents
+- A session broker checks that the process whose ancestry it walked is still the one that connected, so a process outside the session can't pass by exiting and having its pid reused by one inside. On Linux without pidfds (before 5.3) a session broker now refuses every caller.
 - `pazz broker --confirm` follows the dialog's rules at the terminal: after a no it asks nothing for a minute, so an agent can't wear you down with prompts, and `a` allows those entries for the session (not offered for a protected environment).
 - A broker's reply is capped at 1 MiB, as a container's already was: a `run` whose secrets add up to more is refused with a hint to use `pazz run --only`, and a client no longer reads an answer of any size.
 - On Windows, the agent image is built from this binary's commit in the local repo even after that checkout has moved to another branch, instead of falling back to GitHub; it no longer picks up uncommitted edits in that checkout.

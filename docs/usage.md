@@ -216,7 +216,7 @@ rm key.txt
 | `trust [-y]`, `trust resign [-y]`, `trust verify`, `trust window [DAYS]` | review trust changes (and sign them); re-sign after review; check integrity; how long each signed state stays valid for deployments (default 14 days) |
 | `vault add NAME [--path P]`, `vault ls`, `vault rm NAME` | register git vaults |
 | `vault add NAME --backend vault\|HELPER [--backend-arg ARG…]` | a vault in HashiCorp Vault, OpenBao or another store ([backends](backends.md)); a helper is pinned by its sha256 |
-| `vault pin NAME` | trust a changed backend helper after reviewing it (an upgrade) |
+| `vault pin NAME` | trust a changed backend helper after reviewing it (an upgrade); `--pass-env VAR` lets it read another variable |
 | `bind VAULT [PATH]`, `unbind [PATH]`, `scope set/unset/ls`, `which [--scope]` | bindings and scope names |
 | `claude [--allow-env E] [--allow-protected E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |
 | `container [NAME] [--allow-env E] [--allow-protected E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |

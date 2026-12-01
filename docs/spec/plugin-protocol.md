@@ -56,6 +56,7 @@ Not seams (one implementation): env injection and output masking (`pazz run`), t
 | Config | root `vault::VaultCfg.backend: Option<pazz_store_helper::Backend>` | `command = "vault"` means built-in |
 | Path resolution | `pazz_store_helper::resolve_command` | at `vault add` only |
 | Hash pin | `pazz_store_helper::sha256`, `Backend.sha256`; `vault add`/`vault pin` in root `admin::vault_cmd` | 6.2 |
+| Helper environment | `pazz_store_helper::BASE_ENV`, `Backend.env`; root `admin::helper_env` | 1.4 |
 | Sandbox denies | `pazz_store_helper::private`, used by root `launch::private_paths` and `launch::run` | |
 | Git-only commands on a backend vault | root `store::refuse` | `init`, `sync`, `history`, `trust`, `git`, `deploy` refuse |
 
@@ -72,6 +73,8 @@ pub struct Caps {
     /// as the store gives them; `~/` is the user's home
     #[serde(default)] pub private_paths: Vec<String>,
     #[serde(default)] pub private_env: Vec<String>,
+    /// further variables the helper reads (`NAME_*` for a prefix); pinned with the helper
+    #[serde(default)] pub env: Vec<String>,
 }
 
 pub trait Store {
@@ -147,6 +150,7 @@ User-facing description: [backends.md#writing-a-helper](../backends.md#writing-a
 hello      → {op:"hello"}
            ← {version:1, write?:bool=false, meta?:bool=false,
               private_paths?:[string], private_env?:[string],
+              env?:[string],                        # what it reads beyond the base list
               kind?:"store"}                        # absent or "store"; anything else refused
 list       → {op:"list"}
            ← {paths:[string]}
@@ -177,7 +181,7 @@ Versioning:
 | caller identity, agent/human flag, cwd, argv, scope, environment allow-list, protected-env list | policy is core's; a store that knows "this is an agent" could be built to treat it differently |
 | values of other vaults or other names than requested | |
 
-No request carries any of these, and `call_with` removes the agent markers and `PAZZ_*` variables from the helper's environment and runs it in the home directory (1.3). The rest of the environment is passed on, so a variable that isn't a marker but still gives the caller away (an agent's own, unlisted one) reaches the helper.
+No request carries any of these. `call_with` runs the helper in the home directory (1.3) with an allow-listed environment: the base list (`BASE_ENV`: `PATH`, `HOME`, user and locale, `TMPDIR`, `TERM`, `XDG_*`, proxies, CA certificate files, Windows' own variables) and the vault's pinned `Backend.env`, never a `PAZZ_*` variable or an agent marker even when a pattern names it. `Backend.env` is set by `vault add` and `vault pin`: the helper's `hello` `env` and `private_env`, asked with the base list only, plus what the person adds with `--pass-env`. Names match exactly, or by prefix with a trailing `*`; on Windows case is ignored.
 
 | A store plugin MUST NOT be able to | Enforced by |
 |---|---|
@@ -466,6 +470,7 @@ Minting short-lived credentials (AWS STS, Vault dynamic DB creds) is a **later**
 command = "/opt/pazz/pazz-backend-1password"   # absolute
 args    = ["map=acme/api=Engineering"]
 sha256  = "9f2c…"                              # set by `vault add`, renewed by `vault pin`
+env     = ["OP_*", "OP_SERVICE_ACCOUNT_TOKEN"]   # what the helper may read beyond the base list; same
 ```
 
 - `vault add` MUST record the helper file's `sha256`. Before each spawn pazz MUST hash the file and refuse on mismatch: `backend helper /opt/pazz/pazz-backend-1password for vault team changed since it was pinned; review it, then run `pazz vault pin team``.

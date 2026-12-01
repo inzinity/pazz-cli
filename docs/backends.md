@@ -75,13 +75,18 @@ There's nothing to unlock: the store handles sign-in. Commands that work on pazz
 
 A helper is any executable. For each request pazz runs it with the configured arguments, in your home directory, writes one JSON object to its stdin, and reads one JSON object from its stdout. To fail, exit non-zero with a one-line message on stderr; pazz shows the last line. Anything the helper starts is stopped with it: a process group on macOS and Linux, a job object on Windows.
 
-Its environment is yours (or the broker's, which drops from `PATH` the project directories it serves) with `PAZZ_BACKEND_PROTOCOL=1` added, and with every other `PAZZ_*` variable and every agent marker (`AI_AGENT`, `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`) removed: a helper can't tell whether a person or an agent is asking, or from which project. Everything else stays, so the store's own sign-in variables (`OP_SESSION_*`, `OP_SERVICE_ACCOUNT_TOKEN`, `HIMITSU_TOKEN`, `VAULT_TOKEN`, a cloud's workload identity) reach it. A relative path in the helper's arguments is relative to your home directory.
+Its environment is a short allow-list of yours (or the broker's, which drops from `PATH` the project directories it serves), with `PAZZ_BACKEND_PROTOCOL=1` added:
+
+- the base list: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TMPDIR`, `TERM`, `XDG_*`, the proxy variables (`HTTPS_PROXY` and friends, either case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, and on Windows `SystemRoot`, `APPDATA`, `TEMP` and the like;
+- the variables pinned for the vault: what the helper's `hello` lists in `env` and `private_env` (the 1Password helper `OP_*`, Himitsu's `HIMITSU_*`), recorded by `vault add` and refreshed by `vault pin`, plus any you add with `--pass-env NAME` (repeatable; `NAME_*` for a prefix), for example a cloud's workload-identity variables.
+
+Nothing else reaches it: not another tool's token in your shell, never a `PAZZ_*` variable, and never an agent marker (`AI_AGENT`, `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`), so a helper can't tell whether a person or an agent is asking, or from which project. `vault add` and `vault pin` print what the helper gets. If a helper can't sign in because it needs another variable, add it: `pazz vault pin work --pass-env AWS_PROFILE`. A relative path in the helper's arguments is relative to your home directory.
 
 On Windows, a helper that isn't an `.exe` (such as the Python helpers in `contrib/backends`) runs through the Python launcher, `py.exe`, which reads the script's `#!` line the way macOS and Linux do. pazz uses the launcher where the python.org installer puts it (`%SystemRoot%\py.exe`, or `%LOCALAPPDATA%\Programs\Python\Launcher\py.exe` for a per-user install), never one found on `PATH`.
 
 | Request | Response |
 |---|---|
-| `{"op":"hello"}` | `{"version":1,"write":true,"meta":true,"private_paths":["~/.mystore-token"],"private_env":["MYSTORE_TOKEN"],"kind":"store"}` (`kind` is optional; anything but `store` is refused) |
+| `{"op":"hello"}` | `{"version":1,"write":true,"meta":true,"private_paths":["~/.mystore-token"],"private_env":["MYSTORE_TOKEN"],"env":["MYSTORE_*"],"kind":"store"}` (`kind` is optional; anything but `store` is refused; `env` lists what else the helper reads, `NAME_*` for a prefix, and is asked with the base environment only, at `vault add` and `vault pin`) |
 | `{"op":"list"}` | `{"paths":["acme/api/db-url","acme/api/@prod/db-url"]}` |
 | `{"op":"get","paths":["acme/api/db-url"]}` | `{"values":{"acme/api/db-url":"postgres://…"}}` (leave out paths that don't exist) |
 | `{"op":"put","path":"…","value":"…"}` | `{}` |

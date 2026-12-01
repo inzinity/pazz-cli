@@ -25,6 +25,10 @@ pub struct Caps {
     /// Environment variables holding the store's credentials, kept from agents
     #[serde(default)]
     pub private_env: Vec<String>,
+    /// Further variables a helper reads to reach and sign in to its store (`NAME_*` for a
+    /// prefix), passed to it beyond the base list
+    #[serde(default)]
+    pub env: Vec<String>,
 }
 
 pub trait Store {

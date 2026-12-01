@@ -32,6 +32,63 @@ pub struct Backend {
     /// isn't run. None for the built-in client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// The variables the helper gets beyond `BASE_ENV` (`NAME_*` for a prefix): what it declared
+    /// and `--pass-env` added when it was added or pinned
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
+}
+
+/// What every helper gets of the caller's environment: finding programs, the user and locale,
+/// temporary files, proxies and CA certificates, and Windows' own variables.
+const BASE_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_*",
+    "TZ",
+    "TMPDIR",
+    "TERM",
+    "XDG_*",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "USERNAME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "TEMP",
+    "TMP",
+];
+
+/// `name` is one of `patterns`, a `NAME_*` one by prefix; Windows' names ignore case.
+fn matches(name: &str, patterns: &[impl AsRef<str>]) -> bool {
+    let fold = |s: &str| if cfg!(windows) { s.to_uppercase() } else { s.to_string() };
+    let name = fold(name);
+    patterns.iter().any(|p| {
+        let p = fold(p.as_ref());
+        match p.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == p,
+        }
+    })
 }
 
 /// The sha256 of a helper file, as `Backend.sha256` keeps it.
@@ -150,9 +207,9 @@ impl Drop for Group {
     }
 }
 
-/// The helper is told neither who is asking nor from where (spec 1.4): `markers` (the variables
-/// that mark an agent) and every `PAZZ_*` are removed, and it runs in the home directory. The rest
-/// of the environment stays, since signing in is the helper's job and may need any of it.
+/// The helper is told neither who is asking nor from where (spec 1.4): it gets only `BASE_ENV` and
+/// its pinned `env` of the caller's environment, never a `PAZZ_*` or `markers` (the variables that
+/// mark an agent), and runs in the home directory.
 fn call_with(vault: &str, b: &Backend, markers: &[&str], req: Value) -> Result<Value> {
     if b.command == "vault" {
         return vault_kv::handle(&b.args, &req);
@@ -177,11 +234,12 @@ fn call_with(vault: &str, b: &Backend, markers: &[&str], req: Value) -> Result<V
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
     let mut c = Group::command(&b.command)?;
-    for (k, _) in std::env::vars_os() {
-        if k.to_str()
-            .is_some_and(|k| k.starts_with("PAZZ_") || markers.contains(&k))
-        {
-            c.env_remove(k);
+    c.env_clear();
+    for (k, v) in std::env::vars_os() {
+        if k.to_str().is_some_and(|k| {
+            (matches(k, BASE_ENV) || matches(k, &b.env)) && !k.starts_with("PAZZ_") && !markers.contains(&k)
+        }) {
+            c.env(k, v);
         }
     }
     let mut c = c
@@ -256,7 +314,8 @@ fn call_with(vault: &str, b: &Backend, markers: &[&str], req: Value) -> Result<V
     serde_json::from_slice(&out).with_context(|| format!("backend helper {} gave no JSON answer", b.command))
 }
 
-fn hello(vault: &str, b: &Backend, markers: &[&str]) -> Result<Caps> {
+/// What the helper says it can do and reads.
+pub fn hello(vault: &str, b: &Backend, markers: &[&str]) -> Result<Caps> {
     let v = call_with(vault, b, markers, json!({"op": "hello"}))?;
     if v["version"] != 1 {
         bail!("the backend speaks protocol {}, pazz speaks 1", v["version"]);
@@ -662,7 +721,29 @@ mod tests {
             sha256: Some(sha256(&command).unwrap()),
             command,
             args: vec![],
+            env: vec![],
         }
+    }
+
+    #[test]
+    fn a_helper_gets_only_the_base_environment_and_its_pinned_variables() {
+        // SAFETY: names no other test reads; std serialises its own environment access
+        unsafe {
+            std::env::set_var("TEST_ALLOW_UNLISTED", "1");
+            std::env::set_var("TEST_ALLOW_LISTED", "1");
+            std::env::set_var("TEST_ALLOW_PREFIX_ONE", "1");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let mut b = helper(
+            d.path(),
+            r#"printf '{"version":1,"unlisted":"%s","listed":"%s","prefix":"%s","home":"%s"}' "$TEST_ALLOW_UNLISTED" "$TEST_ALLOW_LISTED" "$TEST_ALLOW_PREFIX_ONE" "${HOME:+kept}""#,
+        );
+        b.env = vec!["TEST_ALLOW_LISTED".into(), "TEST_ALLOW_PREFIX_*".into()];
+        let v = call_with("test", &b, &[], json!({"op": "hello"})).unwrap();
+        assert_eq!(v["unlisted"], "", "{v}");
+        assert_eq!(v["listed"], "1", "{v}");
+        assert_eq!(v["prefix"], "1", "{v}");
+        assert_eq!(v["home"], "kept", "{v}");
     }
 
     #[test]
@@ -673,10 +754,12 @@ mod tests {
             std::env::set_var("TEST_AGENT_MARKER", "1");
         }
         let d = tempfile::tempdir().unwrap();
-        let b = helper(
+        let mut b = helper(
             d.path(),
             r#"printf '{"version":1,"pazz":"%s","marker":"%s","proto":"%s","cwd":"%s","path":"%s"}' "$PAZZ_TEST_HELPER_ENV" "$TEST_AGENT_MARKER" "$PAZZ_BACKEND_PROTOCOL" "$(pwd -P)" "${PATH:+kept}""#,
         );
+        // even when a pinned pattern names them
+        b.env = vec!["PAZZ_*".into(), "TEST_AGENT_*".into()];
         let v = call_with("test", &b, &["TEST_AGENT_MARKER"], json!({"op": "hello"})).unwrap();
         assert_eq!(v["pazz"], "", "{v}");
         assert_eq!(v["marker"], "", "{v}");
@@ -715,6 +798,7 @@ mod windows_tests {
             sha256: Some(sha256(&command).unwrap()),
             command,
             args: vec!["k=v".into()],
+            env: vec![],
         }
     }
 

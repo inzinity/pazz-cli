@@ -66,12 +66,21 @@ pub fn doctor() -> Result<()> {
             r.fail("recipients or signers changed since you last trusted them; review with `pazz trust`");
         }
         match manifest::load() {
-            Ok(m) => match manifest::audit(&m).len() {
-                0 => r.ok(&format!("{} entries, all match the signed manifest", m.entries.len())),
-                n => r.fail(&format!(
-                    "{n} entries differ from the signed manifest; see `pazz trust verify`"
-                )),
-            },
+            Ok(m) => {
+                match manifest::audit(&m).len() {
+                    0 => r.ok(&format!("{} entries, all match the signed manifest", m.entries.len())),
+                    n => r.fail(&format!(
+                        "{n} entries differ from the signed manifest; see `pazz trust verify`"
+                    )),
+                }
+                match (&m.expires, manifest::expiry_warning(&m)) {
+                    (_, Some(w)) => r.warn(&w),
+                    (Some(e), None) => r.ok(&format!("signed state valid until {e}; sync renews it")),
+                    (None, None) => r.warn(
+                        "the manifest is in the format before 2 (no expiry, vault id or signed trust files); the next change, or a sync while unlocked, upgrades it",
+                    ),
+                }
+            }
             Err(e) => r.fail(&format!("{e:#}")),
         }
         audit_protected(&r);

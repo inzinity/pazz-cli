@@ -191,6 +191,60 @@ pub fn walk(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+impl Env {
+    /// This machine's pazz config directory (the default vault's local state).
+    pub fn config(&self) -> PathBuf {
+        self.home.join(if cfg!(target_os = "macos") {
+            "Library/Application Support/pazz"
+        } else {
+            ".config/pazz"
+        })
+    }
+
+    /// A machine set up by the release before vault format 2: its vault (one commit, pushed to a
+    /// bare remote it returns) and its local state, as that release wrote them.
+    pub fn format1() -> (Env, TempDir) {
+        let e = Env::new();
+        let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format1");
+        copy_tree(&fx.join("store"), &e.store());
+        copy_tree(&fx.join("state"), &e.config());
+        let bare = tempfile::tempdir().unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        };
+        git(bare.path(), &["init", "-q", "--bare", "-b", "main"]);
+        git(&e.store(), &["init", "-q", "-b", "main"]);
+        git(&e.store(), &["config", "core.autocrlf", "false"]);
+        git(&e.store(), &["add", "-A"]);
+        git(&e.store(), &["commit", "-qm", "made by an older pazz"]);
+        git(&e.store(), &["remote", "add", "origin", bare.path().to_str().unwrap()]);
+        git(&e.store(), &["push", "-q", "-u", "origin", "main"]);
+        (e, bare)
+    }
+}
+
+pub fn copy_tree(from: &Path, to: &Path) {
+    for f in walk(from) {
+        let dest = to.join(f.strip_prefix(from).unwrap());
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::copy(&f, dest).unwrap();
+    }
+}
+
 /// Polls until `f` holds, e.g. for an agent to exit after `lock`; panics after 10 seconds.
 pub fn wait_for(mut f: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

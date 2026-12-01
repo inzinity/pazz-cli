@@ -182,6 +182,15 @@ mod tests {
     }
 
     #[test]
+    fn signing_key_vector() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/signing.json")).unwrap();
+        let id = x25519::Identity::from_str(v["identity"].as_str().unwrap()).unwrap();
+        let seed: String = signing_key(&id).to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(seed, v["seed"]);
+        assert_eq!(signer_public(&id), v["signer"]);
+    }
+
+    #[test]
     fn bad_recipient_rejected() {
         assert!(parse_recipient("not-a-key").is_err());
     }

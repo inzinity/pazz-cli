@@ -200,7 +200,7 @@ pub fn remove_dir(prefix: &str) -> Result<()> {
     reject_symlinks(&dir)?;
     let _ = fs::remove_dir_all(dir);
     if trusted {
-        set_pin()?;
+        trust_and_reseal()?;
     }
     Ok(())
 }
@@ -221,15 +221,25 @@ fn remove_many(paths: &[String]) -> Result<()> {
 
 /// Re-signs the vault as it is on disk now. Only after a human has reviewed it.
 pub fn reseal_from_disk() -> Result<()> {
+    let cur = manifest::load_for_reseal().unwrap_or_default();
     let mut m = manifest::Manifest {
-        clock: manifest::load().map(|m| m.clock).unwrap_or_default(),
+        clock: manifest::merge_clocks(&cur.clock, &manifest::acked()),
+        vault: cur.vault,
+        window: cur.window,
         ..Default::default()
     };
-    m.clock = manifest::merge_clocks(&m.clock, &manifest::acked());
     for p in disk_entries("") {
         m.entries.insert(p.clone(), entry_hash_on_disk(&p)?);
     }
     manifest::invalidate();
+    manifest::store_sealed(manifest::seal(m)?)
+}
+
+/// Trusts the trust files as they are now and signs them into the manifest: after pazz changed one
+/// itself, or a human reviewed the change with `pazz trust`.
+pub fn trust_and_reseal() -> Result<()> {
+    set_pin()?;
+    let m = manifest::load_for_reseal()?;
     manifest::store_sealed(manifest::seal(m)?)
 }
 
@@ -291,10 +301,18 @@ pub fn prompt_passphrase(prompt: &str) -> Result<SecretString> {
 
 pub fn load_identity() -> Result<x25519::Identity> {
     let wrapped = fs::read(identity_path()).context("no identity; run `pazz init`")?;
-    crypto::unwrap_identity(
+    let id = crypto::unwrap_identity(
         &wrapped,
         prompt_passphrase(&format!("Passphrase ({}): ", crate::vault::current().name))?,
-    )
+    )?;
+    // the wrapped key came from the remote at clone; a format 1 manifest doesn't sign it
+    if fs::read_to_string(pubkey_path()).is_ok_and(|p| p.trim() != id.to_public().to_string()) {
+        bail!(
+            "the wrapped key ({}) is not the key of this vault's public key; it was swapped on the remote. Not using it",
+            identity_path().display()
+        );
+    }
+    Ok(id)
 }
 
 static LOCAL_IDENTITY: std::sync::Mutex<Option<(String, x25519::Identity)>> = std::sync::Mutex::new(None);

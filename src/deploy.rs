@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
-const TOKEN_PREFIX: &str = "pazzdeploy1_";
+const TOKEN_PREFIX: &str = "pazzdeploy2_";
+/// Tokens from before vault format 2: no vault id, no expiry requirement. Still accepted.
+const TOKEN_PREFIX_V1: &str = "pazzdeploy1_";
 use store::DEPLOY_MARK as MARK;
 
 #[derive(Serialize, Deserialize)]
@@ -31,6 +33,12 @@ struct Token {
     floor: crate::manifest::Clock,
     /// Last day (days since 1970) the token is used; none means it never expires
     until: Option<i64>,
+    /// The vault the token was made for (v2 tokens): another vault's signed state is refused
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vault: Option<String>,
+    /// The vault's manifests carried an expiry when the token was made: one without is a downgrade
+    #[serde(default)]
+    requires_expiry: bool,
 }
 
 fn check_name(n: &str) -> Result<()> {
@@ -128,6 +136,7 @@ pub fn add(name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(String::from)
             .collect();
+        let m = crate::manifest::load()?;
         Ok(Zeroizing::new(format!(
             "{TOKEN_PREFIX}{}",
             B64.encode(serde_json::to_vec(&Token {
@@ -135,8 +144,10 @@ pub fn add(name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()
                 folder: folder.clone(),
                 key: id.to_string().expose_secret().to_string(),
                 signers,
-                floor: crate::manifest::load()?.clock,
+                floor: m.clock,
                 until: (days > 0).then(|| store::today() + i64::from(days)),
+                vault: m.vault,
+                requires_expiry: m.expires.is_some(),
             })?)
         )))
     })();
@@ -226,17 +237,26 @@ fn token() -> Result<Token> {
             _ => bail!("set PAZZ_DEPLOY (the token from `pazz deploy add`) or PAZZ_DEPLOY_FILE"),
         },
     );
-    let body = raw
-        .trim()
-        .strip_prefix(TOKEN_PREFIX)
-        .context("not a pazz deployment token")?;
+    let (v2, body) = match raw.trim().strip_prefix(TOKEN_PREFIX) {
+        Some(b) => (true, b),
+        None => (
+            false,
+            raw.trim()
+                .strip_prefix(TOKEN_PREFIX_V1)
+                .context("not a pazz deployment token")?,
+        ),
+    };
     let json = Zeroizing::new(B64.decode(body).context("damaged deployment token")?);
-    serde_json::from_slice(&json).context("damaged deployment token")
+    let t: Token = serde_json::from_slice(&json).context("damaged deployment token")?;
+    if v2 && t.vault.is_none() {
+        bail!("damaged deployment token");
+    }
+    Ok(t)
 }
 
 /// Sets this process up as the deployment: the vault checkout in PAZZ_DIR, the machine key, and
 /// only the signers pinned in the token.
-fn machine() -> Result<Token> {
+fn machine(allow_expired: bool) -> Result<Token> {
     let t = token()?;
     vault::use_vault(vault::resolve(None, false)?);
     store::forbid_prompts();
@@ -262,7 +282,50 @@ fn machine() -> Result<Token> {
         );
     }
     still_valid(&t)?;
+    let m = crate::manifest::load()?;
+    // a fresh container remembers no newer state: only a signature that expires says this one isn't
+    // an old one served again
+    if crate::manifest::expired(&m) {
+        let when = m.expires.clone().unwrap_or_default();
+        if !allow_expired {
+            bail!(
+                "the vault's signed state expired at {when}: it may be an old state served again, or no one has synced the vault for its whole window. Run `pazz sync` on a machine with the key; in an emergency a person can start `pazz deploy serve --allow-expired`"
+            );
+        }
+        eprintln!("[pazz deploy] WARNING: serving a vault state that expired at {when} (--allow-expired)");
+    }
+    warn_expiry(&m);
     Ok(t)
+}
+
+/// Not about time, so checked on every request too: the vault the token is for, and no state from
+/// before the vault's manifests expired.
+fn check_state(t: &Token, m: &crate::manifest::Manifest) -> Result<()> {
+    if (t.vault.is_some() || t.requires_expiry) && m.format.is_none() {
+        bail!(
+            "this checkout's manifest is in the format before vault format 2 (no expiry, no vault id), though the vault's had them when the token was made: an older state served again, or one signed by an older pazz on a machine that writes to the vault (upgrade it, then `pazz sync`); not using it"
+        );
+    }
+    if let Some(v) = &t.vault
+        && m.vault.as_ref() != Some(v)
+    {
+        bail!("this checkout is not the vault the token was made for; not using it");
+    }
+    Ok(())
+}
+
+/// At most once an hour, so a sidecar refreshing every minute doesn't flood its log.
+fn warn_expiry(m: &crate::manifest::Manifest) {
+    static LAST: std::sync::Mutex<i64> = std::sync::Mutex::new(i64::MIN);
+    let Some(w) = crate::manifest::expiry_warning(m) else {
+        return;
+    };
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = crate::manifest::now();
+    if now.saturating_sub(*last) >= 3600 {
+        *last = now;
+        eprintln!("[pazz deploy] {w}");
+    }
 }
 
 /// The token's expiry and rollback floor, against the checkout as it is now: checked at start and
@@ -271,6 +334,7 @@ fn machine() -> Result<Token> {
 /// restart can't be served an older one: `manifest::load` refuses anything below it.
 fn still_valid(t: &Token) -> Result<()> {
     let m = crate::manifest::load()?;
+    check_state(t, &m)?;
     if !crate::manifest::covers(&crate::manifest::acked(), &m.clock) {
         crate::manifest::ack(&m.clock).context("recording the vault state this deployment uses")?;
     }
@@ -301,7 +365,7 @@ pub fn serving_still_valid() -> Result<()> {
 
 /// CI and scripts: run one command with the folder's secrets, masked in its output.
 pub fn run(cmd: &[String]) -> Result<()> {
-    let t = machine()?;
+    let t = machine(false)?;
     let secrets = runner::folder_secrets(&t.folder)?;
     std::process::exit(runner::exec(cmd, &secrets, &[], true)?)
 }
@@ -341,12 +405,22 @@ fn refresh_checkout() -> Result<()> {
     let sig = git(&["show", "FETCH_HEAD:.pazz-manifest.sig"])?;
     let new = crate::manifest::parse_verified(&json, &sig)?;
     let current = crate::manifest::load()?;
-    if new.clock == current.clock {
+    if new.clock == current.clock && new.entries == current.entries {
+        warn_expiry(&current);
         return Ok(());
     }
-    if !crate::manifest::covers(&new.clock, &current.clock) {
+    // equal clocks with different entries are concurrent states, neither newer
+    if new.clock == current.clock || !crate::manifest::covers(&new.clock, &current.clock) {
         bail!("the remote's vault is older than the one served (rolled back?); not using it");
     }
+    check_state(SERVING.get().context("deployment token")?, &new)?;
+    if crate::manifest::expired(&new) {
+        bail!(
+            "the remote's vault state expired at {}; still serving the one verified before",
+            new.expires.unwrap_or_default()
+        );
+    }
+    warn_expiry(&new);
     let _moving = CHECKOUT.write().unwrap_or_else(|e| e.into_inner());
     git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
     crate::manifest::invalidate();
@@ -356,10 +430,13 @@ fn refresh_checkout() -> Result<()> {
 
 /// Next to an agent: serve the folder on a socket the agent's container shares (e.g. a pod volume).
 /// The agent sets PAZZ_BROKER to it and uses `pazz run` / `pazz ls`; it never holds the key.
-pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duration>) -> Result<()> {
+pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duration>, allow_expired: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
-    let _ = SERVING.set(machine()?);
+    if allow_expired {
+        guard::require_human("deploy serve --allow-expired")?;
+    }
+    let _ = SERVING.set(machine(allow_expired)?);
     let t = SERVING.get().context("deployment token")?;
     if let Some(every) = refresh {
         if !store::store_dir().join(".git").exists() {

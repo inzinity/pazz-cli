@@ -15,6 +15,9 @@ Before upgrading a `pazz deploy serve` sidecar:
 ### Upgrade notes (vault format 2)
 Nothing to do by hand. An existing vault keeps working as it is, and moves to format 2 at its next change, or at the next `pazz sync` on an unlocked machine (autosync does it). The release before this one still reads and syncs a format 2 vault, so machines can be upgraded one at a time; but its own writes drop the new fields until an upgraded machine syncs, and deployment tokens made with this release refuse such a state meanwhile, so upgrade every machine that writes to a vault. Trust pins move to the new digest silently on first use. `pazz trust fingerprint` now prints `v2:…`: re-share it; an old fingerprint is still accepted by `init --remote --fingerprint` in this release. Upgrade deployment sidecars before issuing tokens with this release: a sidecar on the release before can't read a `pazzdeploy2_` token. Old tokens keep working.
 
+### Upgrade notes (broker protocol v1)
+Nothing to do by hand, and sidecars, containers and agents can be upgraded in any order. A `pazz` of the release before keeps working with an upgraded `pazz deploy serve`, `pazz broker` or `pazz container`: a request without a version is answered as v1. An upgraded `pazz` works with a broker of the release before too, but gets no error codes from it, so `pazz import` through such a broker stops at the first name that exists instead of keeping it and going on. A dev container's relay of the release before drops the codes the same way.
+
 ### Vault
 - A refused `pazz tag` changes nothing: `--expires` and `--exposed` were saved before the `--host`/`--reach` checks ran, so an agent's refused tag still altered metadata.
 - Vault format 2: the manifest carries `"format": 2`, and a reader refuses a later format instead of misreading it (spec P1).
@@ -43,6 +46,7 @@ Nothing to do by hand. An existing vault keeps working as it is, and moves to fo
 - Vaults in another store work on native Windows: the built-in Vault/OpenBao client, and helpers, with a script helper such as the Himitsu one run through the Python launcher and stopped together with whatever it starts.
 
 ### Agents
+- pazz broker protocol v1 ([docs/spec/broker-protocol.md](docs/spec/broker-protocol.md)): every request carries the protocol version and a broker refuses another major version; an optional `hello` answers the version; every failure carries a code from a closed set (`bad_request`, `unsupported_version`, `unsupported`, `refused`, `not_found`, `exists`, `declined`, `no_answer`, `busy`, `too_large`, `internal`) beside the message, and pazz branches on the code, never the text.
 - Sandbox grants (`pazz allow`, `request-access`) expire after 30 days instead of lasting until `allow rm`, so access an agent needed once doesn't stay open; `pazz allow ... --days N` or `--forever` sets another lifetime, and `allow ls` shows it. An expired grant is not applied, and the agent asks again in a dialog. Grants made before this get 30 days from the first run that sees them.
 - A placeholder works only through the `pazz run` it was issued to: the broker binds each token to the uid and process that received it and refuses it on any other tunnel, where any process that could reach the broker could use a leaked token while its run lasted.
 - The unlock agent drops a connection that hasn't sent its request within 5 seconds (macOS, Linux), instead of keeping a thread for it forever. On Windows its pipe is open to your user only, and pazz refuses to talk to an agent pipe another user created.

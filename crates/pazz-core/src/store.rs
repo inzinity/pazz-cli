@@ -2,7 +2,7 @@
 //! and takes values and metadata. Everything it answers passes `Guarded`, which also decides what
 //! an agent may change: a store never learns who is asking.
 use crate::{Caller, Meta, Name, check_hosts, clean};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -62,6 +62,10 @@ impl<S: Store + ?Sized> Store for Box<S> {
     fn meta_put(&self, name: &Name, meta: &Meta) -> Result<()> {
         (**self).meta_put(name, meta)
     }
+}
+
+fn refused(msg: &str) -> anyhow::Error {
+    crate::Coded(crate::Code::Refused, msg.into()).into()
 }
 
 /// What one command or broker request has learnt from its store. It lives in the request's
@@ -234,7 +238,9 @@ impl<'a, S: Store> Guarded<'a, S> {
 
     fn writable(&self) -> Result<()> {
         if !self.caps()?.write {
-            bail!("this vault's backend is read-only; change values in the store itself");
+            return Err(refused(
+                "this vault's backend is read-only; change values in the store itself",
+            ));
         }
         Ok(())
     }
@@ -242,7 +248,9 @@ impl<'a, S: Store> Guarded<'a, S> {
     /// Agents never remove from a store that keeps no history to undo it with.
     pub fn may_delete(&self) -> Result<()> {
         if self.caller.is_agent() && !self.caps()?.history {
-            bail!("removing from this vault's store is for the user, not an agent");
+            return Err(refused(
+                "removing from this vault's store is for the user, not an agent",
+            ));
         }
         Ok(())
     }
@@ -252,7 +260,9 @@ impl<'a, S: Store> Guarded<'a, S> {
         self.writable()?;
         // the store may keep no earlier version to go back to
         if self.caller.is_agent() && !self.caps()?.history && self.taken(name)? {
-            bail!("replacing a value in this vault's store is for the user, not an agent");
+            return Err(refused(
+                "replacing a value in this vault's store is for the user, not an agent",
+            ));
         }
         self.store.put(&n, value)?;
         if self.cached()? {
@@ -287,7 +297,7 @@ impl<'a, S: Store> Guarded<'a, S> {
     pub fn meta_put(&self, name: &str, meta: &Meta) -> Result<()> {
         self.writable()?;
         if !self.caps()?.meta {
-            bail!("this vault's backend keeps no keywords, descriptions or hosts");
+            return Err(refused("this vault's backend keeps no keywords, descriptions or hosts"));
         }
         let n = Name::new(name)?;
         self.store.meta_put(&n, meta)?;

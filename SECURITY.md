@@ -101,7 +101,8 @@ What the manifest guarantees:
 - Holds the decrypted identity in memory only. The identity reaches the process over stdin, never through argv, environment variables or disk.
 - Core dumps are disabled (`RLIMIT_CORE=0`). Debugger attach is blocked with `PR_SET_DUMPABLE=0` on Linux and `PT_DENY_ATTACH` on macOS.
 - The TTL uses wall-clock time, so sleep doesn't extend it.
-- Each connection gets its own thread, with a 16 MiB request cap.
+- Each connection gets its own thread, with a 16 MiB request cap (a manifest to sign can be that large) and, on macOS and Linux, 5 seconds to send it.
+- On Windows the agent listens on a named pipe that only your user may open and that names your user as its owner; clients refuse a pipe owned by anyone else, since its name is predictable and another user could create it first.
 - **Sandboxed callers are refused.** Agent sandboxes can allow connections to sockets whose paths they cannot read. So the agent checks every caller:
   - on macOS, `sandbox_check_by_audit_token` on the connecting process's audit token, which unlike a pid cannot be reused;
   - on Linux, whether the peer has gained `NoNewPrivs`, or is in other mount, network or user namespaces, compared with the unlock agent itself.

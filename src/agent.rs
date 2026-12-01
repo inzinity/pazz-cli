@@ -119,10 +119,131 @@ fn secure_dirs(create: bool) -> Result<()> {
     Ok(())
 }
 
+/// The pipe's name is predictable, so another user could create it first; only ours may answer.
+#[cfg(windows)]
+mod pipe {
+    use anyhow::{Result, bail};
+    use interprocess::os::windows::security_descriptor::{
+        AsSecurityDescriptorExt, BorrowedSecurityDescriptor, SecurityDescriptor,
+    };
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+        fn GetTokenInformation(token: *mut c_void, class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
+        fn ConvertSidToStringSidW(sid: *mut c_void, out: *mut *mut u16) -> i32;
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl: *const u16,
+            revision: u32,
+            sd: *mut *mut c_void,
+            len: *mut u32,
+        ) -> i32;
+        fn GetSecurityInfo(
+            handle: *mut c_void,
+            kind: u32,
+            info: u32,
+            owner: *mut *mut c_void,
+            group: *mut *mut c_void,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            sd: *mut *mut c_void,
+        ) -> u32;
+        fn EqualSid(a: *mut c_void, b: *mut c_void) -> i32;
+    }
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn LocalFree(mem: *mut c_void) -> *mut c_void;
+    }
+
+    /// This process's `TOKEN_USER`, whose first field points at the user's SID inside it.
+    struct User(Vec<u64>);
+
+    impl User {
+        fn current() -> Result<User> {
+            const TOKEN_QUERY: u32 = 0x0008;
+            const TOKEN_USER: u32 = 1;
+            let mut token = null_mut();
+            if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+                bail!("cannot read this process's user");
+            }
+            let mut len = 0;
+            unsafe { GetTokenInformation(token, TOKEN_USER, null_mut(), 0, &mut len) };
+            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+            let ok = unsafe { GetTokenInformation(token, TOKEN_USER, buf.as_mut_ptr().cast(), len, &mut len) };
+            unsafe { CloseHandle(token) };
+            if ok == 0 {
+                bail!("cannot read this process's user");
+            }
+            Ok(User(buf))
+        }
+
+        fn sid(&self) -> *mut c_void {
+            unsafe { *self.0.as_ptr().cast::<*mut c_void>() }
+        }
+    }
+
+    /// Only this user may open the pipe, and it is the pipe's owner, which clients check.
+    pub fn security() -> Result<SecurityDescriptor> {
+        let user = User::current()?;
+        let mut text = null_mut();
+        if unsafe { ConvertSidToStringSidW(user.sid(), &mut text) } == 0 {
+            bail!("cannot read this process's user");
+        }
+        let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+        let sid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
+        unsafe { LocalFree(text.cast()) };
+        let sddl: Vec<u16> = format!("O:{sid}D:P(A;;GA;;;{sid})").encode_utf16().chain([0]).collect();
+        let mut sd = null_mut();
+        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, null_mut()) } == 0 {
+            bail!("cannot build the unlock agent's pipe security");
+        }
+        let owned = unsafe { BorrowedSecurityDescriptor::from_ptr(sd) }.to_owned_sd();
+        unsafe { LocalFree(sd) };
+        Ok(owned?)
+    }
+
+    /// Refuses a pipe owned by anyone but this user: someone else's pipe could hand back made-up
+    /// plaintext or collect what we send.
+    pub fn check_owner(conn: &interprocess::local_socket::Stream) -> Result<()> {
+        use std::os::windows::io::{AsHandle, AsRawHandle};
+        const SE_KERNEL_OBJECT: u32 = 6;
+        const OWNER_SECURITY_INFORMATION: u32 = 1;
+        let interprocess::local_socket::Stream::NamedPipe(p) = conn;
+        let handle = p.inner().as_handle().as_raw_handle();
+        let (mut owner, mut sd) = (null_mut(), null_mut());
+        let rc = unsafe {
+            GetSecurityInfo(
+                handle.cast(),
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sd,
+            )
+        };
+        if rc != 0 {
+            bail!("cannot tell who runs the unlock agent's pipe");
+        }
+        let ours = User::current().map(|u| unsafe { EqualSid(owner, u.sid()) } != 0);
+        unsafe { LocalFree(sd) };
+        if !ours? {
+            bail!("the unlock agent's pipe belongs to another user; refusing it");
+        }
+        Ok(())
+    }
+}
+
 fn call(req: &Req) -> Result<Resp> {
     #[cfg(unix)]
     secure_dirs(false).context("agent not running")?;
     let conn = Stream::connect(name()?).context("agent not running")?;
+    #[cfg(windows)]
+    pipe::check_owner(&conn)?;
     let mut conn = BufReader::new(conn);
     let mut line = serde_json::to_string(req)?;
     line.push('\n');
@@ -312,7 +433,13 @@ pub fn serve(ttl: Duration) -> Result<()> {
     #[cfg(unix)]
     let listener = std::os::unix::net::UnixListener::bind(sock_path())?;
     #[cfg(windows)]
-    let listener = ListenerOptions::new().name(name()?).create_sync()?;
+    let listener = {
+        use interprocess::os::windows::local_socket::ListenerOptionsExt;
+        ListenerOptions::new()
+            .name(name()?)
+            .security_descriptor(pipe::security()?)
+            .create_sync()?
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -339,26 +466,40 @@ pub fn serve(ttl: Duration) -> Result<()> {
     Ok(())
 }
 
-const MAX_REQUEST: u64 = 16 << 20;
+/// `sign` carries a whole manifest, which may be up to 16 MiB itself
+const MAX_REQUEST: usize = 16 << 20;
 
 #[cfg(unix)]
 type Conn = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 type Conn = Stream;
 
+#[cfg(unix)]
+fn read_request(conn: &mut Conn) -> Result<Zeroizing<String>> {
+    // callers send their request at once; a stalled one must not keep its thread forever
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    crate::broker::read_request(conn, deadline, MAX_REQUEST)
+}
+
+#[cfg(windows)]
+fn read_request(conn: &mut Conn) -> Result<Zeroizing<String>> {
+    let mut line = Zeroizing::new(String::new());
+    BufReader::new(conn.take(MAX_REQUEST as u64)).read_line(&mut line)?;
+    Ok(line)
+}
+
 fn handle(mut conn: Conn, identity: &x25519::Identity, deadline: SystemTime) -> Result<()> {
     #[cfg(unix)]
     if crate::peer::sandboxed(&conn) {
         // read the request first: closing with it unread makes Linux reset the connection, and the
         // caller would lose this answer and fall back to asking for a passphrase
-        let _ = BufReader::new((&mut conn).take(MAX_REQUEST)).read_line(&mut String::new());
+        let _ = read_request(&mut conn);
         conn.write_all(
             b"{\"ok\":false,\"err\":\"the unlocked key is not available inside a sandbox; start the agent with `pazz claude` or `pazz codex`\"}\n",
         )?;
         return Ok(());
     }
-    let mut line = String::new();
-    BufReader::new((&mut conn).take(MAX_REQUEST)).read_line(&mut line)?;
+    let line = read_request(&mut conn)?;
     let req: Req = serde_json::from_str(&line)?;
     let resp = match req.op.as_str() {
         "ping" => Resp {

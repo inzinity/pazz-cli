@@ -544,7 +544,7 @@ pub fn relay(socket: Option<PathBuf>) -> Result<()> {
         id += 1;
         // typed, not a generic JSON value: an `insert` value and the reply's values stay in buffers
         // that are wiped. The relay is the same binary as the client beside it, so it knows every field
-        let req = broker::read_request(&mut conn, Instant::now() + Duration::from_secs(5))
+        let req = broker::read_request(&mut conn, Instant::now() + Duration::from_secs(5), broker::MAX_REQUEST)
             .and_then(|l| Ok(serde_json::from_str::<broker::Req>(&l)?));
         let answer = match req {
             Ok(req) => {

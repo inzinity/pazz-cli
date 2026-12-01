@@ -357,9 +357,10 @@ fn outside_answer<T>(f: impl FnOnce() -> T) -> T {
 
 /// Reads one request line within an overall deadline, so a slow client cannot hold the broker.
 #[cfg(unix)]
-pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<Zeroizing<String>> {
-    // an `insert` carries a value: sized up front so no reallocation leaves a copy behind
-    let mut buf = Zeroizing::new(Vec::with_capacity(MAX_REQUEST + 4096));
+pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant, max: usize) -> Result<Zeroizing<String>> {
+    // an `insert` carries a value: sized up front so no reallocation leaves a copy behind. The
+    // unlock agent's larger requests carry only ciphertext or a manifest
+    let mut buf = Zeroizing::new(Vec::with_capacity(max.min(MAX_REQUEST) + 4096));
     let mut chunk = Zeroizing::new([0u8; 4096]);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -375,7 +376,7 @@ pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<Z
         if chunk[..n].contains(&b'\n') {
             break;
         }
-        if buf.len() > MAX_REQUEST {
+        if buf.len() > max {
             bail!("request too large");
         }
     }
@@ -389,7 +390,7 @@ pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<Z
 }
 
 #[cfg(unix)]
-const MAX_REQUEST: usize = 64 << 10;
+pub(crate) const MAX_REQUEST: usize = 64 << 10;
 /// What a client reads at most, as through a container's pipe: a broker refuses a larger reply.
 #[cfg(unix)]
 const MAX_RESPONSE: usize = 1 << 20;
@@ -411,7 +412,7 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
             "this broker serves another agent session; a process detached from it (`( cmd &)`, `nohup`, `setsid`) is refused too, so start a long-running command with the tool's own background mode"
         ))
     } else if policy.uids.is_empty() || policy.uids.contains(&uid) {
-        match read_request(&mut conn, Instant::now() + Duration::from_secs(5))
+        match read_request(&mut conn, Instant::now() + Duration::from_secs(5), MAX_REQUEST)
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
         {
             Ok(req) if req.op == "proxy" || req.op == "pg" => return proxy(conn, policy, &req.op),

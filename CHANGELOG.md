@@ -26,6 +26,11 @@ No release yet. What exists now:
 
 ### Agents
 - Sandbox grants (`pazz allow`, `request-access`) expire after 30 days instead of lasting until `allow rm`, so access an agent needed once doesn't stay open; `pazz allow ... --days N` or `--forever` sets another lifetime, and `allow ls` shows it. An expired grant is not applied, and the agent asks again in a dialog. Grants made before this get 30 days from the first run that sees them.
+- A placeholder works only through the `pazz run` it was issued to: the broker binds each token to the uid and process that received it and refuses it on any other tunnel, where any process that could reach the broker could use a leaked token while its run lasted.
+- The unlock agent drops a connection that hasn't sent its request within 5 seconds (macOS, Linux), instead of keeping a thread for it forever. On Windows its pipe is open to your user only, and pazz refuses to talk to an agent pipe another user created.
+- A session broker checks that the process whose ancestry it walked is still the one that connected, so a process outside the session can't pass by exiting and having its pid reused by one inside. On Linux without pidfds (before 5.3) a session broker now refuses every caller.
+- `pazz broker --confirm` follows the dialog's rules at the terminal: after a no it asks nothing for a minute, so an agent can't wear you down with prompts, and `a` allows those entries for the session (not offered for a protected environment).
+- A broker's reply is capped at 1 MiB, as a container's already was: a `run` whose secrets add up to more is refused with a hint to use `pazz run --only`, and a client no longer reads an answer of any size.
 - On Windows, the agent image is built from this binary's commit in the local repo even after that checkout has moved to another branch, instead of falling back to GitHub; it no longer picks up uncommitted edits in that checkout.
 - When that repo is gone, `pazz claude` / `pazz codex` on Windows say so before fetching from GitHub, and a failed fetch says a private repo can't be reached that way, instead of only "building failed".
 - `pazz claude` / `pazz codex` on Windows try podman before Docker, so a Docker Desktop that answers but can't build no longer wins; `pazz container` still tries Docker first, as it must use the engine running the dev container.
@@ -83,9 +88,10 @@ No release yet. What exists now:
 - Hosts and reach hosts a store gives are checked as `pazz tag` checks them, so whoever can write its metadata can't send a key to `*`. The built-in Vault/OpenBao client keeps reach hosts (`pazz_reach`), which a tag used to drop.
 
 ### Containers and deployments
+- `pazz needs` beside a deployment sidecar listed every secret in the folder as available, including ones `run` never exports because their variable name is denied (`LD_PRELOAD`); it now lists exactly what `run` gets.
+- A container's `pazz run` uses the project's `pazz.toml` only once you have accepted it with a direct `pazz run` on the host, as there: containers get tagged secrets as values, so a setting such as `PGHOST` written by a cloned repo or the agent could send them elsewhere.
 - `pazz deploy serve` without `--for` answered any uid that could reach its socket, and created the socket's directory without checking who owns it. It now answers only its own uid unless `--for` names others (pass the agent container's uid), and refuses a socket directory it doesn't own or that others can write, as `pazz broker` does.
 - A deployment's rollback protection reset on restart: any signed state since the token was made was accepted again, including one from before a later rotation. It now records the newest state it has used in its config directory and refuses older ones. A refreshing sidecar also checks the fetched manifest's size before reading it.
-- A container's `pazz run` uses the project's `pazz.toml` only once you have accepted it with a direct `pazz run` on the host, as there: containers get tagged secrets as values, so a setting such as `PGHOST` written by a cloned repo or the agent could send them elsewhere.
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.
 - A malformed request from the container, or a reply over the 1 MiB frame cap (many large values), now gets an error instead of ending `pazz container` (and locking the vault with `--lock-on-exit`); the relay skips stray frames rather than exit.
 - `pazz deploy add|ls|rm|serve|run`: machine keys that read one folder, read-only, trusting only the signers pinned in their token, expiring after 90 days by default, revoked by re-encryption.

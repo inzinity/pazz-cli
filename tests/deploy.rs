@@ -135,8 +135,12 @@ fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
     let e = seeded();
     let token = add(&e, "app-prod", "@prod");
     e.ok(&["--env", "prod", "tag", "api-key", "--host", "api.example.com"], None);
+    e.ok(&["--env", "prod", "insert", "ld-preload"], Some("/tmp/evil.so"));
     let m = machine(&e);
     let sock = m.rt.join("broker.sock");
+    let work = m.home.join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("pazz.toml"), "[needs]\ndb-url = \"\"\nld-preload = \"\"\n").unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"));
     c.args(["deploy", "serve", "--socket", sock.to_str().unwrap()])
         .env_clear()
@@ -157,7 +161,7 @@ fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
     let agent = |args: &[&str]| {
         let o = Command::new(env!("CARGO_BIN_EXE_pazz"))
             .args(args)
-            .current_dir("/")
+            .current_dir(&work)
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", "/nonexistent")
@@ -187,6 +191,11 @@ fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
         "{}",
         r.out
     );
+    // `needs` counts only what `run` would export
+    let r = agent(&["needs"]);
+    let line = |v: &str| r.out.lines().find(|l| l.contains(v)).unwrap_or_default().to_string();
+    assert!(line("DB_URL").contains("ok"), "{}{}", r.out, r.err);
+    assert!(line("LD_PRELOAD").contains("MISSING"), "{}{}", r.out, r.err);
     for args in [
         &["generate", "-q", "x"][..],
         &["insert", "x"],

@@ -93,10 +93,17 @@ pub struct Placeholder {
     pub pg_database: Option<String>,
 }
 
-/// The broker's tokens: each stands for one value and may only be sent to its host. They live as
-/// long as the `pazz run` they were issued to.
+/// Who a token was issued to: the uid and, where the kernel names it, the pid of the `pazz run`
+/// that asked; its port opens the tunnels from that same process.
+pub type Owner = (u32, Option<i32>);
+
+/// The broker's tokens: each stands for one value and may only be sent to its host, by the run it
+/// was issued to. They live as long as that `pazz run`.
 #[derive(Default)]
-pub struct Registry(Mutex<HashMap<String, (Zeroizing<String>, String)>>);
+pub struct Registry(Mutex<HashMap<String, Issued>>);
+
+/// Value, host, and the run it is for (none until bound).
+type Issued = (Zeroizing<String>, String, Option<Owner>);
 
 impl Registry {
     pub fn issue(&self, var: &str, value: Zeroizing<String>, host: &str) -> Result<Placeholder> {
@@ -116,7 +123,8 @@ impl Registry {
         } else {
             None
         };
-        m.insert(token.clone(), (value, host.to_string()));
+        // unusable until bound to the caller, before it learns the token
+        m.insert(token.clone(), (value, host.to_string(), None));
         Ok(Placeholder {
             var: var.to_string(),
             token,
@@ -125,10 +133,21 @@ impl Registry {
         })
     }
 
-    /// The value and host a token stands for, by the token itself.
-    pub fn lookup(&self, token: &str) -> Option<(Zeroizing<String>, String)> {
+    pub fn bind(&self, tokens: &[String], owner: Owner) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for t in tokens {
+            if let Some(e) = m.get_mut(t) {
+                e.2 = Some(owner);
+            }
+        }
+    }
+
+    /// The value and host a token stands for, by the token itself, for the caller it was issued to.
+    pub fn lookup(&self, token: &str, owner: Owner) -> Option<(Zeroizing<String>, String)> {
         let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        m.get(token).map(|(v, h)| (v.clone(), h.clone()))
+        m.get(token)
+            .filter(|(_, _, o)| *o == Some(owner))
+            .map(|(v, h, _)| (v.clone(), h.clone()))
     }
 
     pub fn revoke(&self, tokens: &[String]) {
@@ -140,7 +159,7 @@ impl Registry {
 
     /// The token a request carries: in its target, a header value or its Basic credentials.
     #[cfg(unix)]
-    fn find(&self, head: &Head) -> Option<(String, Zeroizing<String>, String)> {
+    fn find(&self, head: &Head, owner: Owner) -> Option<(String, Zeroizing<String>, String)> {
         let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut places: Vec<String> = vec![head.target.clone()];
         for (n, v) in &head.headers {
@@ -153,9 +172,9 @@ impl Registry {
         }
         // a database's token stands for a whole URL, never for an API key
         m.iter()
-            .filter(|(_, (v, _))| !crate::pg::is_url(v))
+            .filter(|(_, (v, _, o))| !crate::pg::is_url(v) && *o == Some(owner))
             .find(|(t, _)| places.iter().any(|p| p.contains(t.as_str())))
-            .map(|(t, (v, h))| (t.clone(), v.clone(), h.clone()))
+            .map(|(t, (v, h, _))| (t.clone(), v.clone(), h.clone()))
     }
 }
 
@@ -302,29 +321,35 @@ mod tests {
     #[test]
     fn only_tokens_this_broker_issued_are_accepted_until_revoked() {
         let reg = Registry::default();
+        let run: Owner = (501, Some(42));
         // a database's token is no good as an API key
         let db = reg
             .issue("DB", Zeroizing::new("postgres://u:pw@db.x/app".into()), "db.x")
             .unwrap();
+        reg.bind(std::slice::from_ref(&db.token), run);
         let as_api = format!("GET / HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n", db.token);
-        assert!(reg.find(&head(&as_api)).is_none());
+        assert!(reg.find(&head(&as_api), run).is_none());
         let p = reg
             .issue("API_KEY", Zeroizing::new("real".into()), "api.example.com")
             .unwrap();
         assert!(p.token.starts_with("pazz_") && p.token.len() == 69);
         assert!(
-            reg.find(&head("GET / HTTP/1.1\r\nAuthorization: Bearer pazz_00\r\n\r\n"))
+            reg.find(&head("GET / HTTP/1.1\r\nAuthorization: Bearer pazz_00\r\n\r\n"), run)
                 .is_none()
         );
         let h = head(&format!("GET / HTTP/1.1\r\nx-api-key: {}\r\n\r\n", p.token));
-        assert_eq!(reg.find(&h).unwrap().2, "api.example.com");
+        // not yet bound to the run it is for: no good to anyone
+        assert!(reg.find(&h, run).is_none());
+        reg.bind(std::slice::from_ref(&p.token), run);
+        assert_eq!(reg.find(&h, run).unwrap().2, "api.example.com");
+        assert!(reg.find(&h, (501, Some(43))).is_none());
         let basic = format!(
             "GET / HTTP/1.1\r\nAuthorization: Basic {}\r\n\r\n",
             STANDARD.encode(format!("{}:", p.token))
         );
-        assert!(reg.find(&head(&basic)).is_some());
+        assert!(reg.find(&head(&basic), run).is_some());
         reg.revoke(std::slice::from_ref(&p.token));
-        assert!(reg.find(&h).is_none());
+        assert!(reg.find(&h, run).is_none());
     }
 
     #[test]

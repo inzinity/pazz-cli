@@ -1,6 +1,6 @@
 # Architecture
 
-How pazz is put together, how secrets move, and where each security decision comes from. For the threat model and the exact list of controls, see [SECURITY.md](../SECURITY.md). For the agent launchers in detail, see [sandboxed-agents.md](sandboxed-agents.md).
+How pazz is put together, how secrets move, and where each security decision comes from. For the threat model and the exact list of controls, see [threat-model.md](spec/threat-model.md); for known limitations, [SECURITY.md](../SECURITY.md#known-limitations). For the agent launchers in detail, see [sandboxed-agents.md](sandboxed-agents.md).
 
 - [Goals, and how they're met](#goals-and-how-theyre-met)
 - [Components](#components)
@@ -13,6 +13,7 @@ How pazz is put together, how secrets move, and where each security decision com
 - [Backend vaults](#backend-vaults)
 - [Sync](#sync)
 - [Trust boundaries](#trust-boundaries)
+- [Target architecture](#target-architecture)
 - [Best practice, and where it comes from](#best-practice-and-where-it-comes-from) (and [the 2026 norm](agents-and-credentials-2026.md))
 - [References](#references)
 
@@ -111,7 +112,7 @@ This is the default git vault. A backend vault keeps values elsewhere ([Backend 
 
 - **Confidentiality** comes from age: X25519 recipients, ChaCha20-Poly1305.
 - **Integrity** comes from the manifest. It lists the SHA-256 of every entry and its metadata, of every file that decides who can read or sign and of the wrapped key, plus a version clock per device, the vault's id and an expiry, and is signed with a key derived from your age key.
-- **Trust changes are pinned.** Each machine pins a digest of the recipients and signers files and the root `.gitattributes` and `.pazz-protected`. A change from outside stops pazz until you review it with `pazz trust`.
+- **Trust changes are pinned.** Each machine pins a digest of the recipients and signers files and the root `.gitattributes`, `.identity.pub` and `.pazz-protected`. A change from outside stops pazz until you review it with `pazz trust`.
 - **What's visible:** names, directory layout, keywords, descriptions and sizes are plaintext to anyone with the repo. Values are not.
 
 ## Keys
@@ -121,7 +122,7 @@ flowchart TD
     pass["Your passphrase"] -- "scrypt (work factor 18)" --> wrapped[".identity.age"]
     wrapped -- "pazz unlock" --> key["age X25519 identity<br/>(in the unlock agent's memory only)"]
     key -- "decrypts" --> entries["*.age entries"]
-    key -- "SHA-256('pazz-sign-v1' ‖ key)" --> sign["Ed25519 signing key"]
+    key -- "SHA-256('pazz-sign-v1' ‖ 0x00 ‖ key)" --> sign["Ed25519 signing key"]
     sign -- "signs" --> manifest[".pazz-manifest.sig"]
 ```
 
@@ -275,6 +276,37 @@ The same secret changed differently on two machines is reported, never merged si
 | A folder vs. a deployment | age recipients per folder; no signing key; signers pinned in the token | reading other folders; changing the vault; a repo that signs in its own key |
 | Agent vs. other users' files | a separate OS user, with the broker (optional) | everything the kernel separates |
 | Values vs. an agent running unsandboxed as you | best-effort guards only | accidents and prompt injection, **not** a determined agent |
+
+## Target architecture
+
+pazz is being restructured, one step at a time, into a small audited core plus plugins. The core makes every decision; plugins answer narrow questions, and an answer is input the core validates, never a verdict. A plugin that fails, times out or answers out of turn stops the operation.
+
+```mermaid
+flowchart LR
+    subgraph core["Core (audited)"]
+        policy["Policy<br/>caller, scope, environments,<br/>protection, approvals, audit"]
+        broker["Broker<br/>pazz broker protocol v1"]
+    end
+    stores[("Stores<br/>age-git, Vault/OpenBao,<br/>helpers")]
+    sandboxes["Sandboxes<br/>Claude Code, Codex,<br/>container"]
+    injectors["Injectors<br/>env, HTTP and<br/>Postgres placeholders"]
+    agents["Agents<br/>claude, codex,<br/>any via PAZZ_BROKER"]
+    broker --> policy
+    policy -- "names, values" --> stores
+    policy -- "deny and allow sets" --> sandboxes
+    policy -- "released entries" --> injectors
+    policy -- "flags and settings to refuse" --> agents
+```
+
+| Spec | Covers |
+|---|---|
+| [threat-model.md](spec/threat-model.md) | assets, actors, boundaries, controls, the new core/plugin boundary |
+| [core-policy.md](spec/core-policy.md) | every decision the core owns, as tables |
+| [broker-protocol.md](spec/broker-protocol.md) | the broker's wire protocol today, and the proposed frozen v1 |
+| [plugin-protocol.md](spec/plugin-protocol.md) | the four seams, their traits and failure rules, and the step order |
+| [age-git-format.md](spec/age-git-format.md) | the git vault format, exactly |
+
+Status and step order: [spec/README.md](spec/README.md). Until a step lands, the sections above describe the code.
 
 ## Best practice, and where it comes from
 

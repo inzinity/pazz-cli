@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > Sandboxed sessions narrow what an agent can reach. They don't make agents trustworthy. Read [Use with care](../README.md#use-with-care) first.
 
-Not sure you need a sandbox? [Two ways to run an agent](../README.md#two-ways-to-run-an-agent) compares plain and sandboxed sessions.
+Not sure you need a sandbox? [Two ways to run an agent](usage.md#two-ways-to-run-an-agent) compares plain and sandboxed sessions.
 
 Related:
 - [architecture.md](architecture.md): how these sessions fit into the rest of pazz.

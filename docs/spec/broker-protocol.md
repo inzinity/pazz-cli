@@ -355,7 +355,7 @@ Out of scope for v1 (no change): one request per connection, JSON-lines, unix so
 | PG URL `parse`, `pct_decode` | vault value (semi-trusted) | `crates/pazz-pg/src/lib.rs:38-94` |
 | Container mounts JSON, `host_path` | engine output (semi-trusted) | `src/container.rs:185-227` |
 | Deploy token decode | sidecar env/file | `src/deploy.rs:216-235` |
-| Unlock agent `Req` decode, base64, `crypto::decrypt` | same-user process | `src/agent.rs:360-426` |
+| Unlock agent `Req` decode, base64, `crypto::decrypt` | same-user process | `src/agent.rs:525-591` |
 
 ### 2.4 Open questions
 
@@ -380,26 +380,26 @@ Separate process holding the decrypted vault identity for one vault; used by the
 
 | Platform | Endpoint | Protection |
 |---|---|---|
-| unix | `$XDG_RUNTIME_DIR/pazz/<vault>.sock`, else `/tmp/pazz-<uid>/pazz/<vault>.sock` (`src/agent.rs:35-40`) | base dir no group/world write, leaf dir 0700-equivalent, both owned by uid (`src/agent.rs:102-120`); socket 0600 (`src/agent.rs:319`); peers detected as sandboxed refused (`src/agent.rs:351-359`); **no uid check** (file perms only) |
-| Windows | named pipe, `interprocess` namespaced name `pazz-agent-<USERNAME>-<vault>` (`src/agent.rs:93-97`) | library default pipe security; **no sandbox/peer check**; no server identity check by clients. *Fixed in code (PR #44), untested on Windows (issue #43): the pipe's DACL admits only the user, who owns it, and clients refuse a pipe owned by anyone else (`agent::pipe`)* |
+| unix | `$XDG_RUNTIME_DIR/pazz/<vault>.sock`, else `/tmp/pazz-<uid>/pazz/<vault>.sock` (`src/agent.rs:37-42`) | base dir no group/world write, leaf dir 0700-equivalent, both owned by uid (`src/agent.rs:104-122`); socket 0600 (`src/agent.rs:469`); peers detected as sandboxed refused (`src/agent.rs:517-525`); **no uid check** (file perms only) |
+| Windows | named pipe, `interprocess` namespaced name `pazz-agent-<USERNAME>-<vault>` (`src/agent.rs:95-99`) | library default pipe security; **no sandbox/peer check**; no server identity check by clients. *Fixed in code (PR #44), untested on Windows (issue #43): the pipe's DACL admits only the user, who owns it, and clients refuse a pipe owned by anyone else (`agent::pipe`)* |
 
-Spawn: `pazz __agent <ttl secs> <vault>`, identity on stdin, own session/process group (`src/agent.rs:224-252`); hardened against core dumps/ptrace on unix (`src/agent.rs:285-297`). TTL on wall clock (`src/agent.rs:322-329`).
+Spawn: `pazz __agent <ttl secs> <vault>`, identity on stdin, own session/process group (`src/agent.rs:368-394`); hardened against core dumps/ptrace on unix (`src/agent.rs:427-439`). TTL on wall clock (`src/agent.rs:472-480`).
 
 ### 3.2 Framing
 
-One JSON line each way, one request per connection (`src/agent.rs:122-133`, `:360-430`). Request ≤16 MiB (`src/agent.rs:342`). **No read timeout**; thread per connection (`src/agent.rs:332-338`). *Fixed (PR #44) on unix: 5 s to send the request (`agent::read_request`).*
+One JSON line each way, one request per connection (`src/agent.rs:243-256`, `:525-595`). Request ≤16 MiB (`src/agent.rs:494`). **No read timeout**; thread per connection (`src/agent.rs:483-489`). *Fixed (PR #44) on unix: 5 s to send the request (`agent::read_request`).*
 
 ### 3.3 Messages
 
-`Req {op: string, data: string = ""}`, `Resp {ok: bool, data: string = "", err: string = ""}` (`src/agent.rs:17-31`).
+`Req {op: string, data: string = ""}`, `Resp {ok: bool, data: string = "", err: string = ""}` (`src/agent.rs:19-33`).
 
 | `op` | `data` in | `data` out | Notes |
 |---|---|---|---|
-| `ping` | — | seconds left | used for `is_unlocked`, `remaining`, `refusal` (`src/agent.rs:135-165`) |
-| `decrypt` | base64 (standard) age ciphertext | base64 plaintext | any ciphertext for this identity (`src/agent.rs:375-390`) |
-| `sign` | base64 message | base64 64-byte signature | message MUST start with `pazz-manifest-v1\0` (`src/manifest.rs:20`, `src/agent.rs:391-408`) |
-| `signer` | — | public signer key | `src/agent.rs:409-413` |
-| `lock` | — | `{"ok":true}` (written raw) | socket removed before reply, then process exits (`src/agent.rs:414-420`) |
+| `ping` | — | seconds left | used for `is_unlocked`, `remaining`, `refusal` (`src/agent.rs:258-297`) |
+| `decrypt` | base64 (standard) age ciphertext | base64 plaintext | any ciphertext for this identity (`src/agent.rs:540-555`) |
+| `sign` | base64 message | base64 64-byte signature | message MUST start with `pazz-manifest-v1\0` (`crates/pazz-store-age/src/manifest.rs:19`, `src/agent.rs:556-573`) |
+| `signer` | — | public signer key | `src/agent.rs:574-578` |
+| `lock` | — | `{"ok":true}` (written raw) | socket removed before reply, then process exits (`src/agent.rs:579-585`) |
 | other | — | `err: "unknown op"` | |
 
-Sandboxed peer: request read (to avoid RST), then fixed refusal line (`src/agent.rs:351-358`).
+Sandboxed peer: request read (to avoid RST), then fixed refusal line (`src/agent.rs:517-524`).

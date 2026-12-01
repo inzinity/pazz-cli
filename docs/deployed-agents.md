@@ -11,23 +11,12 @@ To see it run, [examples/chatbot](../examples/chatbot) deploys a web chatbot thi
 
 ```mermaid
 flowchart LR
-    subgraph you["Your machine"]
-        add["pazz deploy add app-prod --path @prod"]
+    add["You<br/>pazz deploy add"] -- "re-encrypt, sign" --> repo[("Vault repo")]
+    repo -- "read-only clone" --> checkout
+    subgraph pod["The deployment: pod, VM or CI runner"]
+        checkout[("Checkout<br/>PAZZ_DIR")] --> serve["Sidecar<br/>pazz deploy serve"]
+        agent["Agent container<br/>no key, no vault"] -- "PAZZ_BROKER socket" --> serve
     end
-    repo[("Vault repo<br/>(git)")]
-    subgraph pod["The deployment (pod, VM, CI runner)"]
-        checkout[("Read-only checkout<br/>PAZZ_DIR")]
-        subgraph side["Sidecar"]
-            serve["pazz deploy serve<br/>machine key from PAZZ_DEPLOY"]
-        end
-        subgraph app["Agent container"]
-            agent["Agent: pazz run -- …<br/>PAZZ_BROKER=/run/pazz/broker.sock<br/>no key, no vault"]
-        end
-    end
-    add -- "re-encrypts the folder to the<br/>machine key; you sign" --> repo
-    repo -- "git clone (read-only)" --> checkout
-    checkout --> serve
-    agent -- "shared socket" --> serve
 ```
 
 1. **`pazz deploy add`** (on your machine) creates a machine key and adds it as a recipient of **one folder**, then re-encrypts that folder. You sign the change; the machine key never can. You get a **token**: the machine key, the folder, and the signer keys the deployment will trust.

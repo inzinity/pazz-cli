@@ -53,21 +53,27 @@ pazz container --allow-protected prod   # prod while serving: run only, each rel
 
 ```mermaid
 sequenceDiagram
-    participant H as pazz container (your machine)
+    autonumber
+    participant H as pazz container<br/>(your machine)
     participant E as docker / podman
-    participant R as pazz relay (in the container)
-    participant A as Agent or command (in the container)
-    H->>E: find the dev container for this folder (devcontainer.local_folder label)
-    H->>E: read its bind mounts (/workspaces/app → ~/Projects/myapp)
-    H->>E: exec -i <container> pazz relay
-    E->>R: start, listen on /tmp/pazz-relay/broker.sock
-    A->>R: pazz run -- npm test   (cwd /workspaces/app)
+    participant R as pazz relay<br/>(in the container)
+    participant A as Agent or command<br/>(in the container)
+    H->>E: find the dev container
+    H->>E: exec pazz relay
+    E->>R: start
+    A->>R: pazz run -- npm test
     R->>H: request, over the exec pipe
-    H->>H: map /workspaces/app → ~/Projects/myapp, apply the broker rules
-    H-->>R: this scope's values (never prod, never other projects)
-    R-->>A: values, into npm test's environment only
-    Note over H,R: container stops → exec ends → pazz container stops and re-locks the vault if it unlocked it
+    H->>H: map paths, apply the rules
+    H-->>R: this scope's values
+    R-->>A: values, into npm test only
 ```
+
+- **1.** By its `devcontainer.local_folder` label; its bind mounts give the path mapping (`/workspaces/app` → `~/Projects/myapp`).
+- **3.** Listening on `/tmp/pazz-relay/broker.sock` inside the container.
+- **6.** `/workspaces/app` becomes `~/Projects/myapp`, then the same broker rules apply as on the host.
+- **7.** Never prod, never other projects.
+
+When the container stops, the exec ends, `pazz container` stops, and the vault is locked again if it unlocked it.
 
 - **One transport for every host.** Requests travel over the container engine's own `exec` pipe, so no socket has to cross the VM that Docker Desktop and podman use on macOS and Windows.
 - **Same rules as everywhere else.** The host side is the broker used by `pazz claude`, `pazz codex` and `pazz broker`:

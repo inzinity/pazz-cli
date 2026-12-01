@@ -204,6 +204,11 @@ impl Sandbox for Claude {
         )
     }
 
+    /// `failIfUnavailable` makes Claude Code end the session itself
+    fn probe(&self, _plan: &Plan) -> Result<Option<Command>> {
+        Ok(None)
+    }
+
     fn launch(&self, plan: &Plan, args: &[String]) -> Result<Launch> {
         let config = serde_json::to_vec_pretty(&settings(plan))?;
         let mut c = Command::new("claude");

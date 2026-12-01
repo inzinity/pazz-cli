@@ -158,6 +158,7 @@ pub const COMMANDS: &[Command] = &[
     human("env protect"),
     human("env unprotect"),
     human("vault add"),
+    human("vault pin"),
     human("vault rm"),
     human("trust"),
     human("trust resign"),

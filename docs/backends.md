@@ -55,6 +55,8 @@ pazz bind team ~/Clients/acme/api
 pazz vault add work --backend /usr/local/bin/pazz-backend-mystore --backend-arg https://secrets.internal
 ```
 
+`vault add` records the helper file's sha256, and pazz checks it before every run of the helper: a helper that changed since (an upgrade, or someone else's edit) is refused. Review the new version, then trust it with `pazz vault pin work`. The pin covers the helper file only, not its interpreter or what it imports. The built-in `vault` client needs no pin.
+
 ## Using it
 
 Nothing changes in day-to-day use. In a directory bound to the vault:
@@ -77,7 +79,7 @@ On Windows, a helper that isn't an `.exe` (such as the Python helpers in `contri
 
 | Request | Response |
 |---|---|
-| `{"op":"hello"}` | `{"version":1,"write":true,"meta":true,"private_paths":["~/.mystore-token"],"private_env":["MYSTORE_TOKEN"]}` |
+| `{"op":"hello"}` | `{"version":1,"write":true,"meta":true,"private_paths":["~/.mystore-token"],"private_env":["MYSTORE_TOKEN"],"kind":"store"}` (`kind` is optional; anything but `store` is refused) |
 | `{"op":"list"}` | `{"paths":["acme/api/db-url","acme/api/@prod/db-url"]}` |
 | `{"op":"get","paths":["acme/api/db-url"]}` | `{"values":{"acme/api/db-url":"postgres://…"}}` (leave out paths that don't exist) |
 | `{"op":"put","path":"…","value":"…"}` | `{}` |
@@ -100,7 +102,7 @@ On Windows, a helper that isn't an `.exe` (such as the Python helpers in `contri
 - **The store is trusted for values and their integrity.** pazz's signed manifest, recipient lists and rollback checks belong to its git vault; a backend vault relies on the store's access control and versioning instead. Whoever can write to the store's path can change what pazz hands to commands.
 - **Agents can read and add, not destroy.** Through pazz an agent can use, create and tag secrets in the store, but not remove, move or overwrite one: the store may keep no earlier version to go back to. Those are yours.
 - **Agents still never reach the store.** In a sandboxed session the broker runs the helper or the built-in client outside the sandbox; the sandbox denies pazz's config, which names the backend. Scopes, protected environments, placeholders and approvals are enforced by pazz exactly as for a git vault.
-- **The helper runs as you.** It is configured by a human only (`vault add` is refused to agents) and receives values on stdout. Keep it, and the store's token, as private as the store itself.
+- **The helper runs as you.** It is configured by a human only (`vault add` and `vault pin` are refused to agents) and receives values on stdout; a changed helper file isn't run until you pin it again. Keep it, and the store's token, as private as the store itself.
 - **Plain `http://` is only accepted for a dev server on this machine** (`127.0.0.1`, `localhost`, `[::1]`); anything else must be `https://`, verified against Mozilla's root store.
 
 ## Verify it yourself

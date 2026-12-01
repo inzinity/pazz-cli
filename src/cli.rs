@@ -444,6 +444,7 @@ impl Cmd {
             Cmd::Doctor => "doctor",
             Cmd::Vault { cmd } => match cmd {
                 VaultCmd::Add { .. } => "vault add",
+                VaultCmd::Pin { .. } => "vault pin",
                 VaultCmd::Ls => "vault ls",
                 VaultCmd::Rm { .. } => "vault rm",
             },
@@ -741,6 +742,8 @@ pub enum VaultCmd {
         #[arg(long = "backend-arg", requires = "backend")]
         backend_args: Vec<String>,
     },
+    /// Trust a vault's backend helper as it is now, after you have reviewed a change to it
+    Pin { name: String },
     /// Vaults and where they are stored
     Ls,
     /// Forget a vault (its repo and identity files are left in place)

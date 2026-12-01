@@ -48,7 +48,7 @@ Not seams (one implementation, stays core or CLI): env injection and output mask
 | age-git (default) | `crates/pazz-store-age` (`lib.rs`, `crypto.rs`, `manifest.rs`, `trust.rs`, `git.rs`); its key through `Keys` from `src/store/mod.rs` (`VaultKeys`), the unlock agent `src/agent.rs` | in-process; values bytes; signed manifest, trust pin, history, sync |
 | Routing to a backend | `src/store/mod.rs` (`guarded`, and `exists`, `is_dir`, `disk_entries`, `manifest`, `pin_matches`, `check_pin`, `vault_protected`, `remove_dir`) | `guarded` picks the `Store`; the rest branch on `on_backend` where a git vault has something a store doesn't |
 | Helper runner | `crates/pazz-store-helper/src/lib.rs:142-223` (`call_with`) | one process per request, process group / job object `:57-140`, Windows `py.exe` `:93-115` |
-| Protocol v1 handshake | `crates/pazz-store-helper/src/lib.rs:225-231` (`hello`), `Caps` `crates/pazz-core/src/store.rs:11-28` | `version != 1` is an error |
+| Protocol v1 handshake | `crates/pazz-store-helper/src/lib.rs` (`hello`), `Caps` `crates/pazz-core/src/store.rs:11-28` | `version != 1` is an error; so is a `kind` other than `store` |
 | Per-request cache | `crates/pazz-core/src/store.rs:66-76` (`Cache`), held by the context (`src/ctx.rs`) | |
 | Name validation of `list` | `crates/pazz-core/src/store.rs:111-130` (`Guarded::names`) | invalid names dropped |
 | Only-asked-for values | `crates/pazz-core/src/store.rs:184-191` | |
@@ -58,6 +58,7 @@ Not seams (one implementation, stays core or CLI): env injection and output mask
 | Helpers | `contrib/backends/pazz-backend-{1password,himitsu,dir}` | Python, stdlib only |
 | Config | `src/vault.rs:64-68` (`VaultCfg.backend`), `crates/pazz-store-helper/src/lib.rs:25-31` (`Backend{command,args}`) | `command = "vault"` means built-in |
 | Path resolution | `crates/pazz-store-helper/src/lib.rs:33-54` | absolute, canonicalised at `vault add`; never a `PATH` lookup at call time `:146-151` |
+| Hash pin | `crates/pazz-store-helper/src/lib.rs` (`Backend.sha256`, `sha256`, checked in `call_with`); `vault add` and `vault pin` in `src/admin.rs` | step 11, see 6.2 |
 | Sandbox denies | `crates/pazz-store-helper/src/lib.rs:233-248` (`private`), used `src/launch.rs:74-104,1041-1047` | |
 
 ### 1.2 Trait
@@ -111,6 +112,7 @@ Frozen as documented in `docs/backends.md#writing-a-helper`. Existing helpers MU
 | stderr | max 64 KiB; last line only, passed through `guard::clean`, shown to the human or broker log, **never** in a response to an agent |
 | Deadline | 120 s, then the whole group is killed |
 | Leftover children | 2 s grace after exit, then group killed |
+| Pin | the helper file's sha256 must match `sha256` in config before each run (6.2) |
 | Failure | non-zero exit, or stdout not JSON, or required field missing |
 
 **Messages** (JSON Schema-ish; `?` = optional, unknown fields MUST be ignored by both sides):
@@ -137,7 +139,7 @@ Meta = {keywords?:[string], description?:string, hosts?:[string],
 Versioning:
 
 - `version` stays `1` while changes are additive and optional. A breaking change bumps to `2`; pazz then sends `PAZZ_BACKEND_PROTOCOL=2` only to helpers whose `hello` said `version:2`, and keeps speaking 1 to the rest.
-- `kind` is the only generalisation adopted now: it reserves the envelope for other plugin kinds (`issuer`, later). A helper answering a `kind` pazz didn't ask for is refused.
+- `kind` is the only generalisation adopted now: it reserves the envelope for other plugin kinds (`issuer`, later). A helper answering a `kind` pazz didn't ask for is refused. *Done (step 11): absent or `"store"` is accepted, anything else (including a non-string) refused: "the backend is a … plugin, not a store".*
 
 ### 1.4 MUST NOT
 
@@ -163,7 +165,7 @@ Accepted trust (documented in `docs/backends.md#what-changes-in-the-security-mod
 
 | Failure | Result |
 |---|---|
-| `hello` fails, wrong version | every command on that vault errors; `pazz claude`/`codex` refuse to start (private paths unknown) `src/launch.rs:81-86` |
+| `hello` fails, wrong version or kind, helper hash mismatch or no pin | every command on that vault errors; `pazz claude`/`codex` refuse to start (private paths unknown) `src/launch.rs:81-86` |
 | `list` fails | error, never "empty vault" (`tests/backend.rs:128`) |
 | `get` fails | operation stops; no partial release |
 | `meta-get` fails / malformed | release, tag, write-back stop |
@@ -373,12 +375,14 @@ Minting short-lived credentials (AWS STS, Vault dynamic DB creds) is a **later**
 [vaults.team.backend]
 command = "/opt/pazz/pazz-backend-1password"   # absolute, as today
 args    = ["map=acme/api=Engineering"]
-sha256  = "9f2c…"                              # NEW: set by `vault add`
+sha256  = "9f2c…"                              # NEW: set by `vault add`, renewed by `vault pin`
 ```
 
-- `vault add` MUST record `sha256` of the helper file. Before each spawn pazz MUST hash the file and refuse on mismatch: `backend helper for vault team changed since it was added; review it, then run pazz vault add team --backend … again`.
-- Missing `sha256` (configs from before this change): pazz SHOULD record it on the next human-run command and warn once; MUST NOT record it from an agent session or a broker.
+- `vault add` MUST record `sha256` of the helper file. Before each spawn pazz MUST hash the file and refuse on mismatch: `backend helper /opt/pazz/pazz-backend-1password for vault team changed since it was pinned; review it, then run pazz vault pin team`.
+- `pazz vault pin NAME` (human-only, like `vault add`) re-hashes the configured helper and records it; command and args are unchanged. This is the step after a deliberate upgrade, so `vault rm` + `vault add` (which drops the vault's bindings) is never needed for it.
+- Missing `sha256` (configs from before this change) is refused like a mismatch, with the same `vault pin` fix: nothing is recorded silently, so no command, human or agent, pins a helper nobody looked at. *Decided (step 11): simpler than the drafted "record on the next human-run command and warn once", and pazz has no released configs to migrate.*
 - `command = "vault"` (built-in) has no hash.
+- The file is hashed, then run by path: a swap between the two isn't caught. Whoever can write the helper file can already change what it does before `vault add`; the pin catches a change after review (an upgrade, a tampered install), not a race by a local writer.
 - Limitation: the hash covers the helper file, not its interpreter (`#!/usr/bin/env python3`) or what it imports. See open questions.
 
 ### 6.3 Selection
@@ -451,7 +455,7 @@ Each suite is a parametrised test target in the workspace (`pazz-conformance`, d
 | S17 | `private_paths`/`private_env` denied in a session | `tests/backend.rs:192` |
 | S18 | agent cannot delete, move, or overwrite (incl. other case) | `tests/backend.rs:154,225,237` |
 | S19 | invalid `hosts`/`reach` from the store refused (core, after fix) | *fixed (PR #39)*, `tests/backend.rs` |
-| S20 | helper path not absolute / hash mismatch refused | `tests/backend.rs:163` (path) |
+| S20 | helper path not absolute / hash mismatch refused | `tests/backend.rs:163` (path); *hash: done (step 11)* |
 
 **Sandbox** (end to end with a fake agent binary, as `tests/launch.rs` does):
 
@@ -556,7 +560,7 @@ Each step is one PR; `scripts/ci.sh` and the e2e scripts touching that area stay
 | 8 | *Done: `crates/pazz-store-helper` (the protocol v1 runner with its process rules and the built-in Vault/OpenBao client, as `Helper`) and `crates/pazz-store-age` (crypto, manifest, trust, the vault's git, `AgeGit` as a `Store`). `AgeGit` owns the manifest cache and vault lock that were on the context; it gets its key through a `Keys` trait the bin implements (local key, unlock agent, passphrase), so the crate never prompts. Sync, history and trust stay functions on `AgeGit`, not the trait. The unlock agent and autosync stay in the bin (8.2). `pazz-store-helper` depends on `pazz-proxy` for its HTTP client (open question 8). `fast-kdf` is forwarded to `pazz-store-age`; the bin keeps its own `release_builds_use_the_full_work_factor` test against the store it links.* Extract `pazz-store-helper`, then `pazz-store-age` | S*, `e2e-backend.sh`, `e2e-sync.sh`, `interop.rs` |
 | 9 | *Done: `crates/pazz-broker` holds `Policy`, `answer` (and the deployment's `answer_fixed`), `release`, approvals with the quiet period and session allow-list, the socket server (`serve_connections`, request framing, peer uid, session binding, `peer.rs`), tunnel dispatch to the relays and the request log. It depends on core, proxy and pg only; what it needs from the bin is two traits: `Host` (open a request's vault, a directory's scope, the deployment still valid, `pazz.toml` reviewed, the value and approval dialogs, grants) and `Vault` (one request's reads and writes, as the CLI does them). The bin implements both (`broker::Cli`, `Ctx`). Pure helpers both sides use moved to core (`env_name`, `select`, `dialog_text`, `random_value`, `check_meta`, `Meta::warnings`/`describe`/`matches`). `pazz broker`'s start-up, the client, `pazz container`/`pazz relay` and the deployment sidecar stay in the bin: they are transports and launchers that call into the crate. No protocol change.* Extract `pazz-broker` | `tests/broker.rs`, `tests/audit.rs` |
 | 10 | *Done: `pazz_core::agent` (`Agent`, `Sandbox`, `Plan`, `Finding`, `check_args`), `crates/pazz-agent-claude` and `crates/pazz-agent-codex` (each the adapter and its native sandbox, as 8.1 says: one config per agent), `crates/pazz-sandbox-container` (engine, mounts, exec pipe, relay, Windows' agent container). Policy stays in core and bin: what goes into the plan, refusing flags and project settings, asking. Golden files in each agent crate pin the rendered Claude Code settings and Codex overrides byte for byte against what the bin produced before the move. Differences from the traits drafted in 2.2 and 4.2 are noted there.* `Agent` + `Sandbox` traits in `launch.rs`; then `pazz-agent-claude`, `pazz-agent-codex`, `pazz-sandbox-container` | X*, A*, `e2e-agents.sh`, `e2e-container.sh/.ps1` |
-| 11 | Helper `sha256` pinning; `hello.kind` accepted | S20, docs/backends.md update |
+| 11 | *Done: `Backend.sha256`, recorded by `vault add`, checked before every run of a helper, renewed by `vault pin` (6.2); a configuration without a pin is refused, not pinned silently. `hello.kind` absent or `store` accepted, any other refused (1.3).* Helper `sha256` pinning; `hello.kind` accepted | S20, docs/backends.md update |
 
 Steps 7–9 are independent of 10 once 6 lands.
 

@@ -40,10 +40,14 @@ pub struct Config {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Grant {
     pub path: String,
-    /// `host` or `tls-compat`
+    /// `host`, `tls-compat` or `local-ports`
     pub kind: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub value: String,
+    /// Last day it applies (`YYYY-MM-DD`), or `never`. Empty only in grants made before expiry
+    /// existed, until the first run that sees them dates them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expires: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

@@ -955,7 +955,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         (Vec::new(), false)
     };
     let grants = if kind == Kind::Claude {
-        grants::for_project(&vault::load()?, &vault::project_of(&project))
+        grants::for_project(&grants::load()?, &vault::project_of(&project))
     } else {
         Grants::default()
     };
@@ -1175,7 +1175,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         if kind != Kind::Claude || args.iter().any(|a| a == "-p" || a == "--print") {
             break code;
         }
-        let now = grants::for_project(&vault::load()?, &main);
+        let now = grants::for_project(&grants::load()?, &main);
         let what = added(&grants, &now);
         args = resume(&rest);
         let again = format!("`pazz claude -- {}`", args[rest.len()..].join(" "));

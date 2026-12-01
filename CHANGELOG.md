@@ -25,6 +25,7 @@ No release yet. What exists now:
 - Vaults in another store work on native Windows: the built-in Vault/OpenBao client, and helpers, with a script helper such as the Himitsu one run through the Python launcher and stopped together with whatever it starts.
 
 ### Agents
+- Sandbox grants (`pazz allow`, `request-access`) expire after 30 days instead of lasting until `allow rm`, so access an agent needed once doesn't stay open; `pazz allow ... --days N` or `--forever` sets another lifetime, and `allow ls` shows it. An expired grant is not applied, and the agent asks again in a dialog. Grants made before this get 30 days from the first run that sees them.
 - On Windows, the agent image is built from this binary's commit in the local repo even after that checkout has moved to another branch, instead of falling back to GitHub; it no longer picks up uncommitted edits in that checkout.
 - When that repo is gone, `pazz claude` / `pazz codex` on Windows say so before fetching from GitHub, and a failed fetch says a private repo can't be reached that way, instead of only "building failed".
 - `pazz claude` / `pazz codex` on Windows try podman before Docker, so a Docker Desktop that answers but can't build no longer wins; `pazz container` still tries Docker first, as it must use the engine running the dev container.

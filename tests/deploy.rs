@@ -207,7 +207,7 @@ fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
             .success()
     );
     let r = agent(&["run", "--", "true"]);
-    assert!(!r.ok && r.err.contains("rolled back"), "{}", r.err);
+    assert!(!r.ok && r.err.contains("rollback"), "{}", r.err);
     let _ = sidecar.kill();
     let o = sidecar.wait_with_output().unwrap();
     let log = String::from_utf8_lossy(&o.stderr);
@@ -516,4 +516,70 @@ fn a_refreshing_sidecar_serves_rotated_values_but_never_an_older_or_unsigned_sta
         log.contains("serving the vault repo as it is now") && log.contains("rolled back"),
         "{log}"
     );
+}
+
+#[test]
+fn a_restarted_deployment_refuses_a_state_older_than_one_it_already_used() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&m.vault)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    // rotated after the token was made; the deployment uses the new state once
+    e.ok(&["--env", "prod", "insert", "-f", "db-url"], Some("prod-db-2"));
+    git(&["pull", "-q"]);
+    assert!(on(&m, &token, &["deploy", "run", "--", "true"], &[]).ok);
+    // whoever can push serves the pre-rotation state, which is still newer than the token
+    git(&["reset", "-q", "--hard", "HEAD~1"]);
+    let r = on(&m, &token, &["deploy", "run", "--", "true"], &[]);
+    assert!(!r.ok && r.err.contains("rollback"), "{} {}", r.out, r.err);
+}
+
+#[test]
+fn a_sidecar_answers_only_its_own_uid_unless_told_otherwise_and_needs_a_private_socket_dir() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    let serve = |sock: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_pazz"))
+            .args(["deploy", "serve", "--socket", sock.to_str().unwrap()])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", &m.home)
+            .env("XDG_RUNTIME_DIR", &m.rt)
+            .env("PAZZ_DIR", &m.vault)
+            .env("PAZZ_DEPLOY_FILE", &token)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    // a directory others can write: someone could swap the socket
+    use std::os::unix::fs::PermissionsExt;
+    let open = m.rt.join("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let o = serve(&open.join("broker.sock")).wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("not writable by others"), "{err}");
+    // without --for it serves only the uid it runs as
+    let sock = m.rt.join("s").join("broker.sock");
+    let mut sidecar = serve(&sock);
+    let t = Instant::now();
+    while !sock.exists() {
+        assert!(t.elapsed() < Duration::from_secs(10), "sidecar did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = sidecar.kill();
+    let log = String::from_utf8_lossy(&sidecar.wait_with_output().unwrap().stderr).to_string();
+    let me = unsafe { libc::getuid() };
+    assert!(log.contains(&format!("for uid [{me}]")), "{log}");
 }

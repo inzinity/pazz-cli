@@ -52,7 +52,7 @@ up)
   "$E" run -d --name chatbot-sidecar \
     -v "$D/bin":/opt/pazz:ro -v "$D/home/.pazz-store":/vault:ro -v "$D/secret":/secrets:ro \
     -v chatbot-sock:/run/pazz -e PAZZ_DIR=/vault -e PAZZ_DEPLOY_FILE=/secrets/token \
-    docker.io/library/debian:bookworm-slim /opt/pazz/pazz deploy serve --socket /run/pazz/broker.sock >/dev/null
+    docker.io/library/debian:bookworm-slim /opt/pazz/pazz deploy serve --socket /run/pazz/broker.sock --for 1000 >/dev/null
   "$E" run -d --name chatbot --user 1000:1000 -p "127.0.0.1:$PORT:8080" \
     -v "$D/bin":/opt/pazz:ro -v "$HERE/bot":/bot:ro -v chatbot-sock:/run/pazz \
     -e PAZZ_BROKER=/run/pazz/broker.sock -e PATH=/opt/pazz:/usr/local/bin:/usr/bin:/bin \

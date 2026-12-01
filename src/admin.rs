@@ -192,6 +192,9 @@ pub fn status() -> Result<()> {
         } else {
             println!("{state}");
         }
+        if !backend && let Some(w) = manifest::load().ok().as_ref().and_then(manifest::expiry_warning) {
+            eprintln!("warning: {w}");
+        }
     }
     let files = crate::settings::dotenv_files(&vault::project_of(&vault::cwd()?));
     if !files.is_empty() {
@@ -318,7 +321,7 @@ pub fn init(
             // the vault; the fingerprint from a machine you trust settles who is meant to be there
             let found = store::fingerprint();
             match &fingerprint {
-                Some(want) if !store::same_fingerprint(want, &found) => {
+                Some(want) if !store::fingerprint_matches(want) => {
                     bail!(
                         "this vault's signers and readers don't match the fingerprint you gave (it has {found}); not using it. Check `pazz trust fingerprint` on your other machine, and who can push to the remote"
                     );
@@ -681,6 +684,7 @@ pub fn sync_one(prefer: Option<Side>) -> Result<()> {
         None => bail!("the remote no longer has a signed manifest (tampered?). Not syncing"),
     };
     manifest::check_not_rolled_back(&remote)?;
+    manifest::check_vault(&remote)?;
     let mb = git_out(&["merge-base", "HEAD", "@{u}"]).context("local and remote history are unrelated")?;
     let base = manifest_at(mb.trim())?.unwrap_or_default();
     let expected = match manifest::expected_after_sync(&base, &local, &remote) {
@@ -728,6 +732,19 @@ pub fn sync_one(prefer: Option<Side>) -> Result<()> {
             "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review with `pazz git log -p @{{u}}`, then `pazz trust` if expected"
         )));
     }
+    // the pin doesn't cover the wrapped key, and the merge below would sign whatever is on disk:
+    // each trust file must be as one side signed it
+    let signed: Vec<_> = [&local.trust, &remote.trust].into_iter().flatten().collect();
+    if !signed.is_empty()
+        && let Some((k, _)) = store::trust_map()
+            .into_iter()
+            .find(|(k, v)| !signed.iter().any(|t| t.get(k) == Some(v)))
+    {
+        return Err(restore(anyhow::anyhow!(
+            "the remote changes {} without the vault's signature. Nothing was changed",
+            guard::clean(&k)
+        )));
+    }
     let mut disk = std::collections::BTreeMap::new();
     for p in store::disk_entries("") {
         let h = store::entry_hash_on_disk(&p).map_err(restore)?;
@@ -749,13 +766,25 @@ pub fn sync_one(prefer: Option<Side>) -> Result<()> {
             diff.join(", ")
         )));
     }
-    let current = manifest::load().ok().is_some_and(|m| {
+    let on_disk = manifest::load().ok();
+    let current = on_disk.as_ref().is_some_and(|m| {
         m.entries == expected && manifest::covers(&m.clock, &manifest::merge_clocks(&local.clock, &remote.clock))
     });
-    if !current {
+    // keeps the vault fresh for deployments with no one re-signing by hand: autosync runs this.
+    // Only with the key at hand, so a locked machine still syncs
+    let renew = on_disk.as_ref().is_none_or(manifest::needs_renewal) && agent::is_unlocked();
+    if !current || renew {
         let merged = manifest::Manifest {
             clock: manifest::merge_clocks(&local.clock, &remote.clock),
             entries: expected,
+            vault: remote.vault.clone().or(local.vault.clone()),
+            // a window set on one side is a change like an entry: the side that moved on keeps it
+            window: if manifest::covers(&remote.clock, &local.clock) {
+                remote.window.or(local.window)
+            } else {
+                local.window.or(remote.window)
+            },
+            ..Default::default()
         };
         manifest::invalidate();
         manifest::seal(merged)
@@ -765,8 +794,12 @@ pub fn sync_one(prefer: Option<Side>) -> Result<()> {
     }
     manifest::ack(&remote.clock)?;
     git_out(&["push", "-q"])?;
-    manifest::ack(&manifest::load()?.clock)?;
-    report_incoming(&local.entries, &manifest::load()?.entries);
+    let now = manifest::load()?;
+    manifest::ack(&now.clock)?;
+    report_incoming(&local.entries, &now.entries);
+    if let Some(w) = manifest::expiry_warning(&now) {
+        eprintln!("[pazz] {w}");
+    }
     Ok(())
 }
 
@@ -825,19 +858,73 @@ pub fn verify() -> Result<()> {
 pub fn trust(yes: bool) -> Result<()> {
     guard::require_human("trust")?;
     let diff = store::trust_diff();
-    if diff.is_empty() && store::pin_matches() {
-        eprintln!("nothing changed since you last trusted this vault");
+    let changed = !diff.is_empty() || !store::pin_matches();
+    if changed {
+        println!("Changes to who can read or sign vault {}:", vault::current().name);
+        for l in &diff {
+            println!("  {l}");
+        }
+        if !yes && !crate::ops::confirm("Trust these changes?")? {
+            bail!("not trusted (review, then run `pazz trust` in a terminal or with --yes)");
+        }
+        store::set_pin()?;
+        eprintln!("trusted");
+    }
+    // files the manifest doesn't sign as they are now: changed by hand, or without the key
+    let signed = manifest::load_for_reseal()
+        .ok()
+        .and_then(|m| m.trust)
+        .unwrap_or_default();
+    let now = store::trust_map();
+    let unsigned: std::collections::BTreeSet<&String> = if signed.is_empty() {
+        Default::default()
+    } else {
+        signed
+            .keys()
+            .chain(now.keys())
+            .filter(|k| signed.get(*k) != now.get(*k))
+            .collect()
+    };
+    if unsigned.is_empty() {
+        if !changed {
+            eprintln!("nothing changed since you last trusted this vault");
+        }
         return Ok(());
     }
-    println!("Changes to who can read or sign vault {}:", vault::current().name);
-    for l in &diff {
-        println!("  {l}");
+    println!("Not signed by the vault's key as they are now:");
+    for k in &unsigned {
+        println!("  {}", guard::clean(k));
     }
-    if !yes && !crate::ops::confirm("Trust these changes?")? {
-        bail!("not trusted (review, then run `pazz trust` in a terminal or with --yes)");
+    if !yes && !crate::ops::confirm("Sign them?")? {
+        bail!("not signed (review, then run `pazz trust` in a terminal or with --yes)");
     }
-    store::set_pin()?;
-    eprintln!("trusted");
+    store::trust_and_reseal()?;
+    store::commit("sign reviewed trust changes");
+    eprintln!("signed");
+    Ok(())
+}
+
+pub fn window(days: Option<u32>) -> Result<()> {
+    if store::on_backend() {
+        bail!("a vault in another store has no signed manifest");
+    }
+    let Some(days) = days else {
+        println!("{}", manifest::load()?.window.unwrap_or(manifest::DEFAULT_WINDOW));
+        return Ok(());
+    };
+    guard::require_human("trust window")?;
+    if !(1..=365).contains(&days) {
+        bail!("the window is 1 to 365 days");
+    }
+    let _lock = store::vault_lock();
+    let mut m = manifest::load()?;
+    m.window = Some(days);
+    manifest::store_sealed(manifest::seal(m)?)?;
+    store::commit(&format!("signed states stay valid for {days} days"));
+    eprintln!(
+        "each signed state of vault {} now stays valid for {days} days; `pazz sync` publishes it",
+        vault::current().name
+    );
     Ok(())
 }
 
@@ -846,7 +933,7 @@ pub fn resign(yes: bool) -> Result<()> {
     // resign re-pins the trust files below: changes to them go through `pazz trust`
     store::check_pin()?;
     // resign vouches for whatever is on disk: show exactly what that adds
-    let problems = crate::manifest::load()
+    let problems = crate::manifest::load_for_reseal()
         .map(|m| crate::manifest::audit(&m))
         .unwrap_or_else(|_| {
             store::disk_entries("")

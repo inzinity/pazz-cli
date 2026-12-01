@@ -97,8 +97,14 @@ fn run() -> Result<()> {
     match &cli.cmd {
         Some(Cmd::Relay { socket }) => return container::relay(socket.clone()),
         Some(Cmd::Deploy {
-            cmd: DeployCmd::Serve { socket, users, refresh },
-        }) => return deploy::serve(socket, users, *refresh),
+            cmd:
+                DeployCmd::Serve {
+                    socket,
+                    users,
+                    refresh,
+                    allow_expired,
+                },
+        }) => return deploy::serve(socket, users, *refresh, *allow_expired),
         Some(Cmd::Deploy {
             cmd: DeployCmd::Run { cmd },
         }) => return deploy::run(cmd),
@@ -521,6 +527,10 @@ fn run() -> Result<()> {
             cmd: Some(TrustCmd::Resign { yes }),
             ..
         }) => admin::resign(yes),
+        Some(Cmd::Trust {
+            cmd: Some(TrustCmd::Window { days }),
+            ..
+        }) => admin::window(days),
         Some(Cmd::Hook) => guard::hook(),
         Some(Cmd::Set { .. } | Cmd::Unset { .. } | Cmd::Settings) => unreachable!("handled before any vault is chosen"),
         Some(Cmd::AgentDocs { write, dir }) => {

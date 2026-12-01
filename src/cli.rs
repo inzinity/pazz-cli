@@ -438,6 +438,9 @@ pub enum TrustCmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Days each signed state of the vault stays valid (default 14): deployments won't start from an
+    /// older one, and sync renews it at half. Without DAYS, prints it
+    Window { days: Option<u32> },
 }
 
 #[derive(Subcommand)]
@@ -578,6 +581,10 @@ pub enum DeployCmd {
         /// be a git clone the sidecar can write
         #[arg(long, value_name = "INTERVAL", value_parser = parse_interval)]
         refresh: Option<std::time::Duration>,
+        /// Emergency only, by a person: start even though the vault's signed state has expired
+        /// (logged). A newer state fetched later must still be unexpired
+        #[arg(long)]
+        allow_expired: bool,
     },
     /// In the deployment: run a command with the folder's secrets, e.g. a CI step
     Run {

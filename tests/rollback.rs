@@ -492,3 +492,231 @@ fn the_vaults_protected_environments_reach_every_machine_and_shrink_only_once_tr
     b.ok(&["git", "pull", "-q"], None);
     assert!(b.ok(&["env", "ls"], None).contains("uat"));
 }
+
+fn manifest_of(e: &Env) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(e.store().join(".pazz-manifest")).unwrap()).unwrap()
+}
+
+fn days_from_now(days: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    (now + days * 86400).to_string()
+}
+
+#[test]
+fn a_vault_from_the_previous_release_works_unchanged_and_upgrades_at_its_next_seal() {
+    let (a, _bare) = Env::format1();
+    let pin = a.config().join("recipients.pin");
+    assert!(!fs::read_to_string(&pin).unwrap().contains("v2:"));
+    a.unlock();
+    assert_eq!(a.ok(&["show", "db-url"], None), "old-db");
+    a.ok(&["trust", "verify"], None);
+    // the trust pin moved to the new digest, with no one asked
+    assert!(fs::read_to_string(&pin).unwrap().contains("\"v2:"));
+    assert!(a.ok(&["trust", "fingerprint"], None).starts_with("v2:"));
+    assert!(manifest_of(&a).get("format").is_none(), "upgraded before any change");
+    a.ok(&["--env", "none", "insert", "new"], Some("n"));
+    let m = manifest_of(&a);
+    assert_eq!(m["format"], 2);
+    assert_eq!(m["window"], 14);
+    assert_eq!(m["vault"].as_str().unwrap().len(), 32);
+    for f in [".identity.age", ".age-recipients", "proj/app/@prod/.age-recipients"] {
+        assert!(m["trust"].get(f).is_some(), "{f} not signed: {m}");
+    }
+    a.ok(&["trust", "verify"], None);
+    assert_eq!(a.ok(&["show", "db-url"], None), "old-db");
+}
+
+#[test]
+fn sync_upgrades_an_old_vault_once_it_can_sign_and_every_machine_agrees_on_its_id() {
+    let (a, bare) = Env::format1();
+    let b = machine_b(&bare);
+    a.ok(&["sync"], None); // locked: syncs, nothing to sign
+    assert!(manifest_of(&a).get("format").is_none());
+    // both machines upgrade on their own before they next meet
+    a.unlock();
+    a.ok(&["--env", "none", "insert", "/from-a"], Some("A"));
+    b.ok(&["--env", "none", "insert", "/from-b"], Some("B"));
+    assert_eq!(manifest_of(&a)["vault"], manifest_of(&b)["vault"]);
+    a.ok(&["sync"], None);
+    b.ok(&["sync"], None);
+    a.ok(&["sync"], None);
+    for m in [&a, &b] {
+        assert_eq!(m.ok(&["show", "/from-a"], None), "A");
+        assert_eq!(m.ok(&["show", "/from-b"], None), "B");
+        m.ok(&["trust", "verify"], None);
+    }
+}
+
+#[test]
+fn a_fingerprint_from_the_previous_release_still_vouches_for_a_clone() {
+    let (_a, bare) = Env::format1();
+    let old = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format1/v1.fingerprint"))
+        .unwrap();
+    let c = Env::new();
+    let r = c.run(
+        &c.home,
+        &[
+            "init",
+            "--remote",
+            bare.path().to_str().unwrap(),
+            "--fingerprint",
+            old.trim(),
+        ],
+        None,
+    );
+    assert!(r.ok && r.err.contains("fingerprint matches"), "{}", r.err);
+    // a new fingerprint can't be mistaken for an old one
+    let new = c.ok(&["trust", "fingerprint"], None);
+    assert!(new.starts_with("v2:") && !new.contains(old.trim()), "{new}");
+}
+
+/// Recipients are pinned, but a clone has no pin yet, and the wrapped key was never pinned: the
+/// manifest signs both.
+#[test]
+fn a_clone_refuses_trust_files_or_a_wrapped_key_the_manifest_doesnt_sign() {
+    let other = Env::ready();
+    let foreign_key = fs::read(other.store().join(".identity.age")).unwrap();
+    let reader = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq\n";
+    for (file, swap) in [
+        (".identity.age", foreign_key.clone()),
+        (".age-recipients", reader.as_bytes().to_vec()),
+    ] {
+        let (a, bare) = machine_a();
+        a.ok(&["insert", "/x"], Some("v"));
+        a.ok(&["sync"], None);
+        let t = attacker(&bare);
+        let r = t.path().join("r");
+        let mut content = fs::read(r.join(file)).unwrap();
+        if file == ".identity.age" {
+            content = swap;
+        } else {
+            content.extend(swap);
+        }
+        fs::write(r.join(file), content).unwrap();
+        git(&r, &["commit", "-qam", "rotate"]);
+        git(&r, &["push", "-q"]);
+        let c = Env::new();
+        let o = c.run(&c.home, &["init", "--remote", bare.path().to_str().unwrap()], None);
+        assert!(
+            !o.ok && o.err.contains("differs from what its manifest signs"),
+            "{file}: {}",
+            o.err
+        );
+        assert!(!c.store().exists());
+        // a machine that has the vault refuses the swapped key at sync, before signing anything
+        if file == ".identity.age" {
+            let err = a.fail(&["sync"], None);
+            assert!(err.contains(".identity.age without the vault's signature"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn a_wrapped_key_that_isnt_the_vaults_is_never_unlocked() {
+    let (a, _bare) = Env::format1();
+    let other = Env::ready();
+    fs::copy(other.config().join("identity.age"), a.config().join("identity.age")).unwrap();
+    let r = a.run(
+        &a.dir("proj/app"),
+        &["unlock", "--ttl", "5m"],
+        Some(&format!("{PASS}\n")),
+    );
+    assert!(!r.ok && r.err.contains("not the key of this vault"), "{}", r.err);
+}
+
+#[test]
+fn trust_changes_pazz_makes_are_signed_and_a_hand_edit_is_signed_once_reviewed() {
+    let (a, bare) = machine_a();
+    a.ok(&["env", "protect", "uat", "--team"], None);
+    a.ok(
+        &[
+            "init",
+            "-p",
+            "/empty",
+            "-r",
+            "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
+        ],
+        None,
+    );
+    a.ok(&["trust", "verify"], None);
+    a.ok(&["sync"], None);
+    // a teammate's reviewed change reaches a new machine signed: its clone accepts it
+    let c = Env::new();
+    c.ok(&["init", "--remote", bare.path().to_str().unwrap()], None);
+    // an edit by hand: trusted and signed in one review
+    let f = a.store().join(".pazz-protected");
+    fs::write(&f, fs::read_to_string(&f).unwrap() + "qa\n").unwrap();
+    assert!(a.fail(&["ls"], None).contains("pazz trust"));
+    let r = a.run(&a.home, &["trust", "--yes"], None);
+    assert!(r.ok && r.err.contains("signed"), "{} {}", r.out, r.err);
+    a.ok(&["trust", "verify"], None);
+}
+
+#[test]
+fn a_manifest_naming_another_vault_is_refused() {
+    let (a, _bare) = machine_a();
+    a.ok(&["insert", "/x"], Some("v"));
+    fs::write(a.config().join("vault.id"), "0".repeat(32)).unwrap();
+    let err = a.fail(&["show", "/x"], None);
+    assert!(err.contains("belongs to another vault"), "{err}");
+}
+
+/// Two machines sharing a device id (a copied config dir) make different states with equal clocks.
+#[test]
+fn equal_clocks_with_different_entries_merge_as_concurrent_edits() {
+    let (a, bare) = machine_a();
+    let b = machine_b(&bare);
+    fs::copy(a.config().join("device.id"), b.config().join("device.id")).unwrap();
+    a.ok(&["insert", "/from-a"], Some("A"));
+    b.ok(&["insert", "/from-b"], Some("B"));
+    assert_eq!(manifest_of(&a)["clock"], manifest_of(&b)["clock"]);
+    a.ok(&["sync"], None);
+    b.ok(&["sync"], None);
+    a.ok(&["sync"], None);
+    for m in [&a, &b] {
+        assert_eq!(m.ok(&["show", "/from-a"], None), "A");
+        assert_eq!(m.ok(&["show", "/from-b"], None), "B");
+    }
+}
+
+#[test]
+fn sync_renews_the_signature_at_half_its_window_and_warns_near_expiry() {
+    let (a, bare) = machine_a();
+    a.ok(&["insert", "/x"], Some("v"));
+    a.ok(&["sync"], None);
+    let first = manifest_of(&a)["expires"].clone();
+    // a day later: nothing to renew
+    pz(&a, &["sync"], None, &[("PAZZ_TEST_NOW", &days_from_now(1))]);
+    assert_eq!(manifest_of(&a)["expires"], first);
+    // 12 days on, with 2 left: status and doctor say so; sync renews and pushes it
+    let later = days_from_now(12);
+    let r = pz(&a, &["status"], None, &[("PAZZ_TEST_NOW", &later)]);
+    assert!(r.err.contains("expires at"), "{}", r.err);
+    let r = pz(&a, &["doctor"], None, &[("PAZZ_TEST_NOW", &later)]);
+    assert!(r.out.contains("expires at"), "{}", r.out);
+    let r = pz(&a, &["sync"], None, &[("PAZZ_TEST_NOW", &later)]);
+    assert!(r.ok && !r.err.contains("expires at"), "{}", r.err);
+    assert_ne!(manifest_of(&a)["expires"], first);
+    let t = attacker(&bare);
+    let pushed: serde_json::Value =
+        serde_json::from_slice(&fs::read(t.path().join("r/.pazz-manifest")).unwrap()).unwrap();
+    assert_eq!(pushed["expires"], manifest_of(&a)["expires"]);
+    // a developer's machine only warns: a month on, it still reads
+    let r = pz(&a, &["show", "/x"], None, &[("PAZZ_TEST_NOW", &days_from_now(60))]);
+    assert!(r.ok && r.out == "v", "{}", r.err);
+}
+
+#[test]
+fn a_shorter_window_is_signed_into_the_vault() {
+    let (a, _bare) = machine_a();
+    assert_eq!(a.ok(&["trust", "window"], None).trim(), "14");
+    a.ok(&["trust", "window", "3"], None);
+    assert_eq!(manifest_of(&a)["window"], 3);
+    assert!(a.fail(&["trust", "window", "0"], None).contains("1 to 365"));
+    // renewed at half: a day and a half
+    pz(&a, &["sync"], None, &[("PAZZ_TEST_NOW", &days_from_now(2))]);
+    assert_eq!(manifest_of(&a)["window"], 3);
+}

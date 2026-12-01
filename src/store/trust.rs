@@ -1,13 +1,71 @@
 //! Who can read and sign a git vault: recipients, signers, the trust pin and the fingerprint.
 use super::*;
+use std::collections::BTreeMap;
 
 const TRUST_NAMES: [&str; 5] = [RECIPIENTS, SIGNERS, ".gitattributes", STORE_PUBKEY, PROTECTED];
+
+/// A trust file as the pin and the signed manifest see it.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum TrustFile {
+    Bytes(Vec<u8>),
+    Symlink,
+    /// never loaded; its size alone is enough to change the pin
+    Oversize(u64),
+}
+
+impl TrustFile {
+    fn read(p: &Path) -> TrustFile {
+        let Ok(m) = fs::symlink_metadata(p) else {
+            return TrustFile::Bytes(Vec::new());
+        };
+        if m.file_type().is_symlink() {
+            TrustFile::Symlink
+        } else if m.len() > TRUST_CAP {
+            TrustFile::Oversize(m.len())
+        } else {
+            TrustFile::bytes(&fs::read(p).unwrap_or_default())
+        }
+    }
+
+    /// The same on every machine, whatever line endings a checkout uses.
+    fn bytes(b: &[u8]) -> TrustFile {
+        let mut out = Vec::with_capacity(b.len());
+        for (i, c) in b.iter().enumerate() {
+            if !(*c == b'\r' && b.get(i + 1) == Some(&b'\n')) {
+                out.push(*c);
+            }
+        }
+        TrustFile::Bytes(out)
+    }
+
+    /// The legacy (v1) text form, also kept in the pin to show what changed.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            TrustFile::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+            TrustFile::Symlink => "<symlink>".into(),
+            TrustFile::Oversize(n) => format!("<{n} bytes>"),
+        }
+    }
+
+    /// Tag and length-prefixed body: no file set can be re-split into another (spec P2).
+    pub(crate) fn item(&self) -> Vec<u8> {
+        let (tag, body) = match self {
+            TrustFile::Bytes(b) => (0u8, b.clone()),
+            TrustFile::Symlink => (1, Vec::new()),
+            TrustFile::Oversize(n) => (2, n.to_be_bytes().to_vec()),
+        };
+        let mut out = vec![tag];
+        out.extend((body.len() as u64).to_be_bytes());
+        out.extend(body);
+        out
+    }
+}
 
 /// Files that decide who can read and sign the vault, and how git merges it. Names are compared as a
 /// case-insensitive, Unicode-folding filesystem (macOS, Windows) compares them: there a lookalike
 /// such as `.Age-Recipients` or `.age-recipient\u{17f}` is what opening `.age-recipients` reads, so
 /// it must change the pin too.
-pub(super) fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
+pub(crate) fn trust_files() -> BTreeMap<String, TrustFile> {
     let root = store_dir();
     walkdir::WalkDir::new(&root)
         .into_iter()
@@ -22,26 +80,40 @@ pub(super) fn trust_files() -> std::collections::BTreeMap<String, Vec<u8>> {
                 || (e.depth() == 1 && (n == ".gitattributes" || n == STORE_PUBKEY || n == PROTECTED))
         })
         .map(|e| {
-            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
-            let content = if e.path_is_symlink() {
-                b"<symlink>".to_vec()
-            } else if size > TRUST_CAP {
-                // never loaded; its size alone is enough to change the pin
-                format!("<{size} bytes>").into_bytes()
-            } else {
-                // the same on every machine, whatever line endings a checkout uses
-                let b = fs::read(e.path()).unwrap_or_default();
-                String::from_utf8_lossy(&b).replace("\r\n", "\n").into_bytes()
-            };
-            (slash(e.path().strip_prefix(&root).unwrap_or(e.path())), content)
+            (
+                slash(e.path().strip_prefix(&root).unwrap_or(e.path())),
+                TrustFile::read(e.path()),
+            )
         })
         .collect()
+}
+
+/// What the signed manifest vouches for besides entries: every trust file and the wrapped key.
+pub fn trust_map() -> BTreeMap<String, String> {
+    let mut files = trust_files();
+    let id = store_dir().join(STORE_IDENTITY);
+    if fs::symlink_metadata(&id).is_ok() {
+        files.insert(STORE_IDENTITY.into(), TrustFile::read(&id));
+    }
+    files.into_iter().map(|(k, f)| (k, trust_item_hash(&f))).collect()
+}
+
+pub(crate) fn trust_item_hash(f: &TrustFile) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(f.item()))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Who can read and sign this vault, as a short code to compare between machines: identical on
 /// every machine that trusts the same signers and recipients.
 pub fn fingerprint() -> String {
-    let d = digest(&trust_files());
+    format!("v2:{}", short(&digest(&trust_files())))
+}
+
+pub(crate) fn short(d: &str) -> String {
     (0..32).step_by(4).map(|i| &d[i..i + 4]).collect::<Vec<_>>().join(" ")
 }
 
@@ -58,23 +130,48 @@ pub fn same_fingerprint(a: &str, b: &str) -> bool {
     !norm(a).is_empty() && norm(a) == norm(b)
 }
 
-pub(super) fn digest(files: &std::collections::BTreeMap<String, Vec<u8>>) -> String {
+/// Whether the vault on disk matches a fingerprint from another machine. One without the `v2:`
+/// prefix comes from an older pazz and is checked against the old digest, for one release.
+pub fn fingerprint_matches(want: &str) -> bool {
+    let files = trust_files();
+    if want.trim().to_ascii_lowercase().starts_with("v2:") {
+        same_fingerprint(want, &format!("v2:{}", short(&digest(&files))))
+    } else {
+        same_fingerprint(want, &short(&digest_v1(&files)))
+    }
+}
+
+pub(crate) fn digest(files: &BTreeMap<String, TrustFile>) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    for (p, c) in files {
+    h.update(b"pazz-trust-v2\0");
+    for (p, f) in files {
+        h.update((p.len() as u64).to_be_bytes());
+        h.update(p.as_bytes());
+        h.update(f.item());
+    }
+    hex(&h.finalize())
+}
+
+/// The pre-v2 digest: not injective (spec W1). Only to recognise and replace an old pin.
+pub(crate) fn digest_v1(files: &BTreeMap<String, TrustFile>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for (p, f) in files {
         h.update(p.as_bytes());
         h.update([0]);
-        h.update(c);
+        h.update(f.text().as_bytes());
         h.update([0]);
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex(&h.finalize())
 }
 
 #[derive(Serialize, Deserialize, Default)]
 pub(super) struct Pin {
+    /// `v2:<hex>`; a bare hex digest is a pin from an older pazz
     digest: String,
     /// what was trusted, so `pazz trust` can show exactly what changed
-    files: std::collections::BTreeMap<String, String>,
+    files: BTreeMap<String, String>,
 }
 
 pub(super) fn pin_path() -> PathBuf {
@@ -104,11 +201,8 @@ pub fn set_pin() -> Result<()> {
         );
     }
     let pin = Pin {
-        digest: digest(&files),
-        files: files
-            .iter()
-            .map(|(k, v)| (k.clone(), String::from_utf8_lossy(v).into_owned()))
-            .collect(),
+        digest: format!("v2:{}", digest(&files)),
+        files: files.iter().map(|(k, v)| (k.clone(), v.text())).collect(),
     };
     write_private(&pin_path(), &serde_json::to_vec_pretty(&pin)?)
 }
@@ -118,9 +212,14 @@ pub fn pin_matches() -> bool {
     if on_backend() {
         return true;
     }
-    match read_pin() {
-        Some(p) => p.digest == digest(&trust_files()),
-        None => disk_entries("").is_empty(),
+    let Some(p) = read_pin() else {
+        return disk_entries("").is_empty();
+    };
+    let files = trust_files();
+    match p.digest.strip_prefix("v2:") {
+        Some(d) => d == digest(&files),
+        // trusted before the digest changed: the same files are still trusted, now under the new one
+        None => p.digest == digest_v1(&files) && set_pin().is_ok(),
     }
 }
 
@@ -155,16 +254,13 @@ pub fn set_vault_protected(list: &[String]) -> Result<()> {
     } else {
         write_private(&f, (list.join("\n") + "\n").as_bytes())?;
     }
-    set_pin()
+    trust_and_reseal()
 }
 
 /// Line-level changes since the last trusted state, with control characters neutralised.
 pub fn trust_diff() -> Vec<String> {
     let old = read_pin().map(|p| p.files).unwrap_or_default();
-    let new: std::collections::BTreeMap<String, String> = trust_files()
-        .into_iter()
-        .map(|(k, v)| (k, String::from_utf8_lossy(&v).into_owned()))
-        .collect();
+    let new: BTreeMap<String, String> = trust_files().into_iter().map(|(k, v)| (k, v.text())).collect();
     let mut out = Vec::new();
     for path in old.keys().chain(new.keys()).collect::<std::collections::BTreeSet<_>>() {
         let o: Vec<&str> = old.get(path).map(|s| s.lines().collect()).unwrap_or_default();
@@ -308,7 +404,7 @@ pub fn set_folder_recipients(folder: &str, text: &str) -> Result<()> {
         fs::create_dir_all(&dir)?;
         write_private(&dir.join(RECIPIENTS), text.as_bytes())?;
     }
-    set_pin()?;
+    trust_and_reseal()?;
     for (s, p) in secrets.iter().zip(plain) {
         write(s, &p)?;
     }
@@ -389,5 +485,41 @@ pub fn verify_entry(path: &str) -> Result<Vec<u8>> {
             )
         }
         None => bail!("{path}: not in the signed manifest (not written by a trusted key); see `pazz trust verify`"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trust_digest_vectors_including_the_w1_collision() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../tests/vectors/trust-digest.json")).unwrap();
+        let mut v2 = Vec::new();
+        for c in v["cases"].as_array().unwrap() {
+            let files: BTreeMap<String, TrustFile> = c["files"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, f)| {
+                    let f = match (f.as_str(), f.get("oversize")) {
+                        (Some(s), _) => TrustFile::bytes(s.as_bytes()),
+                        (None, Some(n)) => TrustFile::Oversize(n.as_u64().unwrap()),
+                        (None, None) => TrustFile::Symlink,
+                    };
+                    (k.clone(), f)
+                })
+                .collect();
+            if let Some(d) = c.get("v1") {
+                assert_eq!(digest_v1(&files), *d, "{}", c["name"]);
+            }
+            assert_eq!(digest(&files), c["v2"], "{}", c["name"]);
+            assert_eq!(format!("v2:{}", short(&digest(&files))), c["fingerprint"]);
+            v2.push(digest(&files));
+        }
+        // the W1 pair: one digest under v1, two under v2
+        let cases = v["cases"].as_array().unwrap();
+        assert_eq!(cases[3]["v1"], cases[4]["v1"]);
+        assert_ne!(v2[3], v2[4]);
     }
 }

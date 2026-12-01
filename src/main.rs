@@ -19,8 +19,6 @@ mod guard;
 mod launch;
 mod needs;
 mod ops;
-#[cfg(unix)]
-mod peer;
 mod push;
 mod runner;
 mod scan;
@@ -43,7 +41,6 @@ use crate::admin::select_for_init;
 use crate::admin::status;
 use crate::admin::sync;
 use crate::admin::vault_cmd;
-use crate::ops::describe;
 use crate::ops::edit;
 use crate::ops::generate;
 use crate::ops::insert;
@@ -395,9 +392,9 @@ fn run() -> Result<()> {
             for s in store::all_secrets(cx(), "")
                 .into_iter()
                 .filter(|s| policy::reach(cx().caller, &scope, s))
-                .filter(|s| store::matches(cx(), s, &pattern))
+                .filter(|s| store::read_meta(cx(), s).matches(s, &pattern))
             {
-                println!("{}{}", pazz_core::clean(&s), describe(cx(), &s));
+                println!("{}{}", pazz_core::clean(&s), store::read_meta(cx(), &s).describe());
             }
             Ok(())
         }
@@ -431,7 +428,7 @@ fn run() -> Result<()> {
         ),
         Some(Cmd::Info { name }) => {
             let p = scoped(cx(), store::resolve_any(cx(), &name)?)?;
-            println!("{}{}", pazz_core::clean(&p), describe(cx(), &p));
+            println!("{}{}", pazz_core::clean(&p), store::read_meta(cx(), &p).describe());
             // the same name in other environments, so an agent can see what exists without guessing
             let leaf = p.rsplit('/').next().unwrap_or(&p);
             let base = p
@@ -593,9 +590,9 @@ fn run() -> Result<()> {
             users,
             allow,
             confirm: match (confirm, confirm_dialog) {
-                (_, true) => broker::Confirm::Dialog,
-                (true, _) => broker::Confirm::Terminal,
-                _ => broker::Confirm::Off,
+                (_, true) => pazz_broker::Confirm::Dialog,
+                (true, _) => pazz_broker::Confirm::Terminal,
+                _ => pazz_broker::Confirm::Off,
             },
             allow_protected,
             include_parents,

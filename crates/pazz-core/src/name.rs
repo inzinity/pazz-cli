@@ -77,3 +77,76 @@ impl std::fmt::Display for Name {
         f.write_str(&self.0)
     }
 }
+
+/// The environment variable a secret's name becomes: `db-url` is `DB_URL`.
+pub fn env_name(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Only the variables named in `only` (secret names or variable names), or all when it's empty.
+/// A missing one is an error, so a command never starts without a secret it said it needs.
+pub fn select<T>(items: Vec<(String, T)>, only: &[String]) -> Result<Vec<(String, T)>> {
+    if only.is_empty() {
+        return Ok(items);
+    }
+    let want: Vec<String> = only.iter().map(|n| env_name(n)).collect();
+    if let Some(m) = want.iter().find(|w| !items.iter().any(|(k, _)| k == *w)) {
+        bail!("no secret {} in this scope", clean(m));
+    }
+    Ok(items.into_iter().filter(|(k, _)| want.contains(k)).collect())
+}
+
+/// Text an agent influenced, made safe to show in a dialog: no control characters, line or
+/// paragraph separators, or invisible formatting (bidi overrides, zero-width), and at most `max`
+/// characters, so it can't rearrange or push away what pazz itself says.
+pub fn dialog_text(s: &str, max: usize) -> String {
+    let invisible = |c: char| {
+        matches!(c,
+            '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    };
+    let mut out: String = s
+        .chars()
+        .map(|c| if c.is_control() || invisible(c) { ' ' } else { c })
+        .take(max)
+        .collect();
+    if s.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// A new random value: letters and digits, and symbols unless `no_symbols`.
+pub fn random_value(len: usize, no_symbols: bool) -> zeroize::Zeroizing<String> {
+    use rand::RngExt;
+    let alpha: &[u8] = if no_symbols {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    } else {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{};:,.<>?"
+    };
+    let mut rng = rand::rng();
+    zeroize::Zeroizing::new(
+        (0..len)
+            .map(|_| alpha[rng.random_range(0..alpha.len())] as char)
+            .collect::<String>(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_names() {
+        assert_eq!(env_name("db-url"), "DB_URL");
+        assert_eq!(env_name("my.api key"), "MY_API_KEY");
+    }
+}

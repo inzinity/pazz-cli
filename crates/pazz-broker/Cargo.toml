@@ -1,0 +1,22 @@
+[package]
+name = "pazz-broker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["Stefan Zvonar"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/inzinity/pazz-cli"
+publish = false
+description = "pazz's broker: who may ask, what each request may see or change, approvals, release and the audit log"
+
+[dependencies]
+pazz-core = { path = "../pazz-core" }
+pazz-pg = { path = "../pazz-pg" }
+pazz-proxy = { path = "../pazz-proxy" }
+anyhow = "1.0.104"
+libc = "0.2.191"
+serde_json = "1.0.154"
+zeroize = { version = "1.9.1", features = ["serde"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -502,7 +502,7 @@ type Conn = Stream;
 fn read_request(conn: &mut Conn) -> Result<Zeroizing<String>> {
     // callers send their request at once; a stalled one must not keep its thread forever
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    crate::broker::read_request(conn, deadline, MAX_REQUEST)
+    pazz_broker::read_request(conn, deadline, MAX_REQUEST)
 }
 
 #[cfg(windows)]
@@ -514,7 +514,7 @@ fn read_request(conn: &mut Conn) -> Result<Zeroizing<String>> {
 
 fn handle(v: &Vault, mut conn: Conn, identity: &x25519::Identity, deadline: SystemTime) -> Result<()> {
     #[cfg(unix)]
-    if crate::peer::sandboxed(&conn) {
+    if pazz_broker::peer::sandboxed(&conn) {
         // read the request first: closing with it unread makes Linux reset the connection, and the
         // caller would lose this answer and fall back to asking for a passphrase
         let _ = read_request(&mut conn);

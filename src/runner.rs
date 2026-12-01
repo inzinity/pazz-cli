@@ -5,31 +5,6 @@ use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
 
-pub fn env_name(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-/// Only the variables named in `only` (secret names or variable names), or all when it's empty.
-/// A missing one is an error, so a command never starts without a secret it said it needs.
-pub fn select<T>(items: Vec<(String, T)>, only: &[String]) -> Result<Vec<(String, T)>> {
-    if only.is_empty() {
-        return Ok(items);
-    }
-    let want: Vec<String> = only.iter().map(|n| env_name(n)).collect();
-    if let Some(m) = want.iter().find(|w| !items.iter().any(|(k, _)| k == *w)) {
-        bail!("no secret {} in this scope", pazz_core::clean(m));
-    }
-    Ok(items.into_iter().filter(|(k, _)| want.contains(k)).collect())
-}
-
 /// A value, or none for an entry another store lists but holds nothing pazz can read (a soft-deleted
 /// secret, one with several fields): that one is skipped with a warning, the rest still run.
 pub fn value_if_readable(cx: &Ctx, path: &str) -> Result<Option<Zeroizing<String>>> {
@@ -81,7 +56,7 @@ pub fn folder_entries(cx: &Ctx, folder: &str) -> Result<Vec<(String, String)>> {
         if rest.contains('/') {
             continue;
         }
-        let k = env_name(rest);
+        let k = pazz_core::env_name(rest);
         if !guard::env_allowed(&k) {
             eprintln!(
                 "[pazz] not exporting {}: that variable name can change how programs run",
@@ -138,14 +113,14 @@ pub fn scope_entries(cx: &Ctx, scope: &str, floor: &str) -> Result<Vec<(String, 
             if rest.contains('/') {
                 continue;
             }
-            if !guard::env_allowed(&env_name(rest)) {
+            if !guard::env_allowed(&pazz_core::env_name(rest)) {
                 eprintln!(
                     "[pazz] not exporting {}: that variable name can change how programs run",
-                    pazz_core::clean(&env_name(rest))
+                    pazz_core::clean(&pazz_core::env_name(rest))
                 );
                 continue;
             }
-            let k = env_name(rest);
+            let k = pazz_core::env_name(rest);
             out.retain(|(e, _)| *e != k);
             out.push((k, s.clone()));
         }
@@ -168,10 +143,10 @@ pub fn run_with_secrets(cx: &Ctx, cmd: &[String], mask: bool, only: &[String]) -
     if only.is_empty() {
         crate::needs::warn(&all.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
     }
-    let entries = select(all, only)?;
+    let entries = pazz_core::select(all, only)?;
     store::prefetch(cx, &entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     for (k, p) in &entries {
-        for w in store::warnings(cx, p, k) {
+        for w in store::read_meta(cx, p).warnings(k) {
             eprintln!("[pazz] {w}");
         }
     }
@@ -236,15 +211,4 @@ pub fn exec(
     let status = child.wait()?;
     let _ = (t1.join(), t2.join());
     Ok(status.code().unwrap_or(1))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn env_names() {
-        assert_eq!(env_name("db-url"), "DB_URL");
-        assert_eq!(env_name("my.api key"), "MY_API_KEY");
-    }
 }

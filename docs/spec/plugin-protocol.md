@@ -251,12 +251,12 @@ pub trait Sandbox {
 | Mechanism | Where | Value location |
 |---|---|---|
 | Env + masking (`pazz run`) | `src/runner.rs:155` `run_with_secrets`, `:192` `exec`, `:240` `mask_needles`, `:292` `Masker` | in the command's env, output masked. **Core, not a seam** (one impl) |
-| HTTP placeholder via Claude Code proxy | `src/launch.rs:137-164` (hosted), `:612-617` (`credentials.envVars`), `:604-645` (AWS pairs); broker withholds `held` `src/broker.rs:899-912` | Claude Code's process, outside its command sandbox |
+| HTTP placeholder via Claude Code proxy | `src/launch.rs:137-164` (hosted), `:612-617` (`credentials.envVars`), `:604-645` (AWS pairs); broker withholds `held` `crates/pazz-broker/src/lib.rs:813-825` | Claude Code's process, outside its command sandbox |
 | HTTP placeholder via pazz gateway | registry `crates/pazz-proxy/src/lib.rs:166-254`, relay `Http` `:121`, local side `crates/pazz-proxy/src/local.rs:61`, broker side `crates/pazz-proxy/src/gateway.rs:88`, echo masking `:408` | broker |
 | Postgres placeholder login | relay `Postgres` `crates/pazz-pg/src/lib.rs:107`, `:484` `serve`, `:398` `login` (SCRAM, TLS), `:34` `is_url` | broker |
-| Dispatch | `src/broker.rs:391` (the relay whose `op()` the request names), `:463-493`; issue decisions `src/broker.rs:894-961` | |
+| Dispatch | `crates/pazz-broker/src/lib.rs:285-286` (the relay whose `op()` the request names), `:357-395`; issue decisions `crates/pazz-broker/src/lib.rs:800-873` | |
 
-Two seams fall out: **relays** (gateway, pg: same shape, both broker-side) and the **native proxy** (a `Sandbox` capability, 2.2). Which one carries a secret is decided by core in `release()` (`src/broker.rs:894`).
+Two seams fall out: **relays** (gateway, pg: same shape, both broker-side) and the **native proxy** (a `Sandbox` capability, 2.2). Which one carries a secret is decided by core in `release()` (`crates/pazz-broker/src/lib.rs:800`).
 
 ### 3.2 Trait
 
@@ -282,7 +282,7 @@ pub trait Relay: Send + Sync {
 }
 ```
 
-*Done (step 7): `crates/pazz-proxy/src/lib.rs:93-109` as above, with impls `pazz_proxy::Http` and `pazz_pg::Postgres`. Differences from the draft: `Registry` lives in `pazz-proxy`, not core (it is relay plumbing, holds values and needs randomness; core stays without either); `check` became `value_host`, and the AWS refusal stays in the broker since it keys on the variable, not the value; `pool` and `owner` were added for what dispatch already did; `Placeholder` keeps the wire field `pg_database` rather than `extra`, so the broker protocol is unchanged, and the client picks a placeholder's relay by it (`src/broker.rs:452`). The broker keeps its relays in one list (`src/broker.rs:447`).*
+*Done (step 7): `crates/pazz-proxy/src/lib.rs:93-109` as above, with impls `pazz_proxy::Http` and `pazz_pg::Postgres`. Differences from the draft: `Registry` lives in `pazz-proxy`, not core (it is relay plumbing, holds values and needs randomness; core stays without either); `check` became `value_host`, and the AWS refusal stays in the broker since it keys on the variable, not the value; `pool` and `owner` were added for what dispatch already did; `Placeholder` keeps the wire field `pg_database` rather than `extra`, so the broker protocol is unchanged, and the client picks a placeholder's relay by it (`crates/pazz-broker/src/lib.rs:346`). The broker keeps its relays in one list (`crates/pazz-broker/src/lib.rs:341`).*
 
 Core order in `release()`: hosts from meta → held by native proxy? withhold : refuse-if-other-held → AWS? refuse → wildcard-only? refuse → first relay that `claims` → `value_host` ≠ tag? refuse → all checks pass → issue tokens (`Registry::issue_all` revokes all on any failure, `crates/pazz-proxy/src/lib.rs:197-209`).
 
@@ -298,11 +298,11 @@ Core order in `release()`: hosts from meta → held by native proxy? withhold : 
 | Failure | Result |
 |---|---|
 | no relay claims a tagged value | refuse release (not plain env) |
-| wildcard-only tag | refuse `src/broker.rs:920-927` |
-| tagged AWS key outside Claude | refuse `src/broker.rs:915-919` |
+| wildcard-only tag | refuse `crates/pazz-broker/src/lib.rs:832-839` |
+| tagged AWS key outside Claude | refuse `crates/pazz-broker/src/lib.rs:828-831` |
 | Claude Code older than `CLAUDE_MASKING` with hosted secrets | refuse `src/launch.rs:962-968` |
 | issuing token N fails | tokens 1..N-1 revoked |
-| pool full | refused, agent retries (`src/broker.rs:482-484`, `crates/pazz-proxy/src/lib.rs:181-183`) |
+| pool full | refused, agent retries (`crates/pazz-broker/src/lib.rs:384-386`, `crates/pazz-proxy/src/lib.rs:181-183`) |
 
 ---
 
@@ -320,7 +320,7 @@ Core order in `release()`: hosts from meta → held by native proxy? withhold : 
 | project config that widens | `.claude/settings*.json` | `.codex/config.toml` | `:232`, `:382` |
 | transcripts (`pazz scan`) | `~/.claude/projects` | `~/.codex/sessions` | `src/scan.rs:115` |
 | resume hint | yes | no | `src/launch.rs:828-910` |
-| generic | any agent with `PAZZ_BROKER` set: no adapter | | `src/main.rs:109-239`, `src/broker.rs:1242` |
+| generic | any agent with `PAZZ_BROKER` set: no adapter | | `src/main.rs:109-239`, `src/broker.rs:283` |
 
 ### 4.2 Trait
 
@@ -502,7 +502,7 @@ Covered today by `tests/broker.rs`, `tests/launch.rs:347,946,1452`, `scripts/e2e
 | `pazz-store-helper` | protocol v1 runner, process groups/jobs, built-in vault-kv. *Done (step 8)* | core, proxy (`http`) |
 | `pazz-proxy` | `Relay` trait, `Registry`, pools, HTTP/TLS client, gateway relay (`Http`), `pazz run` local port | core |
 | `pazz-pg` | Postgres relay | core, proxy (`Relay`, `Registry`, `tcp_connect`) |
-| `pazz-broker` | server, peer checks, `answer`, `release`, approvals, audit log | core (relays/stores injected as trait objects) |
+| `pazz-broker` | server, peer checks, `answer`, `release`, approvals, audit log. *Done (step 9): stores, the user's config and dialogs come through `Host`/`Vault`, implemented by the bin; the relays are linked in (one list, as in step 7), not injected; `pazz broker`'s start-up and the client stay in the bin, see 8.3* | core, proxy, pg |
 | `pazz-agent-claude` | `Agent` + `claude-native` `Sandbox` (settings JSON, native credentials) | core |
 | `pazz-agent-codex` | `Agent` + `codex-native` `Sandbox` | core |
 | `pazz-sandbox-container` | engine pick, agent container, `pazz container`, `pazz relay` | core, broker |
@@ -528,12 +528,12 @@ Claude/Codex sandbox and agent stay in one crate each: both render into one conf
 | `proxy/mod.rs` | *done:* proxy (`Relay`, `Registry`, pools, `Http`); `Placeholder` was already core | Relay | `Registry::issue` lost its `pg::is_url` call: relay `extra()` |
 | `proxy/gateway.rs`, `local.rs`, `http.rs` | *done:* proxy | Relay | |
 | `pg.rs` | *done:* pg | Relay | |
-| `broker.rs` | broker; `Req`/`Resp` → core; `client*` → bin | — | |
-| `peer.rs` | broker | — | |
+| `broker.rs` | *done:* broker; `Req`/`Resp` → core; `client*` → bin | Host | the bin keeps `broker::Cli` (the `Host`, and `Vault` for `Ctx`), `pazz broker`'s start-up (flags to `Policy`, the session watchdog that locks the vault) and `worktree_homes` |
+| `peer.rs` | *done:* broker | — | the unlock agent uses `pazz_broker::peer::sandboxed` |
 | `launch.rs` | bin (orchestration, `Plan`, broker start, `Session`); `claude_settings`, `check_claude_settings`, `CLAUDE_MASKING`, resume → agent-claude; `codex_args`, `check_codex_config` → agent-codex | Sandbox, Agent | |
 | `agent_container.rs`, `container.rs` | sandbox-container | Sandbox | |
 | `scan.rs` | bin, dirs from `Agent::transcript_dirs` | Agent | |
-| `deploy.rs` | bin | — | age-only; sidecar = broker fixed mode |
+| `deploy.rs` | bin | Host | age-only; sidecar = broker fixed mode; its checkout lock is `pazz_broker::CHECKOUT`, its token check `Host::still_serving` |
 | `cli.rs`, `main.rs`, `ops.rs`, `admin.rs`, `doctor.rs`, `dotenv.rs`, `settings.rs`, `needs.rs`, `push.rs` | bin | — | |
 
 ### 8.3 Step order
@@ -545,12 +545,12 @@ Each step is one PR; `scripts/ci.sh` and the e2e scripts touching that area stay
 | 1 | *Done (PR #39).* **fix** vault-kv drops `reach` (S9); **fix** re-validate store hosts/reach on read (S19) | new tests |
 | 2 | *Done (PR #46).* Add conformance suites as parametrised tests over today's code (dir helper, op/himitsu stubs, vault-kv via `e2e-backend.sh`, age-git) | all pass except known gaps |
 | 3 | *Done in part with steps 5 and 6: the root `Cargo.toml` is a workspace with members `crates/*`; the root package stays where it is (moving it to `crates/pazz` is left for when concurrent branches allow).* Workspace skeleton: root `[workspace]`, move crate to `crates/pazz` unchanged | CI green; coordinate with concurrent branches (large move) |
-| 4 | *Done.* Replace ambient globals on the store path (`vault::current()`, backend `CACHE`, `envs::set`) with an explicit context: `ctx::Ctx` (vault, environment, backend and manifest cache, vault lock), built per command in `main` and per request in `broker::answer`; the broker's `ANSWER` lock is gone | full suite |
+| 4 | *Done.* Replace ambient globals on the store path (`vault::current()`, backend `CACHE`, `envs::set`) with an explicit context: `ctx::Ctx` (vault, environment, backend and manifest cache, vault lock), built per command in `main` and per request in `pazz_broker::answer`; the broker's `ANSWER` lock is gone | full suite |
 | 5 | *Done: `pazz_core::Store` and `Guarded` (names, only what was asked for, metadata hosts, capabilities, the per-request cache, agent write limits by caller); impls `store::AgeGit` and `backend::Helper`, which also covers the built-in Vault/OpenBao client (it speaks the same requests in-process, so no separate `VaultKv`). The broker's repeated write checks are gone (RT12).* `Store` trait in-tree; `AgeGit`, `Helper`, `VaultKv` impls; `Guarded` takes agent write rules from `backend.rs:400-446` | S*, `tests/backend.rs`, `tests/vaults.rs`, `tests/rollback.rs` |
 | 6 | *Done in part: `crates/pazz-core` holds names, meta, masking, wire types (`Req`, `Resp`, `Placeholder`), the `Store` trait and `Guarded`, and the policy (`Caller`, the command table, the gate, the protected-environment check, reach, run floor). Still in the root crate: envs and session (they read the user config), grants, guard's text rules and hook. `Registry` went to `pazz-proxy` in step 7.* Extract `pazz-core` (names, meta, envs, session, grants, guard rules, masking, `Registry`, wire types, traits) | full suite |
 | 7 | *Done: `crates/pazz-proxy` and `crates/pazz-pg`, the `Relay` trait (3.2), broker dispatch by `op()`; R6 now has unit tests on `Registry::issue_all`. Two crates, not one (open question 8).* Extract `pazz-proxy`, then `pazz-pg`; introduce `Relay`; broker dispatch by `op()` | R*, `e2e-postgres.sh` |
 | 8 | *Done: `crates/pazz-store-helper` (the protocol v1 runner with its process rules and the built-in Vault/OpenBao client, as `Helper`) and `crates/pazz-store-age` (crypto, manifest, trust, the vault's git, `AgeGit` as a `Store`). `AgeGit` owns the manifest cache and vault lock that were on the context; it gets its key through a `Keys` trait the bin implements (local key, unlock agent, passphrase), so the crate never prompts. Sync, history and trust stay functions on `AgeGit`, not the trait. The unlock agent and autosync stay in the bin (8.2). `pazz-store-helper` depends on `pazz-proxy` for its HTTP client (open question 8). `fast-kdf` is forwarded to `pazz-store-age`; the bin keeps its own `release_builds_use_the_full_work_factor` test against the store it links.* Extract `pazz-store-helper`, then `pazz-store-age` | S*, `e2e-backend.sh`, `e2e-sync.sh`, `interop.rs` |
-| 9 | Extract `pazz-broker` | `tests/broker.rs`, `tests/audit.rs` |
+| 9 | *Done: `crates/pazz-broker` holds `Policy`, `answer` (and the deployment's `answer_fixed`), `release`, approvals with the quiet period and session allow-list, the socket server (`serve_connections`, request framing, peer uid, session binding, `peer.rs`), tunnel dispatch to the relays and the request log. It depends on core, proxy and pg only; what it needs from the bin is two traits: `Host` (open a request's vault, a directory's scope, the deployment still valid, `pazz.toml` reviewed, the value and approval dialogs, grants) and `Vault` (one request's reads and writes, as the CLI does them). The bin implements both (`broker::Cli`, `Ctx`). Pure helpers both sides use moved to core (`env_name`, `select`, `dialog_text`, `random_value`, `check_meta`, `Meta::warnings`/`describe`/`matches`). `pazz broker`'s start-up, the client, `pazz container`/`pazz relay` and the deployment sidecar stay in the bin: they are transports and launchers that call into the crate. No protocol change.* Extract `pazz-broker` | `tests/broker.rs`, `tests/audit.rs` |
 | 10 | `Agent` + `Sandbox` traits in `launch.rs`; then `pazz-agent-claude`, `pazz-agent-codex`, `pazz-sandbox-container` | X*, A*, `e2e-agents.sh`, `e2e-container.sh/.ps1` |
 | 11 | Helper `sha256` pinning; `hello.kind` accepted | S20, docs/backends.md update |
 

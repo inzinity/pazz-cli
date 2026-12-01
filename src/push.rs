@@ -83,7 +83,7 @@ pub fn github(
             bail!("GitHub environment {:?} is not a plain name", pazz_core::clean(e));
         }
     }
-    let entries = runner::select(runner::scope_entries(cx, &store::scope_prefix(), "")?, only)?;
+    let entries = pazz_core::select(runner::scope_entries(cx, &store::scope_prefix(), "")?, only)?;
     if entries.is_empty() {
         bail!("no secrets in this scope to push");
     }

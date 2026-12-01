@@ -44,6 +44,10 @@ impl Agent for Codex {
             "--sandbox",
             "-p",
             "--profile",
+            // both make another directory a writable workspace root
+            "--add-dir",
+            "-C",
+            "--cd",
         ]
     }
 
@@ -58,6 +62,9 @@ impl Agent for Codex {
             "permissions",
             "shell_environment_policy",
             "hooks",
+            // `--profile` by another name; Codex 0.159 rejects it, earlier versions honour it
+            "profile",
+            "profiles",
         ]
         .iter()
         .any(|k| key == *k || key.starts_with(&format!("{k}.")) || key.starts_with(&format!("{k}_")))

@@ -602,6 +602,38 @@ fn a_dialog_waiting_for_the_person_does_not_hold_up_other_requests() {
 }
 
 #[test]
+fn a_value_dialog_left_unanswered_is_no_answer_and_asking_again_is_allowed() {
+    let e = seeded();
+    // what each tool does when its dialog gives up
+    let bin = e.dir("gaveup");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (name, script) in [
+        (
+            "osascript",
+            "#!/bin/sh\necho 'execution error: gave up (-1712)' >&2\nexit 1\n",
+        ),
+        ("zenity", "#!/bin/sh\nexit 5\n"),
+    ] {
+        let p = bin.join(name);
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let b = Broker::start_env(
+        &e,
+        &me(),
+        &[&e.dir("proj/app")],
+        &[],
+        &[("PATH", &path), ("DISPLAY", ":0")],
+    );
+    let app = e.dir("proj/app");
+    for _ in 0..2 {
+        let r = agent(&e, &b, &app, &["request", "later-key"]);
+        assert!(!r.ok && r.err.contains("no answer"), "{}", r.err);
+    }
+}
+
+#[test]
 fn through_the_proxy_a_value_goes_only_to_its_own_host_and_other_hosts_pass_untouched() {
     let e = seeded();
     e.ok(&["insert", "a-key"], Some("value-for-a"));

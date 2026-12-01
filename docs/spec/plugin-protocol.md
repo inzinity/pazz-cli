@@ -130,8 +130,8 @@ User-facing description: [backends.md#writing-a-helper](../backends.md#writing-a
 |---|---|
 | Invocation | absolute path from config, `args` from config; a non-absolute `command` is refused, never looked up on `PATH` at call time |
 | Pin | the file's sha256 MUST equal `Backend.sha256` before each run; a mismatch or a missing pin is refused (6.2) |
-| Environment | the invoking process's environment plus `PAZZ_BACKEND_PROTOCOL=1`. In a broker (`pazz broker`, a session's broker, `pazz container`), `pazz_broker::trust_path_only` first trims the process's `PATH` to absolute, existing entries outside the directories it serves, so a helper's `#!/usr/bin/env python3` can't resolve into the project |
-| Working directory | inherited from the invoking process |
+| Environment | the invoking process's environment minus every `PAZZ_*` variable and every agent marker (`GENERIC_MARKERS` and each adapter's `session_markers`, from `agents::markers`), plus `PAZZ_BACKEND_PROTOCOL=1`. Not an allow-list: signing in is the helper's job and may use any variable (`OP_*`, a cloud's workload identity). In a broker (`pazz broker`, a session's broker, `pazz container`), `pazz_broker::trust_path_only` first trims the process's `PATH` to absolute, existing entries outside the directories it serves, so a helper's `#!/usr/bin/env python3` can't resolve into the project |
+| Working directory | the user's home directory, whatever the invoking process's |
 | Windows, non-`.exe` | run through `py.exe` by absolute path: `%SystemRoot%\py.exe`, else `%LOCALAPPDATA%\Programs\Python\Launcher\py.exe`; never from `PATH` |
 | Requests per process | exactly one |
 | stdin | one JSON object + `\n`, then closed |
@@ -139,7 +139,7 @@ User-facing description: [backends.md#writing-a-helper](../backends.md#writing-a
 | stderr | read up to 64 KiB; on failure its last line, passed through `pazz_core::clean`, goes to pazz's stderr (the human, or the broker log), **never** into a response to an agent. Discarded on success |
 | Deadline | 120 s, then the whole group is killed and the request fails |
 | Leftover children | once the helper exits, 2 s for its output to close, then the group is killed |
-| Failure | non-zero exit, stdout not JSON, or a required field missing (`paths` in `list`, `values` in `get`, `version` in `hello`) |
+| Failure | non-zero exit, stdout not JSON, or a required field missing (`paths` in `list`, `values` in `get`, `version` in `hello`); in `pazz_store_helper::private`, a `private_paths` entry that isn't absolute |
 
 **Messages** (`?` = optional; unknown fields MUST be ignored by both sides):
 
@@ -162,7 +162,7 @@ Meta = {keywords?:[string], description?:string, hosts?:[string],
         reach?:[string], expires?:"YYYY-MM-DD", exposed?:string}
 ```
 
-`private_paths` entries starting with `~/` are expanded to the user's home; entries that are not absolute after that are ignored (`pazz_store_helper::private`).
+`private_paths` entries starting with `~/` are expanded to the user's home; an entry that is not absolute after that is an error naming it (`pazz_store_helper::private`), so a path pazz can't place is never left readable in a session.
 
 Versioning:
 
@@ -177,7 +177,7 @@ Versioning:
 | caller identity, agent/human flag, cwd, argv, scope, environment allow-list, protected-env list | policy is core's; a store that knows "this is an agent" could be built to treat it differently |
 | values of other vaults or other names than requested | |
 
-No request carries any of these. **Gap:** `call_with` does not clear the helper's environment or set its working directory, so a helper run by the CLI inherits the caller's cwd and environment, including agent session markers (`CLAUDECODE`, `PAZZ_AGENT`) when an unsandboxed agent runs `pazz` itself. Inside a sandboxed session the helper runs in the broker, whose environment and cwd are the launcher's.
+No request carries any of these, and `call_with` removes the agent markers and `PAZZ_*` variables from the helper's environment and runs it in the home directory (1.3). The rest of the environment is passed on, so a variable that isn't a marker but still gives the caller away (an agent's own, unlisted one) reaches the helper.
 
 | A store plugin MUST NOT be able to | Enforced by |
 |---|---|
@@ -279,7 +279,7 @@ How the root uses it (`launch::run`, generic over `T: Agent + Sandbox`, so each 
 ### 2.3 MUST / MUST NOT
 
 - A sandbox MUST deny read and write of every `plan.deny` path, deny write of `plan.readonly` and the broker socket's directory, and allow exactly one pazz socket.
-- A sandbox MUST fail rather than run unsandboxed. `claude-native` renders `sandbox.enabled: true`, `failIfUnavailable: true`, `allowUnsandboxedCommands: false`. `codex-native` renders a named permission profile (`default_permissions="pazz"`) and relies on Codex enforcing it; it sets no explicit fail-if-unavailable switch, and X8 has no Codex-specific test.
+- A sandbox MUST fail rather than run unsandboxed. `claude-native` renders `sandbox.enabled: true`, `failIfUnavailable: true`, `allowUnsandboxedCommands: false`. `codex-native` renders a named permission profile (`default_permissions="pazz"`) and relies on Codex enforcing it: Codex (checked in 0.159) has no counterpart to `failIfUnavailable`, so whether a command runs unsandboxed when its sandbox can't start is Codex's behaviour, and X8 has no Codex-specific test (open question 11).
 - A sandbox MUST NOT receive values, except `plan.held` for native credentials; `claude-native` puts them in Claude Code's own process environment, outside its command sandbox.
 - A sandbox MUST NOT decide scope, environments, approvals or which secrets are held; it gets the `Plan`.
 - Project files MUST NOT widen a sandbox without a terminal prompt (`check_project` → `check_config`).
@@ -294,7 +294,7 @@ How the root uses it (`launch::run`, generic over `T: Agent + Sandbox`, so each 
 | agent is a Windows program under WSL | refuse: install the Linux build |
 | project config opens the boundary, or allows a denied path | refuse |
 | project config runs code or widens, human says no | refuse |
-| unsafe agent flags (claude: `--dangerously-*`, `--settings`, `--setting-sources`, `--permission-mode bypassPermissions`; codex: `--yolo`, `--dangerously-*`, `-s`/`--sandbox`, `-p`/`--profile`, `-c` on sandbox, permissions, environment or hook keys) | refuse (`pazz_core::agent::check_args`) |
+| unsafe agent flags (claude: `--dangerously-*`, `--settings`, `--setting-sources`, `--permission-mode bypassPermissions`, `--add-dir`; codex: `--yolo`, `--dangerously-*`, `-s`/`--sandbox`, `-p`/`--profile`, `--add-dir`, `-C`/`--cd`, `-c` on sandbox, permissions, environment, hook or profile (`profile`, `profiles.*`) keys) | refuse (`pazz_core::agent::check_args`) |
 | broker didn't start | refuse (`launch::start_broker`) |
 | any error after unlock | vault locked again if this session unlocked it (root `container::Relock`) |
 
@@ -633,3 +633,4 @@ Numbers are kept from the review; resolved ones (1 store hosts re-validated, 2 v
 5. **Persistent helpers.** Himitsu's 120 req/min limit and 1Password's per-process prompts may push for a long-lived helper per broker. If adopted: `hello.persistent:true`, newline-delimited requests, same limits per request. Wait for a measured problem?
 7. **`Caps.history`**: agents may overwrite and delete in a git vault but not in a store. Is "has history" the right predicate, or should overwrite be refused for agents everywhere for uniformity?
 10. **Deployments and backend vaults.** Deployments are age-only (#35). Should the deployment sidecar read through the `Store` trait, or does deploy stay explicitly `AgeGit`?
+11. **Codex can't be told to fail closed.** Codex 0.159 has no counterpart to `failIfUnavailable`, so `codex-native` falls short of 2.3 if Codex runs a command when its sandbox can't start. Accept and document (SECURITY.md, sandboxed-agents.md do), probe the sandbox before launch, or refuse `pazz codex` where it is unproven? Same as threat-model Q10.

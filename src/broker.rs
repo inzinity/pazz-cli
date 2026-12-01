@@ -282,7 +282,7 @@ fn call_open(sock: &Path, mut req: Req) -> Result<(Resp, UnixStream)> {
     let sent = s.write_all(line.as_bytes());
     let mut buf = Zeroizing::new(String::new());
     let _ = BufReader::new((&s).take(MAX_RESPONSE as u64)).read_line(&mut buf);
-    if buf.len() >= MAX_RESPONSE {
+    if !buf.ends_with('\n') && buf.len() >= MAX_RESPONSE {
         bail!("the pazz broker's answer is too large");
     }
     let r: Resp = match serde_json::from_str(&buf) {
@@ -368,8 +368,25 @@ pub fn client(sock: &Path, mut req: Req) -> Result<()> {
 }
 
 #[cfg(all(test, unix))]
-mod hint_tests {
-    use super::connect_hint;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_takes_every_answer_the_broker_may_send() {
+        let t = tempfile::tempdir().unwrap();
+        let sock = t.path().join("s");
+        let l = UnixListener::bind(&sock).unwrap();
+        // the broker sends a line of at most `MAX_RESPONSE` bytes, its newline included
+        let head = r#"{"ok":true,"names":[""#;
+        let pad = pazz_broker::MAX_RESPONSE - head.len() - r#""]}"#.len() - 1;
+        let line = format!(r#"{head}{}"]}}"#, "x".repeat(pad)) + "\n";
+        assert_eq!(line.len(), pazz_broker::MAX_RESPONSE);
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            c.write_all(line.as_bytes()).unwrap();
+        });
+        call(&sock, Req::default()).unwrap();
+    }
 
     #[test]
     fn only_a_refused_socket_gets_the_sandbox_hint() {

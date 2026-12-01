@@ -345,7 +345,7 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
             "-e",
             "set r to display dialog (item 1 of argv) default answer \"\" with hidden answer with title \"pazz\" buttons {\"Cancel\", \"Store\"} default button \"Store\" giving up after 300",
             "-e",
-            "if gave up of r then error number -128",
+            "if gave up of r then error number -1712",
             "-e",
             "return text returned of r",
             "-e",
@@ -362,12 +362,12 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
     } else {
         return Err(unavailable());
     };
-    let out = c
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|_| unavailable())?;
+    let out = c.stdin(Stdio::null()).output().map_err(|_| unavailable())?;
     let value = Zeroizing::new(String::from_utf8(out.stdout).unwrap_or_default());
+    // the person away is not a "no": osascript reports -1712 when the dialog gave up, zenity exits 5
+    if out.status.code() == Some(5) || String::from_utf8_lossy(&out.stderr).contains("(-1712)") {
+        return Err(pazz_core::Coded(pazz_core::Code::NoAnswer, pazz_broker::NO_ANSWER.into()).into());
+    }
     if !out.status.success() {
         return Err(pazz_core::Coded(pazz_core::Code::Declined, "the user cancelled".into()).into());
     }

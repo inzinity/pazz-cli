@@ -44,6 +44,8 @@ impl Agent for Claude {
             "--setting-sources",
             "--dangerously-skip-permissions",
             "--allow-dangerously-skip-permissions",
+            // more writable directories for the sandbox and the file tools
+            "--add-dir",
         ]
     }
 

@@ -322,11 +322,19 @@ fn restore_refuses_a_version_the_signers_never_vouched_for() {
     };
     git(&["commit", "-qam", "planted"]);
     let planted = head(&e);
-    fs::write(e.store().join("proj/app/db-url.age"), real).unwrap();
+    fs::write(e.store().join("proj/app/db-url.age"), &real).unwrap();
     git(&["commit", "-qam", "back"]);
     let err = e.fail(&["history", "db-url", "--restore", &planted], None);
     assert!(err.contains("isn't covered"), "{err}");
     assert_eq!(e.ok(&["show", "db-url"], None).trim(), "real");
+    // nor read one larger than any secret
+    fs::write(e.store().join("proj/app/db-url.age"), vec![0u8; 2 << 20]).unwrap();
+    git(&["commit", "-qam", "huge"]);
+    let huge = head(&e);
+    fs::write(e.store().join("proj/app/db-url.age"), &real).unwrap();
+    git(&["commit", "-qam", "back"]);
+    let err = e.fail(&["history", "db-url", "--restore", &huge], None);
+    assert!(err.contains("too large"), "{err}");
 }
 
 #[test]

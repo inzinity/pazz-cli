@@ -149,7 +149,7 @@ It refuses to start if any of them:
 
 It asks you first if the project's own settings or `.mcp.json` (in the starting directory or a parent below your home) define hooks, a status line, credential helpers or MCP servers: Claude Code runs those outside the sandbox, as you, while the vault is unlocked. It also asks if they set anything under `sandbox` or `permissions.additionalDirectories`, which Claude Code adds to pazz's sandbox (more writable paths, sockets, hosts), or an `env` name that changes how programs run (`LD_PRELOAD`, `NODE_OPTIONS`), which reaches the hooks outside it.
 
-It also refuses `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` and `--permission-mode bypassPermissions` after `--`.
+It also refuses `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode bypassPermissions` and `--add-dir` (more writable directories) after `--`.
 
 ### Allowing more when the sandbox blocks something
 
@@ -187,7 +187,7 @@ pazz passes `-c` overrides:
 | `shell_environment_policy.ignore_default_excludes` | `false`: variables named like `*KEY*`, `*SECRET*`, `*TOKEN*` don't reach commands |
 | `hooks.PreToolUse`, `hooks.UserPromptSubmit` | `pazz hook` (Codex runs hooks only after you trust them; see below) |
 
-pazz refuses `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, `--dangerously-bypass-hook-trust`, `--sandbox`, `--profile`, and `-c` overrides of `sandbox*`, `default_permissions`, `permissions.*`, `shell_environment_policy` and `hooks` after `--`.
+pazz refuses `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, `--dangerously-bypass-hook-trust`, `--sandbox`, `--profile`, `--add-dir` and `-C`/`--cd` (both make another directory a writable workspace root), and `-c` overrides of `sandbox*`, `default_permissions`, `permissions.*`, `shell_environment_policy`, `hooks`, `profile` and `profiles.*` after `--`.
 
 A trusted project's own `.codex/config.toml` is loaded by Codex too, so pazz asks first if it sets `mcp_servers` or `hooks` (run outside the sandbox) or `sandbox_mode`, `sandbox_workspace_write`, `default_permissions`, `permissions`, `shell_environment_policy` or `profiles` (can add to pazz's profile).
 
@@ -363,6 +363,7 @@ Re-run it after upgrading either agent. Sandbox settings are vendor configuratio
 
 - **Claude Code's Linux sandbox blocks the broker socket, so `pazz run` can't reach it there.** Claude Code's sandbox blocks creating any unix socket on Linux and WSL2 and ignores `allowUnixSockets` (its sandbox-runtime says "seccomp can't filter by path"); only `allowAllUnixSockets` lifts the block, and pazz refuses to start with that set. Checked on Ubuntu 26.04 under WSL2 with Claude Code 2.1.331: a sandboxed `socat` fails with `socket(1, 1, 0): Operation not permitted` whether or not the socket is allowed, or its directory denied. `pazz claude` prints a note on Linux, and a blocked connection says why. Codex's sandbox grants the socket differently ([Codex](#codex)) and was not checked there.
 - **Under WSL2, run the Linux build of the agent.** WSL finds Windows programs on `PATH` as `/mnt/c/...`. They run on the Windows host outside any Linux sandbox, so `pazz claude` and `pazz codex` refuse them, and `pazz doctor` fails them. Install the agent inside WSL2 and put it first on `PATH`. Keep the project in the WSL filesystem, not under `/mnt/c`.
+- **Codex can't be told to refuse running without its sandbox.** Claude Code's `failIfUnavailable` makes a missing sandbox end the session; Codex 0.159 has no such setting, so what happens when its sandbox can't start (on macOS it uses the system's `sandbox-exec`, on Linux its own helper and the kernel's user namespaces and Landlock) is up to Codex. Check the `sandbox:` line Codex prints at startup, and run `scripts/e2e-agents.sh` on a new machine.
 - **On Ubuntu 24.04 and later, Codex's sandbox needs unprivileged user namespaces,** which AppArmor blocks by default (`sysctl kernel.apparmor_restrict_unprivileged_userns`); see Codex's own documentation.
 - **Codex needs networking on in its sandbox to reach the broker socket.** As of Codex 0.159, a sandboxed command can connect to a unix socket only when the permission profile enables networking, and that opens the network too. Restrict it with Codex's own `features.network_proxy` domain rules if you need to. The unlock socket stays closed either way, because the unlock agent refuses sandboxed callers.
 - **Claude Code's masking needs version 2.1.224 or newer with TLS termination.** pazz checks the version. If TLS termination isn't available, the placeholder reaches the server and authentication fails, and nothing leaks.

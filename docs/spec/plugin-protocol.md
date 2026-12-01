@@ -270,12 +270,14 @@ pub trait Sandbox: Sync {
     /// What the person should know before it starts, on this platform
     fn note(&self) -> Option<&'static str>;
     fn launch(&self, plan: &Plan, args: &[String]) -> Result<Launch>;
+    fn probe(&self, plan: &Plan) -> Result<Option<Command>>;
 }
 ```
 
 How the root uses it (`launch::run`, generic over `T: Agent + Sandbox`, so each native sandbox comes with its own agent):
 
 - `check_project` findings go to root `launch::check_config`, which refuses or asks on the terminal. No sandbox decides.
+- `probe`, when a sandbox has one, runs before every launch with the same `Plan`; anything but exit 0 refuses the session.
 - `launch` returns the command and optional config bytes; the root writes the config privately at `Plan::config_file`, sets `PAZZ_AGENT=1`, removes every backend's `private_env` from the command's environment, and `launch::Session` removes the file and stops the broker when the session ends.
 - `PAZZ_BROKER` is rendered from `broker_socket`; `PAZZ_ENV` from `env`.
 - `native_credentials` is `Some` only for `claude-native` (`min_version` = `pazz_agent_claude::MASKING`, 2.1.224). `takes_grants` is true only for `claude-native`. `note` is Claude Code's Linux socket warning.
@@ -283,7 +285,7 @@ How the root uses it (`launch::run`, generic over `T: Agent + Sandbox`, so each 
 ### 2.3 MUST / MUST NOT
 
 - A sandbox MUST deny read and write of every `plan.deny` path, deny write of `plan.readonly` and the broker socket's directory, and allow exactly one pazz socket.
-- A sandbox MUST fail rather than run unsandboxed. `claude-native` renders `sandbox.enabled: true`, `failIfUnavailable: true`, `allowUnsandboxedCommands: false`. `codex-native` renders a named permission profile (`default_permissions="pazz"`) and relies on Codex enforcing it: Codex (checked in 0.159) has no counterpart to `failIfUnavailable`, so whether a command runs unsandboxed when its sandbox can't start is Codex's behaviour, and X8 has no Codex-specific test (open question 11).
+- A sandbox MUST fail rather than run unsandboxed. `claude-native` renders `sandbox.enabled: true`, `failIfUnavailable: true`, `allowUnsandboxedCommands: false`. `codex-native` renders a named permission profile (`default_permissions="pazz"`). Codex has no counterpart to `failIfUnavailable` (checked in 0.159), so before every launch pazz runs a test command with `codex sandbox` under the same overrides and starts Codex only if the sandbox started and kept the command from reading a denied path. That shows the sandbox works on this machine at launch; whether Codex later runs one command without it stays Codex's behaviour. A sandbox whose agent can't refuse by itself MUST provide such a probe (`Sandbox::probe`); the core runs it and refuses the session when it doesn't exit 0.
 - A sandbox MUST NOT receive values, except `plan.held` for native credentials; `claude-native` puts them in Claude Code's own process environment, outside its command sandbox.
 - A sandbox MUST NOT decide scope, environments, approvals or which secrets are held; it gets the `Plan`.
 - Project files MUST NOT widen a sandbox without a terminal prompt (`check_project` → `check_config`).
@@ -632,10 +634,9 @@ History: the split was done in eleven steps, one PR each, from PR #39 (fixes to 
 
 ## 10. Open questions
 
-Numbers are kept from the review; resolved ones (1 store hosts re-validated, 2 vault-kv dropped `reach`: a bug, fixed in PR #39; 3 Linux + Claude Code warns; 6 one `AGENT_DOC`; 8 two relay crates; 9 global state) are closed.
+Numbers are kept from the review; resolved ones (1 store hosts re-validated, 2 vault-kv dropped `reach`: a bug, fixed in PR #39; 3 Linux + Claude Code warns; 6 one `AGENT_DOC`; 8 two relay crates; 9 global state; 11 Codex probed before launch) are closed.
 
 4. **Hash pinning vs interpreters.** Pinning `pazz-backend-1password` doesn't pin `python3` or `op`. Pin the resolved interpreter path too, or accept and document? Should brew/contrib upgrades re-prompt every time (friction), or should the release ship known hashes for T1 helpers?
 5. **Persistent helpers.** Himitsu's 120 req/min limit and 1Password's per-process prompts may push for a long-lived helper per broker. If adopted: `hello.persistent:true`, newline-delimited requests, same limits per request. Wait for a measured problem?
 7. **`Caps.history`**: agents may overwrite and delete in a git vault but not in a store. Is "has history" the right predicate, or should overwrite be refused for agents everywhere for uniformity?
 10. **Deployments and backend vaults.** Deployments are age-only (#35). Should the deployment sidecar read through the `Store` trait, or does deploy stay explicitly `AgeGit`?
-11. **Codex can't be told to fail closed.** Codex 0.159 has no counterpart to `failIfUnavailable`, so `codex-native` falls short of 2.3 if Codex runs a command when its sandbox can't start. Accept and document (SECURITY.md, sandboxed-agents.md do), probe the sandbox before launch, or refuse `pazz codex` where it is unproven? Same as threat-model Q10.

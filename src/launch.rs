@@ -565,6 +565,19 @@ pub fn run<T: Agent + Sandbox>(
             hook_command: &hook,
             config_file: &settings,
         };
+        if let Some(mut probe) = agent.probe(&plan)? {
+            let status = probe
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .status()
+                .with_context(|| format!("could not start {} (is it installed and on PATH?)", agent.name()))?;
+            if !status.success() {
+                bail!(
+                    "{}'s sandbox didn't keep pazz's files from a test command; pazz won't start a session it can't keep sandboxed",
+                    agent.product()
+                );
+            }
+        }
         let Launch { command: mut c, config } = agent.launch(&plan, args)?;
         if let Some(config) = config {
             store::write_private(&settings, &config)?;

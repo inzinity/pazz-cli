@@ -131,19 +131,43 @@ impl Sandbox for Codex {
     }
 
     fn launch(&self, plan: &Plan, args: &[String]) -> Result<Launch> {
-        let tmp: Vec<String> = ["/tmp", "/private/tmp"]
-            .into_iter()
-            .map(String::from)
-            .chain(std::env::var("TMPDIR").ok())
-            .collect();
-        // On macOS denying the socket's directory stops listing it, and connecting still works;
-        // Linux's sandbox refuses connecting to a socket in a denied directory
-        let socket_dir = if cfg!(target_os = "macos") { "deny" } else { "read" };
         Ok(Launch {
-            command: command(args, overrides(plan, &tmp, socket_dir)),
+            command: command(args, local_overrides(plan)),
             config: None,
         })
     }
+
+    /// Codex has no counterpart to `failIfUnavailable` (0.159), so `codex sandbox` runs a command
+    /// under the same overrides first, which must fail to read a denied path that exists.
+    fn probe(&self, plan: &Plan) -> Result<Option<Command>> {
+        let denied = plan
+            .deny
+            .iter()
+            .find(|p| p.exists())
+            .context("none of the paths the sandbox denies exist to check it with")?;
+        let mut c = Command::new("codex");
+        c.arg("sandbox")
+            .args(local_overrides(plan))
+            .args(["--", "/bin/sh", "-c", PROBE, "sh"])
+            .arg(denied)
+            .current_dir(plan.project);
+        Ok(Some(c))
+    }
+}
+
+/// Exits 0 only when `$1` can't be read.
+const PROBE: &str = r#"if [ -d "$1" ]; then ls -- "$1"; else cat -- "$1"; fi >/dev/null 2>&1 && exit 3; exit 0"#;
+
+fn local_overrides(plan: &Plan) -> Vec<String> {
+    let tmp: Vec<String> = ["/tmp", "/private/tmp"]
+        .into_iter()
+        .map(String::from)
+        .chain(std::env::var("TMPDIR").ok())
+        .collect();
+    // On macOS denying the socket's directory stops listing it, and connecting still works;
+    // Linux's sandbox refuses connecting to a socket in a denied directory
+    let socket_dir = if cfg!(target_os = "macos") { "deny" } else { "read" };
+    overrides(plan, &tmp, socket_dir)
 }
 
 /// `codex [subcommand] -c … [args]`

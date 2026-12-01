@@ -149,6 +149,10 @@ pub trait Sandbox: Sync {
     /// What the person should know before it starts, on this platform
     fn note(&self) -> Option<&'static str>;
     fn launch(&self, plan: &Plan, args: &[String]) -> Result<Launch>;
+    /// A command the core runs before each launch, which exits 0 only if the sandbox starts here
+    /// and keeps `plan.deny` from what it runs; `None` where the agent itself refuses to run
+    /// unsandboxed.
+    fn probe(&self, plan: &Plan) -> Result<Option<Command>>;
 }
 
 /// Refuses flags that would replace or switch off the sandbox. `--flag=value`, and a short flag with

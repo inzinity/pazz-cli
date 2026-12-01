@@ -160,9 +160,14 @@ fn call_with(vault: &str, b: &Backend, req: Value) -> Result<Value> {
             b.command
         );
     }
-    if b.sha256.as_deref() != Some(sha256(&b.command)?.as_str()) {
+    let state = match &b.sha256 {
+        None => Some("is not pinned"),
+        Some(pin) if *pin != sha256(&b.command)? => Some("changed since it was pinned"),
+        Some(_) => None,
+    };
+    if let Some(state) = state {
         bail!(
-            "backend helper {} for vault {vault} changed since it was pinned; review it, then run `pazz vault pin {vault}`",
+            "backend helper {} for vault {vault} {state}; review it, then run `pazz vault pin {vault}`",
             b.command
         );
     }

@@ -844,7 +844,11 @@ fn s20_a_helper_without_a_pin_is_refused() {
         .collect();
     fs::write(&cfg, text).unwrap();
     let r = s.human(&["run", "--", "echo", "ran"], None);
-    assert!(!r.ok && r.err.contains("pazz vault pin team"), "{}", r.err);
+    assert!(
+        !r.ok && r.err.contains("is not pinned") && r.err.contains("pazz vault pin team"),
+        "{}",
+        r.err
+    );
     s.ok(&["vault", "pin", "team"], None);
     s.ok(&["run", "--", "true"], None);
 }

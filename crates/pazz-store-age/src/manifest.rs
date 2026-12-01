@@ -351,7 +351,10 @@ pub struct Sealed {
 
 pub fn seal(g: &AgeGit, mut m: Manifest) -> Result<Sealed> {
     use base64::Engine;
-    *m.clock.entry(device_id(g)?).or_insert(0) += 1;
+    let n = m.clock.entry(device_id(g)?).or_insert(0);
+    *n = n
+        .checked_add(1)
+        .context("this device's manifest clock is at its maximum")?;
     m.format = Some(FORMAT);
     m.vault = match m.vault {
         Some(v) => Some(v),
@@ -594,6 +597,30 @@ mod tests {
         ] {
             assert!(check_shape(&broken).is_err(), "{broken:?}");
         }
+    }
+
+    struct NoKeys;
+    impl crate::Keys for NoKeys {
+        fn decrypt(&self, _: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+            bail!("no key")
+        }
+        fn sign(&self, _: &[u8]) -> Result<[u8; 64]> {
+            bail!("no key")
+        }
+        fn signer(&self) -> Result<String> {
+            bail!("no key")
+        }
+    }
+
+    #[test]
+    fn a_clock_at_its_maximum_is_an_error_not_a_wrap() {
+        let d = tempfile::tempdir().unwrap();
+        let g = AgeGit::new("t", d.path().join("store"), d.path().join("state"), Box::new(NoKeys));
+        let full = Manifest {
+            clock: [(device_id(&g).unwrap(), u64::MAX)].into(),
+            ..Default::default()
+        };
+        assert!(seal(&g, full).err().unwrap().to_string().contains("maximum"));
     }
 
     #[test]

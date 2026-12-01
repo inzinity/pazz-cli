@@ -26,7 +26,7 @@ No release yet. What exists now:
 ### Agents
 - On Windows, the agent image is built from this binary's commit in the local repo even after that checkout has moved to another branch, instead of falling back to GitHub; it no longer picks up uncommitted edits in that checkout.
 - When that repo is gone, `pazz claude` / `pazz codex` on Windows say so before fetching from GitHub, and a failed fetch says a private repo can't be reached that way, instead of only "building failed".
-- `pazz claude` / `pazz codex` on Windows mount what a link under the project's `.claude` points to outside it (shared hooks, skills), read-only, so a project's hooks run in the container instead of failing as "not found", which let every command through.
+- `pazz claude` / `pazz codex` on Windows mount what a link under the project's `.claude` points to outside it (shared hooks, skills), read-only, so a project's hooks run in the container instead of failing as "not found", which let every command through; the image has `python3` for hooks written in Python.
 - `pazz claude` / `pazz codex` on Windows try podman before Docker, so a Docker Desktop that answers but can't build no longer wins; `pazz container` still tries Docker first, as it must use the engine running the dev container.
 - `pazz claude` in a container (on Windows, or in a dev container) ends with a resume command that works, `pazz claude -- --resume <id>`, instead of leaving only Claude Code's, which names a settings file that is gone.
 - Ending a container session no longer prints podman's `no exec session ... found` for the relay; the relay's errors still show when it fails while the container runs.

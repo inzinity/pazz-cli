@@ -1,6 +1,6 @@
 //! `pazz claude` and `pazz codex` on Windows. Windows has no sandbox for an agent, so the agent runs in
 //! a container that mounts only this project, served by this host exactly as `pazz container` serves
-//! a dev container. The image (Linux pazz built from this binary's commit, Node, Claude Code and
+//! a dev container. The image (Linux pazz built from this binary's commit, Node, Python for hooks, Claude Code and
 //! Codex) is built once and reused.
 use crate::{container, guard, session};
 use anyhow::{Context, Result, bail};
@@ -56,7 +56,7 @@ fn dockerfile(source: Source) -> String {
         r#"FROM docker.io/library/rust:1-bookworm AS build
 {build}
 FROM docker.io/library/node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g @anthropic-ai/claude-code @openai/codex
 COPY --from=build /usr/local/cargo/bin/pazz /usr/local/bin/pazz

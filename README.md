@@ -161,7 +161,7 @@ Password managers with agent access (1Password, Bitwarden Agent Access) are the 
 
 ## Direction
 
-pazz is being restructured, step by step, into a small audited core plus plugins. The core owns every decision (scope, environments, protection, approvals, what is released, the audit log); plugins answer narrow questions and never decide. What exists today, by plugin kind:
+pazz is a small audited core plus plugins, each in its own crate. The core owns every decision (scope, environments, protection, approvals, what is released, the audit log); plugins answer narrow questions and never decide. What exists today, by plugin kind:
 
 | Kind | Does | Today |
 |---|---|---|

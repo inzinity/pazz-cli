@@ -245,11 +245,11 @@ pub fn read_request(conn: &mut UnixStream, deadline: Instant, max: usize) -> Res
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if chunk[..n].contains(&b'\n') {
-            break;
-        }
         if buf.len() > max {
             bail!("request too large");
+        }
+        if chunk[..n].contains(&b'\n') {
+            break;
         }
     }
     match String::from_utf8(std::mem::take(&mut *buf)) {
@@ -1320,6 +1320,22 @@ mod tests {
             .unwrap()
         );
         assert!(approve(&p, &["a"], false, never).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_request_line_over_the_limit_is_refused_even_with_its_newline_in_the_last_chunk() {
+        for (len, ok) in [(MAX_REQUEST, true), (MAX_REQUEST + 1, false)] {
+            let (mut a, mut b) = UnixStream::pair().unwrap();
+            let line = format!("{}\n", "a".repeat(len - 1));
+            let w = std::thread::spawn(move || {
+                let _ = b.write_all(line.as_bytes());
+            });
+            let r = read_request(&mut a, Instant::now() + Duration::from_secs(5), MAX_REQUEST);
+            assert_eq!(r.is_ok(), ok, "{len}");
+            drop(a);
+            w.join().unwrap();
+        }
     }
 
     #[cfg(unix)]

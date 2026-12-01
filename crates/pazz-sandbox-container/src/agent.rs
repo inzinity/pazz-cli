@@ -1,9 +1,9 @@
 //! Windows has no sandbox for an agent, so `pazz claude` and `pazz codex` run it in a container that
 //! mounts only the project, served by the host exactly as `pazz container` serves a dev container.
-//! The image (Linux pazz built from the host's commit, Node, Claude Code and Codex) is built once and
-//! reused.
+//! The image (Linux pazz built from the host's commit, Node, Python for hooks, Claude Code and Codex)
+//! is built once and reused.
 use anyhow::{Context, Result, bail};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 const REPO: &str = "https://github.com/inzinity/pazz-cli";
@@ -39,7 +39,7 @@ fn dockerfile(source: Source) -> String {
         r#"FROM docker.io/library/rust:1-bookworm AS build
 {build}
 FROM docker.io/library/node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g @anthropic-ai/claude-code @openai/codex
 COPY --from=build /usr/local/cargo/bin/pazz /usr/local/bin/pazz
@@ -183,8 +183,71 @@ pub fn host_form(p: &Path) -> String {
 const OWNER_LABEL: &str = "pazz.agent.owner";
 const NAME_PREFIX: &str = "pazz-agent-";
 
-/// The container: the project and its home volume, nothing else of the host.
-fn run_args(name: &str, project: &Path, workdir: &str, image: &str) -> Vec<String> {
+/// Where a link's absolute target appears in the container: podman machine shows a link to `C:\x`
+/// as `/mnt/c/x`. None for a target with no drive letter.
+fn container_path(target: &Path) -> Option<String> {
+    let t = host_form(target);
+    let (drive, rest) = t.split_once(':')?;
+    let drive = drive
+        .chars()
+        .next()
+        .filter(|c| drive.len() == 1 && c.is_ascii_alphabetic())?;
+    Some(format!(
+        "/mnt/{}{}",
+        drive.to_ascii_lowercase(),
+        rest.replace('\\', "/").trim_end_matches('/')
+    ))
+}
+
+/// A link under the project's `.claude` to a folder outside it, such as shared hooks or skills.
+pub struct Link {
+    pub path: PathBuf,
+    /// The folder it points to, canonical
+    pub target: PathBuf,
+    /// Where the link points in the container; None when it won't resolve there
+    pub at: Option<String>,
+}
+
+/// Links under the project's `.claude` to folders outside it, mounted read-only where they point in
+/// the container. Without them a hook the project's settings name is missing there, and Claude Code
+/// runs every command without it.
+pub fn linked(project: &Path) -> Vec<Link> {
+    let mut links = Vec::new();
+    let mut dirs = vec![project.join(".claude")];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else { continue };
+            if !kind.is_symlink() {
+                if kind.is_dir() {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            let (Ok(link), Ok(target)) = (std::fs::read_link(&path), path.canonicalize()) else {
+                continue;
+            };
+            if target.starts_with(project) || !target.is_dir() {
+                continue;
+            }
+            let at = link.is_absolute().then(|| container_path(&link)).flatten();
+            if at.is_none() {
+                eprintln!(
+                    "[pazz] {} won't resolve in the container: link it by absolute path",
+                    path.display()
+                );
+            }
+            links.push(Link { path, target, at });
+        }
+    }
+    links.sort_by(|a, b| a.target.cmp(&b.target));
+    links
+}
+
+/// The container: the project, its home volume and the folders `linked` points to, nothing else of
+/// the host.
+fn run_args(name: &str, project: &Path, workdir: &str, image: &str, linked: &[Link]) -> Vec<String> {
     let host = host_form(project);
     let mut args: Vec<String> = [
         "run",
@@ -205,6 +268,11 @@ fn run_args(name: &str, project: &Path, workdir: &str, image: &str) -> Vec<Strin
     // renamed away or replaced from the writable project: commits happen on the host, as under Codex.
     if project.join(".git").symlink_metadata().is_ok() {
         args.extend(["-v".into(), format!(r"{host}\.git:{workdir}/.git:ro")]);
+    }
+    for l in linked {
+        if let Some(at) = &l.at {
+            args.extend(["-v".into(), format!("{}:{at}:ro", host_form(&l.target))]);
+        }
     }
     args.extend(
         [
@@ -271,11 +339,12 @@ pub struct Container {
 }
 
 impl Container {
-    /// Starts the container for `project` from `image`, named after this process.
-    pub fn start(engine: &str, project: &Path, image: &str) -> Result<Container> {
+    /// Starts the container for `project` from `image`, with the folders `linked` points to, named
+    /// after this process.
+    pub fn start(engine: &str, project: &Path, image: &str, linked: &[Link]) -> Result<Container> {
         let name = format!("{NAME_PREFIX}{}", std::process::id());
         let workdir = workdir(project);
-        let run: Vec<String> = run_args(&name, project, &workdir, image);
+        let run: Vec<String> = run_args(&name, project, &workdir, image, linked);
         let id = crate::output(engine, &run.iter().map(String::as_str).collect::<Vec<_>>())
             .context("starting the agent's container")?;
         Ok(Container {
@@ -323,7 +392,13 @@ mod windows_tests {
 
     #[test]
     fn the_container_sees_only_the_project_and_the_logins_volume() {
-        let args = run_args("n", Path::new(r"\\?\C:\Users\me\my app"), "/workspaces/myapp", "img");
+        let args = run_args(
+            "n",
+            Path::new(r"\\?\C:\Users\me\my app"),
+            "/workspaces/myapp",
+            "img",
+            &[],
+        );
         assert_eq!(args.iter().filter(|a| *a == "-v").count(), 2, "{args:?}");
         assert!(
             args.contains(&r"C:\Users\me\my app:/workspaces/myapp".to_string()),
@@ -339,7 +414,7 @@ mod windows_tests {
         let t = tempfile::tempdir().unwrap();
         let project = t.path().canonicalize().unwrap();
         std::fs::create_dir_all(project.join(".git").join("hooks")).unwrap();
-        let args = run_args("n", &project, "/workspaces/p", "img");
+        let args = run_args("n", &project, "/workspaces/p", "img", &[]);
         let host = host_form(&project);
         // `commondir`, submodules and worktrees would point git at hooks and config of the agent's
         assert!(
@@ -354,12 +429,55 @@ mod windows_tests {
         let t = tempfile::tempdir().unwrap();
         let project = t.path().canonicalize().unwrap();
         std::fs::write(project.join(".git"), "gitdir: C:/elsewhere").unwrap();
-        let args = run_args("n", &project, "/workspaces/p", "img");
+        let args = run_args("n", &project, "/workspaces/p", "img", &[]);
         let host = host_form(&project);
         assert!(
             args.contains(&format!(r"{host}\.git:/workspaces/p/.git:ro")),
             "{args:?}"
         );
+    }
+
+    fn junction(link: &Path, target: &Path) {
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let ok = Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+    }
+
+    #[test]
+    fn links_in_claude_to_outside_the_project_are_mounted_read_only_where_they_point() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let (project, shared) = (root.join("p"), root.join("shared"));
+        std::fs::create_dir_all(project.join("inside")).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        junction(&project.join(r".claude\hooks\_shared"), &shared);
+        junction(&project.join(r".claude\skills\own"), &project.join("inside"));
+        let links = linked(&project);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, shared);
+        let at = container_path(&shared).unwrap();
+        assert!(at.starts_with("/mnt/") && at.ends_with("/shared"), "{at}");
+        let args = run_args("n", &project, "/workspaces/p", "img", &links);
+        assert!(args.contains(&format!("{}:{at}:ro", host_form(&shared))), "{args:?}");
+    }
+
+    #[test]
+    fn link_targets_map_to_the_engines_drive_mounts() {
+        assert_eq!(
+            container_path(Path::new(r"\\?\C:\Users\me\hooks\")).as_deref(),
+            Some("/mnt/c/Users/me/hooks")
+        );
+        assert_eq!(container_path(Path::new(r"D:\x")).as_deref(), Some("/mnt/d/x"));
+        assert_eq!(container_path(Path::new(r"\\?\UNC\srv\share\x")), None);
     }
 
     #[test]

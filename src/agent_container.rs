@@ -5,22 +5,60 @@ use crate::ctx::Ctx;
 use crate::{container, session};
 use anyhow::{Result, bail};
 use pazz_core::agent::Agent;
-use pazz_sandbox_container::agent::{Container, host_form, image, remove_abandoned};
-use std::path::Path;
+use pazz_sandbox_container::agent::{Container, Link, host_form, image, linked, remove_abandoned};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// What the container must never see: your home as a whole, pazz's config and the vaults' stores.
+struct Private {
+    home: Option<PathBuf>,
+    secret: Vec<PathBuf>,
+}
+
+fn private() -> Result<Private> {
+    let mut secret = vec![crate::vault::config_root()];
+    secret.extend(crate::vault::all()?.into_iter().map(|v| v.store));
+    Ok(Private {
+        home: dirs::home_dir().and_then(|h| h.canonicalize().ok()),
+        secret: secret.iter().filter_map(|p| p.canonicalize().ok()).collect(),
+    })
+}
 
 /// The container sees all of the project, so it must not be a folder that holds your home, pazz's
 /// config or a vault's store.
-fn check_project(project: &Path) -> Result<()> {
-    let mut private: Vec<std::path::PathBuf> = dirs::home_dir().into_iter().collect();
-    private.push(crate::vault::config_root());
-    private.extend(crate::vault::all()?.into_iter().map(|v| v.store));
-    for p in private.iter().filter_map(|p| p.canonicalize().ok()) {
+fn check_project(project: &Path, private: &Private) -> Result<()> {
+    for p in private.home.iter().chain(&private.secret) {
         if p.starts_with(project) {
             bail!(
                 "{} holds {}; start from a project directory",
                 host_form(project),
-                host_form(&p)
+                host_form(p)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Nor may a folder a link under `.claude` points to, which the container sees too.
+fn check_links(links: &[Link], private: &Private) -> Result<()> {
+    for l in links {
+        if let Some(p) = private
+            .secret
+            .iter()
+            .find(|p| p.starts_with(&l.target) || l.target.starts_with(p))
+        {
+            bail!(
+                "{} links to {}, near {}; link a folder of its own",
+                l.path.display(),
+                host_form(&l.target),
+                host_form(p)
+            );
+        }
+        if private.home.as_ref().is_some_and(|h| h.starts_with(&l.target)) {
+            bail!(
+                "{} links to {}, which holds your home",
+                l.path.display(),
+                host_form(&l.target)
             );
         }
     }
@@ -37,7 +75,10 @@ pub fn run(
 ) -> Result<()> {
     let project = std::env::current_dir()?.canonicalize()?;
     session::project_scope(&project)?;
-    check_project(&project)?;
+    let private = private()?;
+    check_project(&project, &private)?;
+    let links = linked(&project);
+    check_links(&links, &private)?;
     // pazz starts this container itself, so no dev container ties it to one engine: podman first, as
     // it runs rootless and Docker Desktop's engine can answer a version check yet fail every build
     let engine = pazz_sandbox_container::engine_from(&["podman", "docker"])?;
@@ -48,7 +89,7 @@ pub fn run(
     // the relay inside must speak the same protocol as this host, so the image holds pazz built
     // from exactly this binary's commit
     let image = image(&engine, env!("PAZZ_COMMIT"), Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    let c = Container::start(&engine, &project, &image)?;
+    let c = Container::start(&engine, &project, &image, &links)?;
 
     let options = container::Options {
         name: Some(c.id.clone()),
@@ -90,6 +131,26 @@ mod windows_tests {
     #[test]
     fn a_folder_holding_home_is_refused() {
         let home = dirs::home_dir().unwrap().canonicalize().unwrap();
-        assert!(check_project(home.parent().unwrap()).is_err());
+        assert!(check_project(home.parent().unwrap(), &private().unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_link_near_a_store_is_refused() {
+        let shared = PathBuf::from(r"C:\shared");
+        let links = [Link {
+            path: PathBuf::from(r"C:\p\.claude\hooks\_shared"),
+            target: shared.clone(),
+            at: Some("/mnt/c/shared".into()),
+        }];
+        let none = Private {
+            home: None,
+            secret: vec![],
+        };
+        assert!(check_links(&links, &none).is_ok());
+        let secret = Private {
+            home: None,
+            secret: vec![shared.join("store")],
+        };
+        assert!(check_links(&links, &secret).is_err());
     }
 }

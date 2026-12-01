@@ -615,6 +615,21 @@ fn a_clone_refuses_trust_files_or_a_wrapped_key_the_manifest_doesnt_sign() {
 }
 
 #[test]
+fn a_remote_that_deletes_the_wrapped_key_is_refused_at_sync() {
+    let (a, bare) = machine_a();
+    a.ok(&["insert", "/x"], Some("v"));
+    a.ok(&["sync"], None);
+    let t = attacker(&bare);
+    let r = t.path().join("r");
+    git(&r, &["rm", "-q", ".identity.age"]);
+    git(&r, &["commit", "-qm", "cleanup"]);
+    git(&r, &["push", "-q"]);
+    let err = a.fail(&["sync"], None);
+    assert!(err.contains(".identity.age without the vault's signature"), "{err}");
+    assert!(a.store().join(".identity.age").exists());
+}
+
+#[test]
 fn a_wrapped_key_that_isnt_the_vaults_is_never_unlocked() {
     let (a, _bare) = Env::format1();
     let other = Env::ready();

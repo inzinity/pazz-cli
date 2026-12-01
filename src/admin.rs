@@ -776,16 +776,18 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
         )));
     }
     // the pin doesn't cover the wrapped key, and the merge below would sign whatever is on disk:
-    // each trust file must be as one side signed it
+    // each trust file must be as one side signed it, and absent only if one side signed it absent
     let signed: Vec<_> = [&local.trust, &remote.trust].into_iter().flatten().collect();
+    let trust_now = store::trust_map(&cx.age);
     if !signed.is_empty()
-        && let Some((k, _)) = store::trust_map(&cx.age)
-            .into_iter()
-            .find(|(k, v)| !signed.iter().any(|t| t.get(k) == Some(v)))
+        && let Some(k) = trust_now
+            .keys()
+            .chain(signed.iter().flat_map(|t| t.keys()))
+            .find(|k| !signed.iter().any(|t| t.get(*k) == trust_now.get(*k)))
     {
         return Err(restore(anyhow::anyhow!(
             "the remote changes {} without the vault's signature. Nothing was changed",
-            pazz_core::clean(&k)
+            pazz_core::clean(k)
         )));
     }
     let mut disk = std::collections::BTreeMap::new();

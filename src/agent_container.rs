@@ -3,7 +3,7 @@
 //! a dev container. The image (Linux pazz built from this binary's commit, Node, Claude Code and
 //! Codex) is built once and reused.
 use crate::ctx::Ctx;
-use crate::{container, guard, session};
+use crate::{container, session};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -73,7 +73,13 @@ fn copy_source(from: &Path, to: &Path) -> Result<()> {
         std::fs::create_dir_all(to)?;
         std::fs::copy(from.join(f), to.join(f)).with_context(|| format!("copying {f}"))?;
     }
-    for e in walkdir::WalkDir::new(from.join("src")) {
+    // the root package and the workspace crates beside it, never a build directory inside them
+    let walk = ["src", "crates"].map(|d| {
+        walkdir::WalkDir::new(from.join(d))
+            .into_iter()
+            .filter_entry(|e| e.file_name() != "target")
+    });
+    for e in walk.into_iter().flatten() {
         let e = e?;
         let rel = e.path().strip_prefix(from)?;
         if e.file_type().is_dir() {
@@ -466,6 +472,9 @@ mod windows_tests {
             "build.rs",
             "src/main.rs",
             "src/store/mod.rs",
+            "crates/pazz-core/Cargo.toml",
+            "crates/pazz-core/src/lib.rs",
+            "crates/pazz-core/target/big",
             "target/big",
         ] {
             let p = from.path().join(f);
@@ -475,6 +484,8 @@ mod windows_tests {
         copy_source(from.path(), to.path()).unwrap();
         assert!(to.path().join("src/store/mod.rs").is_file());
         assert!(to.path().join("build.rs").is_file());
+        assert!(to.path().join("crates/pazz-core/src/lib.rs").is_file());
+        assert!(!to.path().join("crates/pazz-core/target").exists());
         assert!(!to.path().join("target").exists());
     }
 }

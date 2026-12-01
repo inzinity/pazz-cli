@@ -4,7 +4,7 @@ Status: **draft**. Part 1 documents the wire protocol **as implemented** at `ddf
 
 Keywords MUST / MUST NOT / SHOULD are used as in RFC 2119. In Part 1 they describe what the code enforces today; anything not enforced is called out as such.
 
-Citations are `file:line` against `ddf0de0`.
+Citations are `file:line` against `ddf0de0`. Weaknesses fixed since then (mostly by PRs #40–#44) are marked *Fixed* in place, citing the current code by function; the rest of Part 1 still describes `ddf0de0`.
 
 ---
 
@@ -31,7 +31,7 @@ There is **no native Windows broker**: `pazz broker` bails on non-unix (`src/mai
 |---|---|---|---|
 | Unix socket, session broker | `/tmp/pazz-broker-<uid>/agent-<launcher pid>.sock` (`src/launch.rs:971`) | dir 0711, owned by user, not group/world-writable (`src/broker.rs:190-203`); socket 0666 (`src/broker.rs:300`); kernel peer uid + session ancestry | thread per connection (`src/broker.rs:320-330`); answers serialised by `ANSWER` mutex (`src/broker.rs:334`) except while a dialog is open (`src/broker.rs:342-356`) |
 | Unix socket, account broker | default `/tmp/pazz-broker-<uid>/broker.sock` (`src/broker.rs:71-73`) or `--socket` | same as above, minus session ancestry | same |
-| Unix socket, deploy sidecar | `--socket` path (`src/deploy.rs:387-399`) | dir created with `create_dir_all`, **not** checked; existing non-socket at path refused; socket 0666; peer uid only if `--for` given | same |
+| Unix socket, deploy sidecar | `--socket` path (`src/deploy.rs:387-399`) | dir created with `create_dir_all`, **not** checked; existing non-socket at path refused; socket 0666; peer uid only if `--for` given. *Fixed (PR #41): the directory must pass `broker::secure_dir`, and without `--for` only the sidecar's own uid is answered (`deploy::serve`)* | same |
 | Unix socket, relay | `/tmp/pazz-relay/broker.sock` in container (`src/container.rs:19`) | dir created, not checked; socket 0666 (`src/container.rs:522`); **no peer check** (container is the boundary) | **one connection at a time**, sequential (`src/container.rs:526-553`) |
 | Exec pipe, relay ↔ host | stdin/stdout of `<engine> exec -i <id> pazz relay` (`src/container.rs:328-334`) | trust = container engine CLI | sequential, one outstanding request |
 | Loopback TCP, `pazz run` | `127.0.0.1:<ephemeral>` (`src/proxy/local.rs:19`) | Linux: peer must be same uid via `/proc/net/tcp` (`src/proxy/local.rs:132-148`); elsewhere token/secret only | thread per connection, pool 256 (`src/proxy/mod.rs:60`) |
@@ -84,7 +84,7 @@ There is **no native Windows broker**: `pazz broker` bails on non-unix (`src/mai
 | `op` | Purpose | Request fields | Success response | Notes |
 |---|---|---|---|---|
 | `env` | values for `pazz run` | `cwd, env, argv, only` | `env`, `notes`, `placeholders` | approval checked **before** decrypt (`src/broker.rs:593-596`); host-tagged handling §1.8 |
-| `names` | variable names `env` would give (`pazz needs`) | `cwd, env` | `names` = var names | in held/no-hosted mode decrypts tagged entries to test for Postgres URL (`src/broker.rs:624-631`) |
+| `names` | variable names `env` would give (`pazz needs`) | `cwd, env` | `names` = var names | in held/no-hosted mode decrypts tagged entries to test for Postgres URL (`src/broker.rs:624-631`). *Fixed (PR #40): filters by the held list of paths, decrypts nothing; a sidecar's `names` is exactly what its `env` releases (PR #44)* |
 | `ls` | entries in scope | `cwd, env` | `names` = store paths | |
 | `envs` | allowed/refused environments | `cwd, env` | `names` = `"current  X"`, `"allowed  Y[ note]"`, `"refused  Z"` | formatted text (`src/broker.rs:643-668`) |
 | `find` | search | `cwd, env, name`=pattern | `names` = `path + describe()` text | |
@@ -119,13 +119,13 @@ Name rules for write ops (`target`, `src/broker.rs:1013-1026`): relative, no lea
 | Check | How | Where | Applies to |
 |---|---|---|---|
 | Kernel uid | macOS `getpeereid`, Linux `SO_PEERCRED` | `src/broker.rs:88-116` | all unix-socket servers; allowed if `policy.uids` empty **or** contains uid (`src/broker.rs:397`) |
-| Session ancestry | peer pid (macOS `LOCAL_PEERPID`, Linux `SO_PEERCRED.pid`) walked up parent chain ≤256 steps to the launcher pid; reparented (detached) processes fail | `src/peer.rs:5-36`, `:120-134`; used `src/broker.rs:389-391` | session broker only (`policy.session` set) |
+| Session ancestry | peer pid (macOS `LOCAL_PEERPID`, Linux `SO_PEERCRED.pid`) walked up parent chain ≤256 steps to the launcher pid; reparented (detached) processes fail. *Fixed (PR #44): the peer is pinned before the walk (macOS: audit token pid + pid version; Linux: `SO_PEERPIDFD` on 6.5+, else `pidfd_open`; no pidfd, as before Linux 5.3, refuses) and must still be that process afterwards (`peer::peer`, `Peer::still_running`, `broker::handle`)* | `src/peer.rs:5-36`, `:120-134`; used `src/broker.rs:389-391` | session broker only (`policy.session` set) |
 | Sandbox detection | macOS `LOCAL_PEERTOKEN` + `sandbox_check_by_audit_token`; Linux `NoNewPrivs` gained or `mnt/net/user` ns differ | `src/peer.rs:41-93` | **unlock agent only** (Part 3), not the broker |
 | Socket dir integrity | owned by us, not group/world writable | `src/broker.rs:190-203` | session/account broker only |
 | Container boundary | none at the relay; host trusts what arrives over the exec pipe as "container" | `src/container.rs:521-522`, `:404` | relay |
-| Deploy token | **not a client credential**: the token configures the sidecar (machine key, folder, pinned signers, rollback floor, expiry) (`src/deploy.rs:24-34`, `:216-266`). Clients are authenticated only by peer uid, and only if `--for` is given | `src/deploy.rs:371` | sidecar |
+| Deploy token | **not a client credential**: the token configures the sidecar (machine key, folder, pinned signers, rollback floor, expiry) (`src/deploy.rs:24-34`, `:216-266`). Clients are authenticated only by peer uid, and only if `--for` is given (*own uid by default since PR #41*) | `src/deploy.rs:371` | sidecar |
 
-`uids` per role: session broker = own uid (`src/launch.rs:470`); account broker = `--for` users (`src/broker.rs:256`); sidecar = `--for` users or **anyone** (`src/deploy.rs:371`); container = empty, not checked (relay path never goes through `handle`).
+`uids` per role: session broker = own uid (`src/launch.rs:470`); account broker = `--for` users (`src/broker.rs:256`); sidecar = `--for` users or **anyone** (`src/deploy.rs:371`; *its own uid since PR #41*); container = empty, not checked (relay path never goes through `handle`).
 
 The broker MUST decide uid and session **before** reading the request (`src/broker.rs:387-392`).
 
@@ -147,7 +147,7 @@ Modes (`src/broker.rs:118-126`): `Off`, `Terminal` (account broker `--confirm`),
 `env` release (`approved`, `src/broker.rs:1066-1107`):
 
 1. `Off` → allow.
-2. `Terminal` → `[y/N]` on `/dev/tty` (`src/broker.rs:1184-1196`). No session memory, **no quiet period after "no"**.
+2. `Terminal` → `[y/N]` on `/dev/tty` (`src/broker.rs:1184-1196`). No session memory, **no quiet period after "no"**. *Fixed (PR #44): the terminal follows the dialog's rules, `a` for the session (never in a protected environment) and 60 s quiet after a no (`broker::approved`).*
 3. `Dialog`:
    1. If every store path to release is in `approved` (session allow-list) → allow without asking.
    2. If within the quiet period (60 s after a "no", `src/broker.rs:1060-1062`) → error.
@@ -178,6 +178,8 @@ Denial is reported as `err: "the user declined"`; there is no structured code.
 | no registry (container) | released as plain value |
 
 All checks run before any token is issued; a failure part-way revokes what was issued (`src/broker.rs:941-952`).
+
+*Since PR #44 a token is bound to the `pazz run` it was issued to: the broker records the requesting connection's uid and, where the kernel reports it, pid, and a tunnel accepts the token only from that owner (uid alone across pid namespaces, as for a sidecar) (`proxy::Registry::bind`, `Registry::lookup`).*
 
 **Lease.** A response carrying placeholders makes the connection a lease: the client keeps it open for the life of the run (`src/broker.rs:1290-1294`); the broker revokes the tokens when it reads EOF or a write fails (`src/broker.rs:424-437`). Bytes the client sends on a lease are discarded.
 
@@ -223,9 +225,9 @@ relay → host   {"id":<u64>,"req":<Req as received>}\n
 host  → relay  {"id":<u64>,"resp":<Resp>}\n
 ```
 
-- Relay reads the client request with `broker::read_request` (64 KiB, 5 s) and parses it only as **generic JSON** (`:529-530`); it does not validate `Req`.
-- Relay assigns increasing ids; one request in flight; a reply with another id aborts the relay (`:543-545`).
-- Host parses `Ask<Req>`; **any parse failure stops serving** (`:411-416`).
+- Relay reads the client request with `broker::read_request` (64 KiB, 5 s) and parses it only as **generic JSON** (`:529-530`); it does not validate `Req`. *Fixed (PR #44): parsed as `Req` into wiped buffers.*
+- Relay assigns increasing ids; one request in flight; a reply with another id aborts the relay (`:543-545`). *Fixed (PR #42): frames with another id are skipped.*
+- Host parses `Ask<Req>`; **any parse failure stops serving** (`:411-416`). *Fixed (PR #42): a bad request gets an error reply (id 0 if it has none) and serving continues; a reply over 1 MiB becomes an error pointing to `pazz run --only` (`container::connect`).*
 - Host answers with `broker::answer` under `policy.map` (`:418`). Errors become `Resp{ok:false}`.
 - Relay forwards `reply.resp` verbatim to the client (`:546`, `:552`).
 - Host EOF → relay answers `{"ok":false,"err":"the host stopped serving this container"}` and exits (`:538-541`).
@@ -261,6 +263,7 @@ None. No version field, no handshake, no capability list. Compatibility rests on
 |---|---|---|
 | Request line (unix socket and relay-side) | 64 KiB (+≤4 KiB), 5 s | `src/broker.rs:377`, `:398` |
 | Response write | 5 s timeout | `src/broker.rs:386` |
+| Response | *1 MiB both ends since PR #44: the broker answers a larger reply with an error and revokes its placeholders; the client reads at most 1 MiB (`broker::MAX_RESPONSE`)* | |
 | Client reading response | **unbounded** (`read_line`) | `src/broker.rs:1228` |
 | Client reading upgrade ack | 64 KiB | `src/proxy/local.rs:164` |
 | Relay ↔ host frame | 1 MiB | `src/container.rs:22` |
@@ -319,15 +322,15 @@ Goal: a protocol small enough to audit, versioned so relay/sidecar/third-party c
 6. **Structured `names` payloads.** `envs` → `{current, allowed:[{name, protected}], refused:[…]}`; `find`/`info` → `[{path, keywords, description, also:[…]}]`; write ops → `stored: path`. Human formatting moves to the client. *Why:* `names` currently mixes data and presentation (`src/broker.rs:644-661`, `:674`, `:681-685`).
 7. **Explicit framing rules and limits, same on every transport.**
    - Request: one LF-terminated UTF-8 JSON object, ≤64 KiB, read within 5 s; EOF without LF = `bad_request`; any byte after LF before the response = `bad_request`.
-   - Response: ≤1 MiB; a broker that would exceed it MUST answer `code: "too_large"` instead (today an oversized reply kills the relay, see bugs).
-   - Client MUST bound its response read (today unbounded, `src/broker.rs:1228`).
+   - Response: ≤1 MiB; a broker that would exceed it MUST answer `code: "too_large"` instead (today an oversized reply kills the relay, see bugs). *Implemented without the code (PR #42, #44).*
+   - Client MUST bound its response read (today unbounded, `src/broker.rs:1228`). *Implemented (PR #44).*
    - Limits advertised in `hello.limits`.
 8. **Tunnel as one injector op.** `{"v":1,"op":"tunnel","kind":"http"|"pg"}` → `{"v":1,"ok":true}` then raw bytes owned by the injector plugin. v0 `proxy`/`pg` accepted as aliases. Core guarantees: peer/session checks done, pool slot held, deployment validity checked; everything after the ack is the plugin's protocol (§1.9 stays the normative description of the two current plugins). *Why:* keeps HTTP/PG parsers out of the core audit scope while keeping their entry point in it.
 9. **Lease semantics as a rule.** A response with non-empty `placeholders` MUST be treated as a lease: client keeps the connection open while tokens are in use; broker MUST revoke on EOF/error; bytes from the client on a lease are a protocol error (connection closed, tokens revoked). *Why:* today implicit (`src/broker.rs:424-437`).
-10. **Relay robustness.** Host MUST answer an unparsable `Ask` with `{id, resp:{ok:false,code:"bad_request"}}` instead of stopping (`src/container.rs:411-416`); relay MUST validate the request as a v1 frame before forwarding and MUST NOT exit on an oversized or mismatched reply (answer `internal` to that client, resync by closing the pipe only on id mismatch). Envelope gains `v`.
-11. **Zeroize request buffers.** `read_request` returns a plain `String` (`src/broker.rs:381`) and the relay builds a plain `ask` `String` (`src/container.rs:533`) though `insert` carries a value. Use `Zeroizing` buffers for every frame that may carry `value` or `env`.
-12. **Session binding without pid races (macOS).** Use `LOCAL_PEERTOKEN` (already read for sandbox detection, `src/peer.rs:56-66`) to take pid + pidversion and check the ancestry against that exact process. Linux: keep `SO_PEERCRED`, document pid-namespace behaviour (peer pid 0 → refused). *Why:* `descends_from` walks by bare pid after the fact (`src/peer.rs:120-134`).
-13. **Deploy sidecar socket.** Apply `secure_dir` semantics to the socket directory where possible, and log loudly (or require `--for`) when serving any uid (`src/deploy.rs:371`, `:388`). Policy decision → Open questions.
+10. *Implemented (PR #42), without `code` and `v`.* **Relay robustness.** Host MUST answer an unparsable `Ask` with `{id, resp:{ok:false,code:"bad_request"}}` instead of stopping (`src/container.rs:411-416`); relay MUST validate the request as a v1 frame before forwarding and MUST NOT exit on an oversized or mismatched reply (answer `internal` to that client, resync by closing the pipe only on id mismatch). Envelope gains `v`.
+11. *Implemented (PR #44).* **Zeroize request buffers.** `read_request` returns a plain `String` (`src/broker.rs:381`) and the relay builds a plain `ask` `String` (`src/container.rs:533`) though `insert` carries a value. Use `Zeroizing` buffers for every frame that may carry `value` or `env`.
+12. *Implemented (PR #44), with a pidfd on Linux too.* **Session binding without pid races (macOS).** Use `LOCAL_PEERTOKEN` (already read for sandbox detection, `src/peer.rs:56-66`) to take pid + pidversion and check the ancestry against that exact process. Linux: keep `SO_PEERCRED`, document pid-namespace behaviour (peer pid 0 → refused). *Why:* `descends_from` walks by bare pid after the fact (`src/peer.rs:120-134`).
+13. *Implemented (PR #41): `secure_dir`, and own uid unless `--for`.* **Deploy sidecar socket.** Apply `secure_dir` semantics to the socket directory where possible, and log loudly (or require `--for`) when serving any uid (`src/deploy.rs:371`, `:388`). Policy decision → Open questions.
 14. **Freeze the semantic rules, not only the bytes.** v1 spec MUST state as invariants: decision before decrypt; values only via `env`; scope ⊆ served scope; environment only from explicit allow-list; protected env never modified; path canonicalised once; uid/session checked before reading. These are what an auditor verifies; the code already implements them (§1.5, §1.8).
 
 Out of scope for v1 (no change): one request per connection, JSON-lines, unix sockets + exec pipe, unlock agent protocol.
@@ -359,10 +362,10 @@ Out of scope for v1 (no change): one request per connection, JSON-lines, unix so
 1. **Placeholders in containers.** Carrying tunnels over the exec pipe needs stream multiplexing (`docs/dev-containers.md:131`, `:155`). Should v1 reserve an envelope field (`stream` id) now so the relay format doesn't need v2?
 2. **MCP exposure.** Which ops, if any, may an MCP server expose? Proposal to decide: never `env` (values) or tunnels; `names/ls/find/info/envs/request/access` only. Is an MCP server a broker client (same peer checks) or a broker role?
 3. **Unknown fields.** Strict (`deny_unknown_fields`, item 5) vs lenient forward compat. Strict is easier to audit; it forces capability negotiation for every addition.
-4. **Deploy sidecar without `--for`.** Acceptable default (any uid that can reach the socket, 0666), or require `--for` / an explicit `--any-user`?
-5. **Terminal confirm parity.** Should `--confirm` (terminal) get the same quiet period and session allow-list as dialogs (`src/broker.rs:1070`)?
+4. *Decided (PR #41): own uid only.* **Deploy sidecar without `--for`.** Acceptable default (any uid that can reach the socket, 0666), or require `--for` / an explicit `--any-user`?
+5. *Done (PR #44).* **Terminal confirm parity.** Should `--confirm` (terminal) get the same quiet period and session allow-list as dialogs (`src/broker.rs:1070`)?
 6. **Native Windows broker.** Is a named-pipe broker planned? If so, peer auth (client process token / SID, session ancestry by process tree) must be specified before freezing.
-7. **`names` decrypts without approval.** In held/no-hosted mode `names` decrypts host-tagged values to test for a Postgres URL (`src/broker.rs:624-631`). Should "is Postgres URL" become metadata so no decrypt happens before approval?
+7. *Fixed (PR #40): `names` uses the held list, no decrypt.* **`names` decrypts without approval.** In held/no-hosted mode `names` decrypts host-tagged values to test for a Postgres URL (`src/broker.rs:624-631`). Should "is Postgres URL" become metadata so no decrypt happens before approval?
 8. **Error detail to other accounts.** Should `err` text for non-container callers also avoid host paths (`src/broker.rs:527`, `:534`), or is that acceptable for same-machine accounts?
 9. **Relay concurrency.** Keep strictly sequential (a dialog blocks every container request), or allow concurrent ids now that the envelope has them?
 10. **`argv` in `env`.** It is agent-claimed and only displayed/logged. Keep in core v1, or move to an optional `purpose` string?
@@ -378,13 +381,13 @@ Separate process holding the decrypted vault identity for one vault; used by the
 | Platform | Endpoint | Protection |
 |---|---|---|
 | unix | `$XDG_RUNTIME_DIR/pazz/<vault>.sock`, else `/tmp/pazz-<uid>/pazz/<vault>.sock` (`src/agent.rs:35-40`) | base dir no group/world write, leaf dir 0700-equivalent, both owned by uid (`src/agent.rs:102-120`); socket 0600 (`src/agent.rs:319`); peers detected as sandboxed refused (`src/agent.rs:351-359`); **no uid check** (file perms only) |
-| Windows | named pipe, `interprocess` namespaced name `pazz-agent-<USERNAME>-<vault>` (`src/agent.rs:93-97`) | library default pipe security; **no sandbox/peer check**; no server identity check by clients |
+| Windows | named pipe, `interprocess` namespaced name `pazz-agent-<USERNAME>-<vault>` (`src/agent.rs:93-97`) | library default pipe security; **no sandbox/peer check**; no server identity check by clients. *Fixed in code (PR #44), untested on Windows (issue #43): the pipe's DACL admits only the user, who owns it, and clients refuse a pipe owned by anyone else (`agent::pipe`)* |
 
 Spawn: `pazz __agent <ttl secs> <vault>`, identity on stdin, own session/process group (`src/agent.rs:224-252`); hardened against core dumps/ptrace on unix (`src/agent.rs:285-297`). TTL on wall clock (`src/agent.rs:322-329`).
 
 ### 3.2 Framing
 
-One JSON line each way, one request per connection (`src/agent.rs:122-133`, `:360-430`). Request ≤16 MiB (`src/agent.rs:342`). **No read timeout**; thread per connection (`src/agent.rs:332-338`).
+One JSON line each way, one request per connection (`src/agent.rs:122-133`, `:360-430`). Request ≤16 MiB (`src/agent.rs:342`). **No read timeout**; thread per connection (`src/agent.rs:332-338`). *Fixed (PR #44) on unix: 5 s to send the request (`agent::read_request`).*
 
 ### 3.3 Messages
 

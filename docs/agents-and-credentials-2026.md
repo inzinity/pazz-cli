@@ -92,12 +92,16 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 
 ## Roadmap
 
-The guardrails come first: making what exists solid, reviewed and audited before adding more. In order:
+The guardrails come first: making what exists solid, reviewed and audited before adding more.
+
+Done:
 1. **Review the specs.** The draft specs in [spec/](spec/README.md) describe the threat model, the core's policy, the broker protocol, the plugin seams and the vault format.
-2. **Fix what the spec review found.** Each spec lists its findings: [refactor targets](spec/core-policy.md#refactor-targets), [vault format weaknesses](spec/age-git-format.md#16-weaknesses-and-ambiguities), [broker protocol changes](spec/broker-protocol.md#22-refactor-list-minimal-in-order).
-3. **Split the core into a Rust workspace,** in the [step order](spec/plugin-protocol.md#83-step-order) of the plugin protocol: one pull request per step, no behaviour change unless marked.
-4. **Public launch.**
-5. **An independent audit of the core and the first-party plugins.** [AUDIT.md](AUDIT.md) is the package.
+2. **Fix what the spec review found.** Each spec marks its findings fixed where they are: [refactor targets](spec/core-policy.md#refactor-targets), [vault format weaknesses](spec/age-git-format.md#16-weaknesses-and-ambiguities) (vault format 2), [broker protocol changes](spec/broker-protocol.md#22-refactor-list-minimal-in-order). Conformance tests pin today's behaviour for the split.
+
+Next, in order:
+1. **Split the core into a Rust workspace,** in the [step order](spec/plugin-protocol.md#83-step-order) of the plugin protocol: one pull request per step, no behaviour change unless marked.
+2. **Public launch.**
+3. **An independent audit of the core and the first-party plugins.** [AUDIT.md](AUDIT.md) is the package.
 
 Then:
 - **Placeholders in dev containers.** Carry the placeholder proxy over the container relay, so containers stop receiving host-tagged values.

@@ -1,6 +1,6 @@
 # Threat model
 
-Status: draft spec for the core/plugin restructure. Derived from the code at `ddf0de0` and from SECURITY.md at that commit (its controls now live in [§4.1](#41-control-details-current)), [architecture.md](../architecture.md), [AUDIT.md](../AUDIT.md), [sandboxed-agents.md](../sandboxed-agents.md). Where this file and the code disagree, the code is current behaviour and this file is the target; differences are listed in [core-policy.md § Refactor targets](core-policy.md#refactor-targets).
+Status: draft spec for the core/plugin restructure. Derived from the code at `ddf0de0` and from SECURITY.md at that commit (its controls now live in [§4.1](#41-control-details-current)), [architecture.md](../architecture.md), [AUDIT.md](../AUDIT.md), [sandboxed-agents.md](../sandboxed-agents.md). Where this file and the code disagree, the code is current behaviour and this file is the target; differences are listed in [core-policy.md § Refactor targets](core-policy.md#refactor-targets). §4.1 is kept current with the code; findings fixed since `ddf0de0` are marked *Fixed* or *Narrowed* with the pull request and the function that now does it.
 
 Normative words (MUST, MUST NOT, SHOULD) apply to the restructured core and its plugins.
 
@@ -65,19 +65,19 @@ Not assets: secret **names**, scope layout, keywords, descriptions, host tags, s
 | Broker (uid, session ancestry, cwd canonicalisation, served scope, env allow-list) | T1/T8 reaching other scopes, envs, vaults; T9; symlink swaps mid-request | values of the allowed scope (inherent: its commands use them); unsandboxed children of the agent that descend from the launcher (MCP servers, hooks) | `broker.rs:385-585` |
 | Placeholders (gateway, pg) | T1 holding the real value; sending it to a non-tagged host | T1 making the tagged host store and echo the value elsewhere (bodies not swapped; [SECURITY.md, Known limitations](../../SECURITY.md#known-limitations)); T11 changing the host tag; values < 4 chars in echo masking | `broker.rs:883-954`, `proxy/`, `pg.rs` |
 | Protected envs | T1/T2/T4 running with or changing prod | a human opening it with `--allow-protected` and approving; value an agent *adds* (seen by agent); shared values inherited by prod are guarded only against agent writes (`envs.rs:99`) | `envs.rs`, `broker.rs:547-558` |
-| Approval dialogs (`--confirm`, `request`, `request-access`, protected writes) | T1/T4 silently obtaining values or grants | the human approving names whose command is the agent's claim; T2 driving the desktop (accessibility); approval fatigue (only a 60s quiet period, broker only) | `broker.rs:1066-1142`, `ops.rs:371-433`, `grants.rs:205` |
+| Approval dialogs (`--confirm`, `request`, `request-access`, protected writes) | T1/T4 silently obtaining values or grants | the human approving names whose command is the agent's claim; T2 driving the desktop (accessibility); approval fatigue (only a 60s quiet period, broker only; *terminal `--confirm` has it too since PR #44, `broker::approved`*) | `broker.rs:1066-1142`, `ops.rs:371-433`, `grants.rs:205` |
 | Passphrase check on `request` answers | T4 phrasing a dialog as a passphrase prompt | other passwords the human types | `ops.rs:424-431` |
 | Masking of `run` output | **accidents only**: a value printed into the transcript | any transformation not in the needle set (`${V%?}`, embedding, compression); values < 4 chars; the masking runs in the client process (inside the sandbox), so `--no-mask` is gated only by env markers | `runner.rs:206-343`, `broker.rs:1290` |
-| Env-name denylist | secret names that become `PATH`, `LD_*`, `NODE_OPTIONS`, proxy/CA vars | a setting in `pazz.toml` with a benign name that redirects a client (`API_BASE_URL`) in brokered runs (not reviewed, `broker.rs:1274`) | `guard.rs:359`, `runner.rs:140` |
-| `pazz.toml` review pin | T3 redirecting a **direct** run's values via settings | brokered runs (no review); a human accepting | `settings.rs:245`, `runner.rs:181` |
+| Env-name denylist | secret names that become `PATH`, `LD_*`, `NODE_OPTIONS`, proxy/CA vars | a setting in `pazz.toml` with a benign name that redirects a client (`API_BASE_URL`) in brokered runs (not reviewed, `broker.rs:1274`; *containers reviewed since PR #40*) | `guard.rs:359`, `runner.rs:140` |
+| `pazz.toml` review pin | T3 redirecting a **direct** run's values via settings; *since PR #40 also a container's run (`settings::reviewed_at`)* | brokered runs with placeholders (no review); a human accepting | `settings.rs:245`, `runner.rs:181` |
 | Agent-session detection (env markers) | marking T2/T1 processes for guards | any process that unsets markers (`guard.rs:14-15`) | `guard.rs:5-20` |
 | PreToolUse hook | T4/accidents: `pazz show`, store paths, `env -i`, encoders after `pazz run` | anything text matching can't see (scripts written to files, indirection it doesn't parse); Codex until hooks are trusted | `guard.rs:257-346`, `guard.rs:514` |
 | Prompt guard (`UserPromptSubmit`) | the human pasting a known-format token into the prompt | unknown formats; values pasted elsewhere | `guard.rs:49`, `guard.rs:528` |
 | `PATH` trimming in broker | T1/T3 planting `python3`/`git` in the project for helpers/git run as the user | `PATH` entries in temp dirs outside served dirs | `broker.rs:209-223` |
 | Container path map | T8/container escaping mount; probing host dirs | any process in the container using the relay (0666); tagged secrets reach containers as **values** (`container.rs:317`) | `broker.rs:956-985`, `container.rs` |
-| Deployment read-only + pinned signers | T8 writing, reading other folders, trusting a repo-signed-in key | rollback to any signed state after token issue; expiry is policy, not crypto; any uid on the socket unless `--for` (`deploy.rs:371`) | `deploy.rs`, `broker.rs:827` |
+| Deployment read-only + pinned signers | T8 writing, reading other folders, trusting a repo-signed-in key | rollback to any signed state after token issue (*narrowed: the newest state used is persisted, PR #41, and format 2 refuses to start from an expired state, so a fresh deployment accepts only states signed within the window*); expiry is policy, not crypto; ~~any uid on the socket unless `--for` (`deploy.rs:371`)~~ *fixed (PR #41): own uid unless `--for`, socket directory checked (`deploy::serve`)* | `deploy.rs`, `broker.rs:827` |
 | Broker log (names only) | silent agent use | tampering by the user's uid; direct-mode (T2) reads aren't logged; git vault records writes, not reads | `broker.rs:600-606`, `broker.rs:1000` |
-| Grants (`allow`, `request-access`) | silent sandbox widening | standing access: a grant lasts until `allow rm` (`grants.rs:216`) | `grants.rs` |
+| Grants (`allow`, `request-access`) | silent sandbox widening | standing access: a grant lasts until `allow rm` (`grants.rs:216`); *narrowed (PR #45): 30 days unless `--days N` or `--forever` (`grants::expired`)* | `grants.rs` |
 
 ### 4.1 Control details (current)
 
@@ -265,11 +265,11 @@ What the manifest guarantees:
 |---|---|---|
 | T1 sandboxed agent | vault, key, config, other scopes, protected envs (unless opened), tagged values (Claude: in Claude Code; others: in broker), sandbox widening without a dialog | values of allowed scopes via `pazz run`; exfiltration to allowed hosts; echo/store tricks on tagged hosts; other home-dir credentials (Claude sandbox) |
 | T2 plain agent | nothing against intent | everything in an unlocked vault (e.g. connect to unlock socket directly) |
-| T3 malicious repo | vault/scope/env choice (B1); git hooks/config writes from the sandbox (`launch.rs:557`) | settings reaching a direct run after the human accepts; project Claude/Codex config after the human confirms; brokered-run settings (unreviewed); naming a secret in `.pazz-needs` to steer `request` |
+| T3 malicious repo | vault/scope/env choice (B1); git hooks/config writes from the sandbox (`launch.rs:557`) | settings reaching a direct run after the human accepts; project Claude/Codex config after the human confirms; brokered-run settings (unreviewed; *containers reviewed since PR #40*); naming a secret in `.pazz-needs` to steer `request` |
 | T4 injection | capped at T1 or T2 | as T1 or T2 |
 | T6 remote | integrity of synced states, trust files | availability; first clone without fingerprint; offline-machine rollback; metadata |
 | T7 teammate | folders it isn't a recipient of | if signer: any entry. Revoked recipient: old values (rotate) |
-| T8 deployed compromise | other folders, writes, post-`rm` decryption | its folder's values; tagged values only as placeholders (sidecar) but values in `deploy run`; rollback within token window |
+| T8 deployed compromise | other folders, writes, post-`rm` decryption | its folder's values; tagged values only as placeholders (sidecar) but values in `deploy run`; rollback within token window (*format 2: within the signed-state window, 14 days by default, for a deployment without persisted state*) |
 | T9 other user | key, broker answers | macOS: a live placeholder token seen in `ps` usable on `pazz run`'s port for the run's lifetime |
 
 ## 6. Plugin split: new boundaries
@@ -325,9 +325,9 @@ The restructure introduces a boundary that does not exist today: **core ↔ plug
 - Q2. Should the core authenticate plugin binaries (hash pin in config, like `settings.reviewed`)?
 - Q3. Host tags from non-git stores are store-controlled (T11). Pin them locally on first use and ask on change?
 - Q4. Plain agent (T2): keep env-marker guards in core, or move them to the agent plugin and declare T2 entirely out of the core's model?
-- Q5. Should grants expire (no-standing-access goal) or stay per-project until removed?
-- Q6. Default `--for` for `deploy serve` and the container relay is "any uid". Keep, or require explicit opt-in?
-- Q7. Brokered runs skip `pazz.toml` review. Should untagged values in brokered runs (containers, Codex, untagged keys) require reviewed settings too?
+- Q5. Should grants expire (no-standing-access goal) or stay per-project until removed? *Decided and implemented (PR #45): 30 days by default; `--days N` or `--forever` by a human.*
+- Q6. Default `--for` for `deploy serve` and the container relay is "any uid". Keep, or require explicit opt-in? *Sidecar decided (PR #41): its own uid by default. The container relay stays open to the container.*
+- Q7. Brokered runs skip `pazz.toml` review. Should untagged values in brokered runs (containers, Codex, untagged keys) require reviewed settings too? *Containers: yes (PR #40). Session brokers: no, since tagged keys stay placeholders.*
 - Q8. claude-native puts real tagged values into Claude Code's process. Is the vendor process an acceptable holder of A1 in the spec, or should tagged keys always go through pazz's gateway?
 - Q9. Audit log integrity: same-uid writable today. Out of scope, or append-only/forwarded?
-- Q10. Session binding uses pid ancestry (`peer.rs:120`), not audit tokens. Is pid reuse within a session's lifetime in scope?
+- Q10. Session binding uses pid ancestry (`peer.rs:120`), not audit tokens. Is pid reuse within a session's lifetime in scope? *Fixed (PR #44): the peer is pinned by audit token (macOS) or pidfd (Linux) and the ancestry must still be about that process (`broker::handle`).*

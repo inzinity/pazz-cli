@@ -2,7 +2,7 @@
 
 Status: draft for review. Target: incremental refactor of pazz into a small audited core plus plugins. No behaviour change unless a row says "fix".
 
-Key words MUST, MUST NOT, SHOULD as in RFC 2119. Citations are `file:line` on `main` at `ddf0de0`.
+Key words MUST, MUST NOT, SHOULD as in RFC 2119. Citations are `file:line` on `main` at `ddf0de0`; items fixed since then are marked *Fixed* or *Done*, citing the current code by function.
 
 - [Principles](#principles)
 - [Seams at a glance](#seams-at-a-glance)
@@ -151,7 +151,7 @@ Versioning:
 | inject values for names not requested | `src/backend.rs:371-377` |
 | make a tagged secret look untagged | meta fail-closed `src/backend.rs:352-356` |
 | widen a sandbox | `private_paths`/`private_env` only add denies |
-| set an arbitrary host/reach (e.g. `*`) | **fix**: re-validate hosts on read (10) |
+| set an arbitrary host/reach (e.g. `*`) | **fix**: re-validate hosts on read (10). *Fixed (PR #39): hosts and reach a store gives pass the `pazz tag --host` check (`backend::prefetch_meta` → `store::check_hosts`)* |
 | reach an agent | runs outside the sandbox, in the CLI or broker process; `vault add` is human-only |
 | put its own words in an agent's answer | stderr goes to human/broker log only `src/backend.rs:266-274` |
 
@@ -308,7 +308,7 @@ Core order in `release()`: hosts from meta → held by native proxy? withhold : 
 |---|---|---|---|
 | program, subcommand | `claude` | `codex`, `-c` after subcommand | `src/launch.rs:1008-1037` |
 | session markers | `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` | `CODEX_SANDBOX*` | `src/guard.rs:5-12` |
-| instructions | `--append-system-prompt` | `developer_instructions` | `src/launch.rs:1014`, `:712`; text `src/guard.rs:565` |
+| instructions | `--append-system-prompt` | `developer_instructions` | `src/launch.rs:1014`, `:712`; text `src/guard.rs:565`. *Since PR #49 brokered launches (nono, another OS user, containers) pass the same text (`launch::run_brokered`)* |
 | hooks | settings `hooks` | `-c hooks.*` | `src/launch.rs:666-669`, `:713-720`; one parser `src/guard.rs:514` (same JSON shape for both) |
 | unsafe flags | yes | yes | `src/launch.rs:166-230` |
 | project config that widens | `.claude/settings*.json` | `.codex/config.toml` | `:232`, `:382` |
@@ -416,6 +416,8 @@ Rules: in-process plugins are T0 only; pazz MUST NOT load dynamic libraries. A T
 
 Each suite is a parametrised test target in the workspace (`pazz-conformance`, dev-only), run in CI against every T0/T1 implementation, runnable by T2 authors as `cargo test -p pazz-conformance -- --helper /abs/path --arg …`.
 
+*Done (PR #46): every item below has tests over today's code, mapped in [tests/CONFORMANCE.md](../../tests/CONFORMANCE.md); the "Existing coverage" columns show `ddf0de0`.*
+
 **Store** (protocol-level unless noted):
 
 | # | Test | Existing coverage |
@@ -428,7 +430,7 @@ Each suite is a parametrised test target in the workspace (`pazz-conformance`, d
 | S6 | invalid names in `list` ignored (core) | `tests/backend.rs:118` |
 | S7 | one name ↔ one item: a name differing only in case is reported as taken | `tests/backend.rs:237` |
 | S8 | delete removes from `list` and `get` | |
-| S9 | meta round trip of **all six** `Meta` fields incl. `reach` | **fails for vault-kv today** (`src/backend.rs:618`) |
+| S9 | meta round trip of **all six** `Meta` fields incl. `reach` | **fails for vault-kv today** (`src/backend.rs:618`). *Fixed (PR #39): vault-kv keeps all six (`backend.rs` `META`); a refused `pazz tag` writes nothing since PR #47 (`ops::tag`)* |
 | S10 | meta absent vs malformed: absent = default, malformed = error | `tests/backend.rs:283` |
 | S11 | `write:false` → put/delete/meta-put refused by core | |
 | S12 | `meta:false` → `pazz tag` fails, no placeholders | |
@@ -438,7 +440,7 @@ Each suite is a parametrised test target in the workspace (`pazz-conformance`, d
 | S16 | stderr containing a value never reaches a broker response | |
 | S17 | `private_paths`/`private_env` denied in a session | `tests/backend.rs:192` |
 | S18 | agent cannot delete, move, or overwrite (incl. other case) | `tests/backend.rs:154,225,237` |
-| S19 | invalid `hosts`/`reach` from the store refused (core, after fix) | |
+| S19 | invalid `hosts`/`reach` from the store refused (core, after fix) | *fixed (PR #39)*, `tests/backend.rs` |
 | S20 | helper path not absolute / hash mismatch refused | `tests/backend.rs:163` (path) |
 
 **Sandbox** (end to end with a fake agent binary, as `tests/launch.rs` does):
@@ -534,8 +536,8 @@ Each step is one PR; `scripts/ci.sh` and the e2e scripts touching that area stay
 
 | # | Step | Gate |
 |---|---|---|
-| 1 | **fix** vault-kv drops `reach` (S9); **fix** re-validate store hosts/reach on read (S19) | new tests |
-| 2 | Add conformance suites as parametrised tests over today's code (dir helper, op/himitsu stubs, vault-kv via `e2e-backend.sh`, age-git) | all pass except known gaps |
+| 1 | *Done (PR #39).* **fix** vault-kv drops `reach` (S9); **fix** re-validate store hosts/reach on read (S19) | new tests |
+| 2 | *Done (PR #46).* Add conformance suites as parametrised tests over today's code (dir helper, op/himitsu stubs, vault-kv via `e2e-backend.sh`, age-git) | all pass except known gaps |
 | 3 | Workspace skeleton: root `[workspace]`, move crate to `crates/pazz` unchanged | CI green; coordinate with concurrent branches (large move) |
 | 4 | Replace ambient globals on the store path (`vault::current()`, backend `CACHE`, `envs::set`) with an explicit context | full suite |
 | 5 | `Store` trait in-tree; `AgeGit`, `Helper`, `VaultKv` impls; `Guarded` takes agent write rules from `backend.rs:400-446` | S*, `tests/backend.rs`, `tests/vaults.rs`, `tests/rollback.rs` |
@@ -570,8 +572,8 @@ Steps 7–9 are independent of 10 once 6 lands.
 
 ## 10. Open questions
 
-1. **Store hosts are not re-validated today.** `hosts`/`reach` from a backend flow into Claude's `allowedDomains`/`injectHosts` (`src/launch.rs:541-555,616`) without the `pazz tag` check (`src/ops.rs:150`). A store writer can already redirect a key (documented), but `*` or a bare TLD in `reach` would open the network. Fix in step 1: invalid → fail closed?
-2. **vault-kv drops `reach`** (`src/backend.rs:618`, `META` has 5 of 6 fields). Confirm it's a bug, not a 512-byte budget decision.
+1. *Fixed (PR #39): invalid hosts or reach from a store fail closed.* **Store hosts are not re-validated today.** `hosts`/`reach` from a backend flow into Claude's `allowedDomains`/`injectHosts` (`src/launch.rs:541-555,616`) without the `pazz tag` check (`src/ops.rs:150`). A store writer can already redirect a key (documented), but `*` or a bare TLD in `reach` would open the network. Fix in step 1: invalid → fail closed?
+2. *Fixed (PR #39): it was a bug.* **vault-kv drops `reach`** (`src/backend.rs:618`, `META` has 5 of 6 fields). Confirm it's a bug, not a 512-byte budget decision.
 3. ~~Linux + Claude Code only warns~~ Decided (2026-12-01): keep the warning. Nothing is released less safely; the broker is just unreachable, and refusing would push users to plain `claude`. "Refuse rather than degrade" applies when a protection would be lost, not when a feature is.
 4. **Hash pinning vs interpreters.** Pinning `pazz-backend-1password` doesn't pin `python3` or `op`. Pin the resolved interpreter path too, or accept and document? Also: should brew/contrib upgrades re-prompt every time (friction) — maybe ship known hashes for T1 helpers in the release?
 5. **Persistent helpers.** Himitsu's 120 req/min limit and 1Password's per-process prompts may push for a long-lived helper per broker. If adopted: `hello.persistent:true`, newline-delimited requests, same limits per request. Wait for a measured problem?

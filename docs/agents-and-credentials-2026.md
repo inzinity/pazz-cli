@@ -82,7 +82,7 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 | 2. Per-command injection | `pazz run` puts values into one command's environment and masks them in its output. | **Met** |
 | 3. OS sandbox, OS-level deny | `pazz claude` / `pazz codex` always start sandboxed: the vault, key, config and sockets are denied; the unlock agent refuses sandboxed callers. pazz refuses flags and settings that would open the sandbox. In dev containers, the container is the boundary, and the key never enters it. | **Met** |
 | 4. Least privilege | Directory scopes; environments with `prod` protected; each session's broker serves one project, and only to that session's processes. | **Met** |
-| 5. No standing access | A session that had to unlock the vault locks it again when it ends; the broker stops with its session. `--confirm` asks you in a dialog before each release (once, or for the session). No Touch ID yet. | **Partly met** |
+| 5. No standing access | A session that had to unlock the vault locks it again when it ends; the broker stops with its session. Sandbox grants expire after 30 days. `--confirm` asks you in a dialog before each release (once, or for the session), and on macOS a yes needs Touch ID or the login password. Approval per release is opt-in, not the default. | **Partly met** |
 | 6. Short-lived credentials | pazz stores what providers issue, so store scoped or short-lived keys where providers offer them. Deployment tokens are scoped to one folder, read-only, and expire (90 days by default), though the expiry is enforced by pazz rather than by the key. | **Partly met** |
 | 7. Assume prompt injection | Boundaries are enforced by the OS sandbox and the broker. The hook and `AGENTS.md` text are conveniences, not controls. | **Met** |
 | 8. No secrets in transcripts; audit trail | Only `run` returns values, to its command, and its output is masked (best effort); the broker log records names. The real-agent end-to-end check scans transcripts for values. | **Met** |
@@ -90,23 +90,15 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 | 10. Secrets never typed into the chat | `pazz request` lets the agent ask for a value through a dialog it can't read; `pazz import` moves `.env` files without the agent reading them; a prompt guard stops pasted credentials. | **Met**; under Codex the prompt guard runs once you trust pazz's hooks |
 | 11. Find what already leaked | `pazz scan` searches files, staged changes and agent transcripts for the actual stored values. | **Met** |
 
-## Roadmap
+## Not built yet
 
-The guardrails come first: making what exists solid, reviewed and audited before adding more.
+The guardrails come first: what exists is to be reviewed and independently audited ([AUDIT.md](AUDIT.md)) before more is added. Known gaps, none of them built:
 
-Done:
-1. **Review the specs.** The draft specs in [spec/](spec/README.md) describe the threat model, the core's policy, the broker protocol, the plugin seams and the vault format.
-2. **Fix what the spec review found.** Each spec marks its findings fixed where they are: [refactor targets](spec/core-policy.md#refactor-targets), [vault format weaknesses](spec/age-git-format.md#16-weaknesses-and-ambiguities) (vault format 2), [broker protocol changes](spec/broker-protocol.md#32-refactor-list-minimal-in-order). Conformance tests pin today's behaviour for the split.
-
-Next, in order:
-1. **Split the core into a Rust workspace,** in the [step order](spec/plugin-protocol.md#83-step-order) of the plugin protocol: one pull request per step, no behaviour change unless marked.
-2. **Public launch.**
-3. **An independent audit of the core and the first-party plugins.** [AUDIT.md](AUDIT.md) is the package.
-
-Then:
 - **Placeholders in dev containers.** Carry the placeholder proxy over the container relay, so containers stop receiving host-tagged values.
 - **AWS everywhere.** AWS requests re-signed by pazz's broker, not only by Claude Code.
 - **More databases as placeholders,** on demand: MySQL and MariaDB, then SQL Server ([#7](https://github.com/inzinity/pazz-cli/issues/7)). Until then their connection strings reach commands as values, masked in output.
+- **A macOS Keychain store,** as a first-party store beside the git vault and the built-in Vault/OpenBao client.
+- **Deployments from a vault in another store.** `pazz deploy` works with the git vault only.
 
 ## Sources
 

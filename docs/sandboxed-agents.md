@@ -128,11 +128,11 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.network.allowUnixSockets` | the session's broker socket (macOS only: Claude Code's Linux sandbox ignores it, see [Limitations](#limitations)) |
 | `sandbox.network.allowMachLookup` | always `com.apple.FSEvents` (macOS): the file-event service. Without it `fs.watch` fails with a misleading `EMFILE` and a dev server such as Vite crashes on start |
 | `sandbox.network.allowLocalBinding` | on when a Postgres URL is tagged (`pazz run` serves its placeholder on a local port), or with `pazz allow local-ports` for a dev server (`vite dev`, `bun dev`). Off otherwise, because on macOS it is wider than its name: commands can then also connect to any port on this machine, including a proxy there that reaches hosts the allowlist blocks, and a server bound to all interfaces accepts connections from the network |
-| `sandbox.credentials.envVars` | one `mask` entry per host-tagged secret, with its hosts as `injectHosts` |
+| `sandbox.credentials.envVars`, `awsPairs` | one `mask` entry per host-tagged secret, with its hosts as `injectHosts`; a host-tagged AWS key pair as a pair, for re-signing |
 | `sandbox.network.tlsTerminate`, `allowedDomains` | set when there are host-tagged secrets: only their hosts, plus any `--reach` hosts, can be reached. A reach host never receives the credential, but the agent can send other data there, so give exact hosts you trust (`*.cdn.example.com`, not a shared domain such as `*.amazonaws.com`). Without host-tagged secrets, `allowedDomains` holds only the hosts you granted (`pazz allow host`); other hosts are approved per command as usual |
 | `sandbox.enableWeakerNetworkIsolation` | `false`, unless you ran `pazz allow tls-compat` for this project (see [Allowing more](#allowing-more-when-the-sandbox-blocks-something)) |
 | `permissions.deny` | `Read`/`Edit` of the same paths and of `/proc`: Claude's file tools run outside the sandbox |
-| `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `import`, `needs`, `set`, `unset`, `settings`, `tag`, `rm`, `--env …` |
+| `permissions.allow` | `pazz run`, `ls`, `find`, `info`, `generate`, `insert`, `request`, `request-access`, `import`, `needs`, `set`, `unset`, `settings`, `tag`, `rm`, `--env …` |
 | `hooks.PreToolUse` | `pazz hook` |
 | `hooks.UserPromptSubmit` | `pazz hook`: stops a message you type that contains a credential |
 

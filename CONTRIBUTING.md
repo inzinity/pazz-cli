@@ -69,6 +69,8 @@ Add tests to the file that matches the area you changed:
 | import, request, scan, prompt guard, needs, expiry and exposure, doctor, history | `tests/features.rs` |
 | Security regressions | `tests/audit.rs` |
 | Policy core: callers, the command table, protected environments, the store guard | unit tests in `crates/pazz-core` (a new command needs a row in `pazz_core::policy::COMMANDS` and in `Cmd::policy_name`) |
+| Plugin seams and the broker protocol: what any store, sandbox, relay or agent must do | `tests/conformance_{store,sandbox,relay,agent,broker}.rs`, mapped to the spec items in [tests/CONFORMANCE.md](tests/CONFORMANCE.md) |
+| The vault format: signing key, manifest signature, trust digest; reading a vault made by the previous release | unit tests in `crates/pazz-store-age` against `tests/vectors/`; `tests/rollback.rs` and `tests/deploy.rs` against `tests/fixtures/format1/` |
 | Compatibility with the reference `age` tool | `tests/interop.rs` |
 
 ## Guidelines

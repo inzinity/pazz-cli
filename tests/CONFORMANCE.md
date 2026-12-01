@@ -18,7 +18,7 @@ Tests marked "pins current behaviour, see core-policy.md RTn" in their comments 
 | S6 | `backend.rs::a_store_cannot_hand_pazz_a_path_outside_its_names` |
 | S7 | each store: `s7_a_name_in_another_case_is_taken` (age-git: filesystem-dependent, asserted on macOS only); `backend.rs::agents_cannot_overwrite_a_store_value_through_another_case` |
 | S8 | each store: `s8_delete_removes_from_list_and_get` |
-| S9 | each store: `s9_every_metadata_field_round_trips` (backends refuse `tag --reach`, pinned); `backend.rs::the_built_in_vault_client_keeps_every_metadata_field`; bug: `s9_a_refused_tag_changes_no_metadata` (ignored) |
+| S9 | each store: `s9_every_metadata_field_round_trips` (backends refuse `tag --reach`, pinned); `backend.rs::the_built_in_vault_client_keeps_every_metadata_field`; `s9_a_refused_tag_changes_no_metadata` |
 | S10 | each store: `s10_absent_metadata_reads_as_none`; malformed: `backend.rs::metadata_the_store_fails_to_give_is_never_written_back_empty` |
 | S11 | core: `s11_a_read_only_store_refuses_every_change` |
 | S12 | core: `s12_a_store_without_metadata_cannot_be_tagged` |

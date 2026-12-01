@@ -7,6 +7,7 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 No release yet. What exists now:
 
 ### Vault
+- A refused `pazz tag` changes nothing: `--expires` and `--exposed` were saved before the `--host`/`--reach` checks ran, so an agent's refused tag still altered metadata.
 - Signed metadata that doesn't parse is an error, not empty metadata: read as empty, a host-tagged secret went to agents as its value instead of a placeholder, and a tag wrote it back without its hosts.
 - `pazz run` loads a setting kept with `pazz set --force`, instead of refusing it as it did, which made `--force` pointless; the exact name and value are remembered on this machine. Host names such as `s08ae.syd6.example.net` no longer read as random tokens.
 - Secrets as age files in a git repo you own, readable with the reference `age` tool (`tests/interop.rs`); the key is wrapped with your passphrase (scrypt work factor 18).

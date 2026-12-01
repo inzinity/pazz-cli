@@ -662,10 +662,10 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             if protected_env.is_some() {
                 still_free(cx, &scope, &req.name, &t)?;
             }
-            check_quiet(policy)?;
-            eprintln!("[pazz broker] {who} asks the user for {}", pazz_core::clean(&t));
             pazz_core::check_meta(&req.keywords, req.description.as_deref(), None)
                 .map_err(|e| Code::BadRequest.on(e))?;
+            check_quiet(policy)?;
+            eprintln!("[pazz broker] {who} asks the user for {}", pazz_core::clean(&t));
             let v = dialog(cx, || policy.host.ask_value(&t, req.description.as_deref()))
                 .inspect_err(|e| quiet_after(policy, e))?;
             if protected_env.is_some() {
@@ -727,6 +727,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 };
                 v
             };
+            pazz_core::check_meta(&req.keywords, req.description.as_deref(), Some(&value))
+                .map_err(|e| Code::BadRequest.on(e))?;
             if let Some(e) = &protected_env {
                 still_free(cx, &scope, &req.name, &t)?;
                 if !approved_write(cx, policy, who, e, &t)? {
@@ -734,7 +736,6 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 }
                 still_free(cx, &scope, &req.name, &t)?;
             }
-            pazz_core::check_meta(&req.keywords, req.description.as_deref(), Some(&value))?;
             cx.write(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
             eprintln!("[pazz broker] {who} {} {}", req.op, pazz_core::clean(&t));
             Ok(Resp {
@@ -745,6 +746,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "tag" => {
             let p = existing(cx, &scope, &req.name)?;
+            pazz_core::check_meta(&req.keywords, req.description.as_deref(), None)
+                .map_err(|e| Code::BadRequest.on(e))?;
             cx.tag(&p, &req.keywords, req.description.clone())?;
             eprintln!("[pazz broker] {who} tag {}", pazz_core::clean(&p));
             Ok(Resp {

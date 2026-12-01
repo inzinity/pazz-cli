@@ -443,3 +443,20 @@ fn only_a_no_to_a_value_dialog_starts_the_quiet_period() {
     assert_eq!(code(&p, ask()), Code::Declined);
     assert!(!p.host.entries.lock().unwrap().contains_key("proj/new"));
 }
+
+#[test]
+fn metadata_that_looks_like_a_secret_is_a_bad_request_checked_before_any_dialog() {
+    // no answers queued: a dialog would fail the test
+    let (_t, p) = broker(Confirm::Dialog, &["prod"]);
+    let bad = |op: &str, name: &str, env: Option<&str>| Req {
+        name: name.into(),
+        env: env.map(String::from),
+        value: Some(Zeroizing::new("v".into())),
+        keywords: vec!["ghp_abcdefghijklmnop".into()],
+        ..req(&p, op)
+    };
+    assert_eq!(code(&p, bad("insert", "new", Some("prod"))), Code::BadRequest);
+    for (op, name) in [("insert", "new"), ("generate", "new"), ("tag", "api-key")] {
+        assert_eq!(code(&p, bad(op, name, None)), Code::BadRequest, "{op}");
+    }
+}

@@ -159,9 +159,12 @@ Some tools can't work inside the defaults: once a secret is host-tagged, the age
 pazz allow host api.github.com        # reachable when tagged secrets limit the network
 pazz allow tls-compat                 # Claude Code's weaker network isolation, so `gh` can verify TLS
 pazz allow local-ports                # a dev server can listen (it fails with EPERM otherwise)
-pazz allow ls                         # what is allowed, for which directory
+pazz allow host api.github.com --days 7   # another lifetime; --forever never expires
+pazz allow ls                         # what is allowed, for which directory, until when
 pazz allow rm host api.github.com     # take one back
 ```
+
+Grants expire after 30 days unless you give `--days N` or `--forever`; granting one again sets its lifetime anew. An expired grant is simply not applied: when a session needs it again, the agent asks with `request-access` as below. Grants made before pazz had expiry get 30 days from the first run of a version that has it. Grants approved in a dialog always get 30 days; only you set another lifetime.
 
 Grants cover the project (and its worktrees) or, with `--path DIR`, everything below DIR, so one grant can cover a whole group of projects. They live in your config, not in the project: a cloned repo can't grant itself anything, and an agent can't run `pazz allow`. Hosts are public names or `*.example.com`; `*`, `*.com`, `*.co.uk`, shared hosting domains such as `*.vercel.app`, `localhost`, local names and IP addresses are refused. The banner shows what a session got.
 

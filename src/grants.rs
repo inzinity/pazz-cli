@@ -3,16 +3,19 @@
 //! Three kinds: `host NAME` (reachable when host-tagged secrets limit the network), `tls-compat`
 //! (Claude Code's weaker network isolation, which lets Go programs such as `gh` verify TLS behind its
 //! proxy on macOS) and `local-ports` (local binding, for a dev server). They are set by you (`pazz allow`) or approved by you in a dialog when the agent
-//! asks (`pazz request-access`), kept in your config, and read when a session starts.
-use crate::cli::AllowCmd;
+//! asks (`pazz request-access`), kept in your config, and read when a session starts. Each lasts 30
+//! days unless the person chose another lifetime; an expired one is not applied, so the agent asks again.
+use crate::cli::{AllowCmd, Lifetime};
 use crate::vault::{self, Config, Grant};
-use crate::{guard, ops};
+use crate::{guard, ops, store};
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
 pub const HOST: &str = "host";
 pub const TLS_COMPAT: &str = "tls-compat";
 pub const LOCAL_PORTS: &str = "local-ports";
+const DAYS: i64 = 30;
+const NEVER: &str = "never";
 
 #[derive(Default)]
 pub struct Grants {
@@ -93,6 +96,7 @@ pub fn parse(kind: &str, value: Option<&str>) -> Result<Grant> {
         path: String::new(),
         kind: kind.into(),
         value,
+        expires: String::new(),
     })
 }
 
@@ -126,10 +130,40 @@ pub fn describe(g: &Grant) -> String {
     }
 }
 
-/// Grants made for `project` or a directory above it.
+fn expiry(lifetime: Option<&Lifetime>) -> String {
+    match lifetime {
+        Some(l) if l.forever => NEVER.into(),
+        _ => store::date_string(store::today() + lifetime.and_then(|l| l.days).map_or(DAYS, i64::from)),
+    }
+}
+
+fn expired(g: &Grant) -> bool {
+    store::parse_date(&g.expires).is_some_and(|d| d < store::today())
+}
+
+/// The config, with grants made before expiry existed given the default lifetime from now: they keep
+/// working for a while instead of stopping without warning, but no longer last until `allow rm`.
+pub fn load() -> Result<Config> {
+    let mut cfg = vault::load()?;
+    let mut dated = false;
+    for g in cfg.grant.iter_mut().filter(|g| g.expires.is_empty()) {
+        g.expires = expiry(None);
+        dated = true;
+    }
+    if dated {
+        vault::save(&cfg)?;
+    }
+    Ok(cfg)
+}
+
+/// Unexpired grants made for `project` or a directory above it.
 pub fn for_project(cfg: &Config, project: &Path) -> Grants {
     let mut out = Grants::default();
-    for g in cfg.grant.iter().filter(|g| project.starts_with(vault::expand(&g.path))) {
+    for g in cfg
+        .grant
+        .iter()
+        .filter(|g| !expired(g) && project.starts_with(vault::expand(&g.path)))
+    {
         if g.kind == HOST {
             if !out.hosts.contains(&g.value) {
                 out.hosts.push(g.value.clone());
@@ -147,18 +181,20 @@ pub fn for_project(cfg: &Config, project: &Path) -> Grants {
 pub fn has(cfg: &Config, project: &Path, g: &Grant) -> bool {
     cfg.grant
         .iter()
-        .any(|x| x.kind == g.kind && x.value == g.value && project.starts_with(vault::expand(&x.path)))
+        .any(|x| x.kind == g.kind && x.value == g.value && !expired(x) && project.starts_with(vault::expand(&x.path)))
 }
 
-pub fn add(cfg: &mut Config, project: &Path, mut g: Grant) {
+/// Granting again replaces the lifetime, so an expired grant comes back and a permanent one can be shortened.
+pub fn add(cfg: &mut Config, project: &Path, mut g: Grant, lifetime: Option<&Lifetime>) {
     g.path = project.to_string_lossy().into();
-    if !cfg.grant.contains(&g) {
-        cfg.grant.push(g);
-    }
+    g.expires = expiry(lifetime);
+    cfg.grant
+        .retain(|x| !(x.path == g.path && x.kind == g.kind && x.value == g.value));
+    cfg.grant.push(g);
 }
 
 pub fn allow_cmd(cmd: AllowCmd) -> Result<()> {
-    let mut cfg = vault::load()?;
+    let mut cfg = load()?;
     let here = |p: Option<PathBuf>| -> Result<PathBuf> {
         Ok(vault::project_of(
             &p.unwrap_or(std::env::current_dir()?).canonicalize()?,
@@ -167,24 +203,31 @@ pub fn allow_cmd(cmd: AllowCmd) -> Result<()> {
     match cmd {
         AllowCmd::Ls => {
             for g in &cfg.grant {
-                println!("{}  {}", vault::expand(&g.path).display(), describe(g));
+                let until = if g.expires == NEVER {
+                    "no expiry".into()
+                } else if expired(g) {
+                    format!("expired {}", g.expires)
+                } else {
+                    format!("until {}", g.expires)
+                };
+                println!("{}  {until}  {}", vault::expand(&g.path).display(), describe(g));
             }
             return Ok(());
         }
-        AllowCmd::Host { hosts, path } => {
+        AllowCmd::Host { hosts, path, lifetime } => {
             guard::require_human("allow host")?;
             let p = here(path)?;
             for h in hosts {
-                add(&mut cfg, &p, parse(HOST, Some(&h))?);
+                add(&mut cfg, &p, parse(HOST, Some(&h))?, Some(&lifetime));
             }
         }
-        AllowCmd::TlsCompat { path } => {
+        AllowCmd::TlsCompat { path, lifetime } => {
             guard::require_human("allow tls-compat")?;
-            add(&mut cfg, &here(path)?, parse(TLS_COMPAT, None)?);
+            add(&mut cfg, &here(path)?, parse(TLS_COMPAT, None)?, Some(&lifetime));
         }
-        AllowCmd::LocalPorts { path } => {
+        AllowCmd::LocalPorts { path, lifetime } => {
             guard::require_human("allow local-ports")?;
-            add(&mut cfg, &here(path)?, parse(LOCAL_PORTS, None)?);
+            add(&mut cfg, &here(path)?, parse(LOCAL_PORTS, None)?, Some(&lifetime));
         }
         AllowCmd::Rm { kind, value, path } => {
             guard::require_human("allow rm")?;
@@ -202,8 +245,9 @@ pub fn allow_cmd(cmd: AllowCmd) -> Result<()> {
 }
 
 /// The agent asks, from inside a sandboxed session; what the person answers in the dialog is the grant.
+/// It always gets the default lifetime: only the person sets another, with `pazz allow`.
 pub fn request(project: &Path, words: &[String], why: Option<&str>) -> Result<String> {
-    let cfg = vault::load()?;
+    let cfg = load()?;
     let wanted: Vec<Grant> = parse_all(words)?
         .into_iter()
         .filter(|g| !has(&cfg, project, g))
@@ -213,18 +257,19 @@ pub fn request(project: &Path, words: &[String], why: Option<&str>) -> Result<St
     }
     let list = wanted.iter().map(describe).collect::<Vec<_>>().join("\n  ");
     let msg = format!(
-        "An agent session asks to let this project's sandboxed sessions:\n  {list}\n\nProject: {}\n\nIt says this is for (not verified):\n  {}\n\nApplies when you exit this session: `pazz claude` then offers to resume the conversation with it. Lasts until `pazz allow rm`.",
+        "An agent session asks to let this project's sandboxed sessions:\n  {list}\n\nProject: {}\n\nIt says this is for (not verified):\n  {}\n\nApplies when you exit this session: `pazz claude` then offers to resume the conversation with it. Lasts until {}; `pazz allow rm` ends it sooner.",
         ops::dialog_text(&project.display().to_string(), 160),
         ops::dialog_text(why.unwrap_or("(no reason given)"), 200),
+        expiry(None),
     );
     match ops::ask_choice(&msg, "Allow for this project", None) {
         ops::Approval::Deny => bail!("the user declined"),
         ops::Approval::NoAnswer => bail!(ops::NO_ANSWER),
         _ => {
             // read again: the dialog can stay open for minutes, and the config may have changed
-            let mut cfg = vault::load()?;
+            let mut cfg = load()?;
             for g in &wanted {
-                add(&mut cfg, project, g.clone());
+                add(&mut cfg, project, g.clone(), None);
             }
             vault::save(&cfg)?;
             Ok(format!(

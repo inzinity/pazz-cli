@@ -361,6 +361,31 @@ PAZZ_BROKER=$S pazz run -- sh -c 'case "$API_TOKEN" in pazz_*) echo "placeholder
 }
 
 #[test]
+fn signed_but_malformed_metadata_stops_a_release_instead_of_reading_as_untagged() {
+    let e = seeded();
+    // a signer (another pazz version, a teammate) vouched for metadata this pazz cannot parse
+    fs::write(
+        e.store().join("proj/app/api-token.meta"),
+        r#"{"hosts":"api.example.com"}"#,
+    )
+    .unwrap();
+    e.ok(&["trust", "resign", "--yes"], None);
+    assert!(e.fail(&["tag", "api-token", "kw"], None).contains("malformed"));
+    let (bin, out) = fake(
+        &e,
+        "codex",
+        r#"S=$(printf '%s\n' "$@" | sed -n 's/.*PAZZ_BROKER="\([^"]*\)".*/\1/p')
+PAZZ_BROKER=$S pazz run -- sh -c '[ "$API_TOKEN" = tok-real-123 ] && echo leaked' > $OUT/run 2>&1"#,
+    );
+    let r = launch(&e, &bin, &["codex"]);
+    let run = fs::read_to_string(out.join("run")).unwrap_or_default();
+    assert!(!run.contains("leaked") && run.contains("malformed"), "{run}");
+    let (bin, _) = fake(&e, "claude", "");
+    let r2 = launch(&e, &bin, &["claude", "-p", "hi"]);
+    assert!(!r2.ok && r2.err.contains("malformed"), "{} {}", r.err, r2.err);
+}
+
+#[test]
 fn launchers_are_for_humans_only() {
     let e = seeded();
     let (bin, _) = fake(&e, "claude", "");

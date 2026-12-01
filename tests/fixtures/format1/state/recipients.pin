@@ -1,0 +1,11 @@
+{
+  "digest": "34a4d9f71ff85364433b83b69ca4668e9234219746e2804c40a860d62d0a6d7c",
+  "files": {
+    ".age-recipients": "age1kg3mmzw76yuh6az6pzrswjzhf99yfwtxlua5jsxac6kh0qq9f36snuyung\n",
+    ".gitattributes": ".pazz-manifest merge=pazz-manifest\n.pazz-manifest.sig merge=pazz-manifest\n",
+    ".identity.pub": "age1kg3mmzw76yuh6az6pzrswjzhf99yfwtxlua5jsxac6kh0qq9f36snuyung",
+    ".pazz-protected": "prod\nproduction\nlive\n",
+    ".pazz-signers": "pazzsig1:BdU5DngxVPexKfrMGvIKokYbhlkZYhHBBz0mm6TvDYs=\n",
+    "proj/app/@prod/.age-recipients": "# pazz deploy app-prod\nage1x44mglmtnq29ytgfkhwptghm87fttl4ug0th4xpfgtkv3r8h4ymq3hxdlv\n"
+  }
+}

@@ -30,7 +30,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the broker's socket, the 
 | Module | Responsibility | Security-relevant |
 |---|---|---|
 | `crypto.rs` | age encrypt/decrypt, scrypt-wrapped identity, Ed25519 derived signing key | key derivation, work-factor cap |
-| `manifest.rs` | signed vault manifest, per-device clocks, rollback check | authenticity, rollback, deletion |
+| `manifest.rs` | signed vault manifest, format check, per-device clocks, rollback check, vault id, expiry | authenticity, rollback, deletion, freshness, downgrade to format 1 |
 | `store/mod.rs` | reads and writes of entries, symlink refusal, backend routing | path traversal, TOCTOU |
 | `store/names.rs` | scopes from directories, name validation, environments, what an agent may reach | path traversal, scope confinement |
 | `store/trust.rs` | recipients, signers, the trust pin and the fingerprint | pin, TOFU |
@@ -42,7 +42,7 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the broker's socket, the 
 | `container.rs` | `pazz container` (host, also native Windows) and `pazz relay` (container): exec-pipe transport, mount mapping, lifecycle | path mapping, untrusted frames, cleanup; on Windows, the key held in-process instead of an unlock agent |
 | `agent_container.rs` | Windows `pazz claude` / `pazz codex`: builds the agent image, starts a container that mounts only the project, serves it, runs the agent | the container's mounts (the project and its own home volume only), image provenance (same commit as the host), cleanup |
 | `session.rs` | what a session or container may be served: project scope, allowed and protected environments | no whole-vault or `@env` scope, protected environments refused |
-| `deploy.rs` | machine keys for one folder, token format, pinned signers, sidecar and CI runner | key scope, trust pinning, revocation |
+| `deploy.rs` | machine keys for one folder, token format, pinned signers, sidecar and CI runner | key scope, trust pinning, revocation, vault binding, starting from an expired state |
 | `peer.rs` | who is on the other end of a socket: sandboxed or not (audit token / namespaces), process ancestry | sandbox detection, session binding |
 | `backend.rs` | vaults in another store: helper protocol, per-process cache, built-in Vault/OpenBao KV v2 client | name validation of listed paths, helper invocation, plain-http restriction, cache across vaults |
 | `proxy/mod.rs` | placeholders: token registry, the command's environment | token checks, revocation |
@@ -68,13 +68,14 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the broker's socket, the 
 
 **Entry**: `<scope>/<name>.age` (binary age, X25519 recipients: members from the nearest `.age-recipients` listing any, plus deployment keys from its own folder's file) and an optional `<name>.meta` (JSON `{keywords, description, hosts, expires, exposed}`, plaintext, signed with the entry).
 
-**Manifest**: `.pazz-manifest` is JSON `{"clock": {device_id: u64}, "entries": {path: hex(SHA-256(ct)) ‖ hex(SHA-256(meta))}}`. `.pazz-manifest.sig` is base64 Ed25519 over `"pazz-manifest-v1\0" ‖ json_bytes`, verified with the keys in the root `.pazz-signers`.
+**Manifest**: `.pazz-manifest` is JSON `{"format": 2, "vault": hex32, "expires": "YYYY-MM-DDTHH:MM:SSZ", "window": days, "trust": {path: hex(SHA-256(item))}, "clock": {device_id: u64}, "entries": {path: hex(SHA-256(ct)) ‖ hex(SHA-256(meta))}}`; format 1 has only `clock` and `entries`. `.pazz-manifest.sig` is base64 Ed25519 over `"pazz-manifest-v1\0" ‖ json_bytes`, verified with the keys in the root `.pazz-signers`. `trust` covers every trust file and `.identity.age`; `item` is the tagged, length-prefixed encoding of the trust digest. The full format, its weaknesses and test vectors (`tests/vectors/`) are in the vault format spec.
 
 **Signing key**: `SigningKey::from_bytes(SHA-256("pazz-sign-v1\0" ‖ age_identity_bech32))`.
 
 **Local state** (the pazz config dir, `vaults/<name>/` within it for other vaults; never synced), all files 0600:
 - `identity.age`, the wrapped identity, and `identity.pub`;
-- `recipients.pin`, a SHA-256 over every recipients and signers file and the root `.gitattributes` and `.pazz-protected`;
+- `recipients.pin`, `v2:` and a SHA-256 over `"pazz-trust-v2\0"` then, per trust file (every recipients and signers file, the root `.gitattributes`, `.pazz-protected` and `.identity.pub`), `u64be(len(path)) ‖ path ‖ tag ‖ u64be(len(body)) ‖ body`; a bare digest is a pin from an earlier release, replaced when it still matches;
+- `vault.id`, the vault id first seen in a signed manifest;
 - `manifest.acked`, the highest clock this machine has confirmed on the remote;
 - `device.id`;
 - `settings.reviewed` (config dir only), one SHA-256 of `path ‖ 0 ‖ content` per `pazz.toml` a direct run may use.

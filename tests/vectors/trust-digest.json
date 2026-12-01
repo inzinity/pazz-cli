@@ -1,0 +1,59 @@
+{
+  "about": "spec §7.2 (v1, legacy pins only) and §17 P2 (v2). File contents are text; {symlink} and {oversize: size} stand for those cases.",
+  "cases": [
+    {
+      "name": "vault as init writes it",
+      "files": {
+        ".age-recipients": "age1kg3mmzw76yuh6az6pzrswjzhf99yfwtxlua5jsxac6kh0qq9f36snuyung\n",
+        ".gitattributes": ".pazz-manifest merge=pazz-manifest\n.pazz-manifest.sig merge=pazz-manifest\n",
+        ".identity.pub": "age1kg3mmzw76yuh6az6pzrswjzhf99yfwtxlua5jsxac6kh0qq9f36snuyung",
+        ".pazz-protected": "prod\nproduction\nlive\n",
+        ".pazz-signers": "pazzsig1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n"
+      },
+      "v1": "0d8c7cbc5c2fa5623deb01f83e54afca414ac915a6f4efda993866e53308de5d",
+      "v2": "0b45f2f6c25837d433b9bcf620aee87540d93d01b28409016879c6a2ec368441",
+      "fingerprint": "v2:0b45 f2f6 c258 37d4 33b9 bcf6 20ae e875"
+    },
+    {
+      "name": "CRLF is read as LF",
+      "files": {
+        ".age-recipients": "age1kg3mmzw76yuh6az6pzrswjzhf99yfwtxlua5jsxac6kh0qq9f36snuyung\r\n"
+      },
+      "v1": "6f8937c1abe83f933b23d08a76078a039db6e95cec813bbf5f0484303485474b",
+      "v2": "5d6492637b5c4ed6cb9de10092a988de8765f9a8be43172abedb720cc5a6b751",
+      "fingerprint": "v2:5d64 9263 7b5c 4ed6 cb9d e100 92a9 88de"
+    },
+    {
+      "name": "symlink and oversize are tagged",
+      "files": {
+        ".age-recipients": {
+          "symlink": true
+        },
+        "app/.age-recipients": {
+          "oversize": 1048577
+        }
+      },
+      "v2": "e8803d1d2df4534e4a08101a10efe88cf8c0e7b666799d0b8bb2fcba57ef3e02",
+      "fingerprint": "v2:e880 3d1d 2df4 534e 4a08 101a 10ef e88c"
+    },
+    {
+      "name": "W1 pair, separate",
+      "files": {
+        ".age-recipients": "age1kg3mmzw76yuh6az6pzrswjzhf99yfwtxlua5jsxac6kh0qq9f36snuyung\n# old reader",
+        "app/.age-recipients": "# pazz deploy ci\nage1kg3mmzw76yuh6az6pzrswjzhf99yfwtxlua5jsxac6kh0qq9f36snuyung\n"
+      },
+      "v1": "9e25b5ebe01b8539bcedc58db9c0160b736fac785850edaab673c2b43af8331d",
+      "v2": "84630d6f0e26f93d4b5e57cc0e01c9b856cb2611a6c8d89d8372adca5a8c628d",
+      "fingerprint": "v2:8463 0d6f 0e26 f93d 4b5e 57cc 0e01 c9b8"
+    },
+    {
+      "name": "W1 pair, folded",
+      "files": {
+        ".age-recipients": "age1kg3mmzw76yuh6az6pzrswjzhf99yfwtxlua5jsxac6kh0qq9f36snuyung\n# old reader\u0000app/.age-recipients\u0000# pazz deploy ci\nage1kg3mmzw76yuh6az6pzrswjzhf99yfwtxlua5jsxac6kh0qq9f36snuyung\n"
+      },
+      "v1": "9e25b5ebe01b8539bcedc58db9c0160b736fac785850edaab673c2b43af8331d",
+      "v2": "40f7fa0f56607550e86ecca8393dff839facf152c1f8460a785ed564ce000e4d",
+      "fingerprint": "v2:40f7 fa0f 5660 7550 e86e cca8 393d ff83"
+    }
+  ]
+}

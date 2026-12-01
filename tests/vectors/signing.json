@@ -1,0 +1,8 @@
+{
+  "about": "spec §4.4 (signing key) and §5.3 (manifest signature over \"pazz-manifest-v1\\0\" || manifest bytes). The identity is a throwaway test key.",
+  "identity": "AGE-SECRET-KEY-1D9T3JJ5KA3E2YRM9L9VQWLM6N9LVLLSENPUYXQ5Y47Z80MHPSFJSD0Z8EK",
+  "seed": "614abdf5410031502e5a21f7546e455f36f0341953d773da20aeffa7fc5d08f6",
+  "signer": "pazzsig1:WcHjldKXpGk+QayFGfD9ZM2140aS/jUXlF9fJwKLErU=",
+  "manifest": "{\n  \"format\": 2,\n  \"vault\": \"0123456789abcdef0123456789abcdef\",\n  \"expires\": \"2026-12-15T00:00:00Z\",\n  \"window\": 14,\n  \"trust\": {\n    \".age-recipients\": \"abababababababababababababababababababababababababababababababab\"\n  },\n  \"clock\": {\n    \"3f9a0c1d2e4b5a69\": 4\n  },\n  \"entries\": {\n    \"Projects/myapp/db-url\": \"f8dcb34308e5c69f46a33cafa62bd922476b18c78a114eb144e34a5e374f7d60e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n  }\n}",
+  "sig": "K/2g4dOHBMY4ZVwMIN4G3QBsIZ8mVsqnRlMQw/ihDNWP8dEV09+/7O0VSQ5mtq39ZMTyrxSG3RdCKV/00UZuAw=="
+}

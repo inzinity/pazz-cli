@@ -45,20 +45,20 @@ Not seams (one implementation, stays core or CLI): env injection and output mask
 
 | Implementation | Where | Notes |
 |---|---|---|
-| age-git (default) | `src/store/mod.rs:46-380`, `src/crypto.rs`, `src/manifest.rs`, `src/store/trust.rs`, `src/store/git.rs`, `src/agent.rs` | in-process; values bytes; signed manifest, trust pin, history, sync |
-| Routing to a backend | `src/store/mod.rs:51-82,151-192,262-264,366-370` | `if on_backend() { backend::… }` per call: the implicit seam today |
-| Helper runner | `src/backend.rs:196-277` (`call_with`) | one process per request, process group / job object `:111-194`, Windows `py.exe` `:147-168` |
-| Protocol v1 handshake | `src/backend.rs:279-285` (`hello`), `Caps` `:34-47` | `version != 1` is an error |
-| Per-process cache | `src/backend.rs:49-77`; cleared per broker request `src/broker.rs:501` | |
-| Name validation of `list` | `src/backend.rs:314-331` | invalid names dropped |
-| Only-asked-for values | `src/backend.rs:371-377` | |
-| Meta fails closed | `src/backend.rs:339-362`, `src/store/meta.rs:120-133` | |
-| Agent write limits (policy, misplaced) | `src/backend.rs:400-437` (no replace, no delete), `:446` case-insensitive `taken` | moves to core |
-| Built-in Vault/OpenBao | `src/backend.rs:482-735` (`vault_kv::handle` `:620`) | speaks the same JSON in-process: `handle(args, &req) -> Value` |
+| age-git (default) | `crates/pazz-store-age` (`lib.rs`, `crypto.rs`, `manifest.rs`, `trust.rs`, `git.rs`); its key through `Keys` from `src/store/mod.rs` (`VaultKeys`), the unlock agent `src/agent.rs` | in-process; values bytes; signed manifest, trust pin, history, sync |
+| Routing to a backend | `src/store/mod.rs` (`guarded`, and `exists`, `is_dir`, `disk_entries`, `manifest`, `pin_matches`, `check_pin`, `vault_protected`, `remove_dir`) | `guarded` picks the `Store`; the rest branch on `on_backend` where a git vault has something a store doesn't |
+| Helper runner | `crates/pazz-store-helper/src/lib.rs:142-223` (`call_with`) | one process per request, process group / job object `:57-140`, Windows `py.exe` `:93-115` |
+| Protocol v1 handshake | `crates/pazz-store-helper/src/lib.rs:225-231` (`hello`), `Caps` `crates/pazz-core/src/store.rs:11-28` | `version != 1` is an error |
+| Per-request cache | `crates/pazz-core/src/store.rs:66-76` (`Cache`), held by the context (`src/ctx.rs`) | |
+| Name validation of `list` | `crates/pazz-core/src/store.rs:111-130` (`Guarded::names`) | invalid names dropped |
+| Only-asked-for values | `crates/pazz-core/src/store.rs:184-191` | |
+| Meta fails closed | `crates/pazz-store-helper/src/lib.rs:297-312`, `src/store/meta.rs:42-47` | |
+| Agent write limits | `crates/pazz-core/src/store.rs:250-285` (no replace, no delete), `:131` case-insensitive `taken` | in core since step 5 |
+| Built-in Vault/OpenBao | `crates/pazz-store-helper/src/lib.rs:324-578` (`vault_kv::handle` `:462`) | speaks the same JSON in-process: `handle(args, &req) -> Value` |
 | Helpers | `contrib/backends/pazz-backend-{1password,himitsu,dir}` | Python, stdlib only |
-| Config | `src/vault.rs:64-68` (`VaultCfg.backend`), `src/backend.rs:26-32` (`Backend{command,args}`) | `command = "vault"` means built-in |
-| Path resolution | `src/backend.rs:83-104` | absolute, canonicalised at `vault add`; never a `PATH` lookup at call time `:200-205` |
-| Sandbox denies | `src/backend.rs:296-311` (`private`), used `src/launch.rs:74-104,1041-1047` | |
+| Config | `src/vault.rs:64-68` (`VaultCfg.backend`), `crates/pazz-store-helper/src/lib.rs:25-31` (`Backend{command,args}`) | `command = "vault"` means built-in |
+| Path resolution | `crates/pazz-store-helper/src/lib.rs:33-54` | absolute, canonicalised at `vault add`; never a `PATH` lookup at call time `:146-151` |
+| Sandbox denies | `crates/pazz-store-helper/src/lib.rs:233-248` (`private`), used `src/launch.rs:74-104,1041-1047` | |
 
 ### 1.2 Trait
 
@@ -90,15 +90,15 @@ pub trait Store: Send + Sync {
 
 Core wraps every `Store` in `Guarded<S>` which owns: the cache and its per-request invalidation, name validation, "only what was asked for", case-collision check, agent write limits (no replace/delete when `!caps.history`), `write`/`meta` capability errors, and re-validation of `Meta.hosts`/`reach` with the `pazz tag` rules (`src/ops.rs:150`) (**fix**, see 10).
 
-*Done (step 5): `crates/pazz-core/src/store.rs` as above, except that `Caps.private_paths` stays the helper's strings (`backend::private` expands `~`), `history` is never read from a helper's answer, and `Guarded` keeps answers only for stores without history: pazz's own vault is read from disk each time, since a sync or re-sign changes it outside the trait. The write limits key on the caller the context carries, so they hold for brokered callers too.*
+*Done (step 5): `crates/pazz-core/src/store.rs` as above, except that `Caps.private_paths` stays the helper's strings (`pazz_store_helper::private` expands `~`), `history` is never read from a helper's answer, and `Guarded` keeps answers only for stores without history: pazz's own vault is read from disk each time, since a sync or re-sign changes it outside the trait. The write limits key on the caller the context carries, so they hold for brokered callers too.*
 
-Git-only operations (`sync`, `history`, `trust`, `deploy`, `fingerprint`) stay inherent methods of `AgeGit`. The trait MUST NOT grow them: only one implementation has them. The CLI matches on the concrete type, replacing `backend::refuse` (`src/backend.rs:468`).
+Git-only operations (`sync`, `history`, `trust`, `deploy`, `fingerprint`) stay inherent methods of `AgeGit`. The trait MUST NOT grow them: only one implementation has them. The CLI matches on the concrete type, replacing `store::refuse` (`src/store/mod.rs:294-302`).
 
 ### 1.3 Out-of-process: store protocol v1
 
 Frozen as documented in `docs/backends.md#writing-a-helper`. Existing helpers MUST keep working unchanged.
 
-**Process contract** (normative, from `src/backend.rs:196-277`):
+**Process contract** (normative, from `crates/pazz-store-helper/src/lib.rs:142-223`):
 
 | Rule | Value |
 |---|---|
@@ -149,13 +149,13 @@ Versioning:
 
 | A store plugin MUST NOT be able to | Enforced by |
 |---|---|
-| expose a name outside pazz's grammar | `list` filter `src/backend.rs:324` |
-| inject values for names not requested | `src/backend.rs:371-377` |
-| make a tagged secret look untagged | meta fail-closed `src/backend.rs:352-356` |
+| expose a name outside pazz's grammar | `list` filter `crates/pazz-core/src/store.rs:119` |
+| inject values for names not requested | `crates/pazz-core/src/store.rs:184-191` |
+| make a tagged secret look untagged | meta fail-closed `crates/pazz-store-helper/src/lib.rs:304-309` |
 | widen a sandbox | `private_paths`/`private_env` only add denies |
 | set an arbitrary host/reach (e.g. `*`) | **fix**: re-validate hosts on read (10). *Fixed (PR #39): hosts and reach a store gives pass the `pazz tag --host` check (`backend::prefetch_meta` → `store::check_hosts`)* |
 | reach an agent | runs outside the sandbox, in the CLI or broker process; `vault add` is human-only |
-| put its own words in an agent's answer | stderr goes to human/broker log only `src/backend.rs:266-274` |
+| put its own words in an agent's answer | stderr goes to human/broker log only `crates/pazz-store-helper/src/lib.rs:212-221` |
 
 Accepted trust (documented in `docs/backends.md#what-changes-in-the-security-model`): the store is trusted for values and metadata integrity, including where a tagged key is sent.
 
@@ -360,7 +360,7 @@ Minting short-lived credentials (AWS STS, Vault dynamic DB creds) is a **later**
 
 ### 6.1 Discovery
 
-- Stores: **explicit only.** `pazz vault add NAME --backend CMD --backend-arg …` (human-only). `CMD` may be a bare name resolved on `PATH` **once** at add time, then stored absolute and canonical (`src/backend.rs:83-104`). No scanning for `pazz-backend-*`.
+- Stores: **explicit only.** `pazz vault add NAME --backend CMD --backend-arg …` (human-only). `CMD` may be a bare name resolved on `PATH` **once** at add time, then stored absolute and canonical (`crates/pazz-store-helper/src/lib.rs:33-54`). No scanning for `pazz-backend-*`.
 - Sandboxes, relays, agents: compiled in. No discovery.
 
 ### 6.2 Pinning (new)
@@ -436,13 +436,13 @@ Each suite is a parametrised test target in the workspace (`pazz-conformance`, d
 | S6 | invalid names in `list` ignored (core) | `tests/backend.rs:118` |
 | S7 | one name ↔ one item: a name differing only in case is reported as taken | `tests/backend.rs:237` |
 | S8 | delete removes from `list` and `get` | |
-| S9 | meta round trip of **all six** `Meta` fields incl. `reach` | **fails for vault-kv today** (`src/backend.rs:618`). *Fixed (PR #39): vault-kv keeps all six (`backend.rs` `META`); a refused `pazz tag` writes nothing since PR #47 (`ops::tag`)* |
+| S9 | meta round trip of **all six** `Meta` fields incl. `reach` | **fails for vault-kv today** (`crates/pazz-store-helper/src/lib.rs:460`). *Fixed (PR #39): vault-kv keeps all six (`pazz-store-helper` `META`); a refused `pazz tag` writes nothing since PR #47 (`ops::tag`)* |
 | S10 | meta absent vs malformed: absent = default, malformed = error | `tests/backend.rs:283` |
 | S11 | `write:false` → put/delete/meta-put refused by core | |
 | S12 | `meta:false` → `pazz tag` fails, no placeholders | |
 | S13 | non-zero exit → error, never empty vault | `tests/backend.rs:128` |
 | S14 | non-JSON stdout → error | |
-| S15 | > 120 s → killed, children too | `src/backend.rs:770` (windows_tests) |
+| S15 | > 120 s → killed, children too | `crates/pazz-store-helper/src/lib.rs:612-625` (windows_tests) |
 | S16 | stderr containing a value never reaches a broker response | |
 | S17 | `private_paths`/`private_env` denied in a session | `tests/backend.rs:192` |
 | S18 | agent cannot delete, move, or overwrite (incl. other case) | `tests/backend.rs:154,225,237` |
@@ -498,8 +498,8 @@ Covered today by `tests/broker.rs`, `tests/launch.rs:347,946,1452`, `scripts/e2e
 | Crate | Contains | Depends on |
 |---|---|---|
 | `pazz-core` | `Name`, `Meta`, `Store`/`Sandbox`/`Agent` traits, `Guarded<S>`, `Placeholder`, policy (scope, envs, grants, guard rules), masking, config types, broker wire types `Req`/`Resp` | none of the below |
-| `pazz-store-age` | age-git store, crypto, manifest, trust pin, git, unlock agent, autosync | core |
-| `pazz-store-helper` | protocol v1 runner, process groups/jobs, built-in vault-kv | core, proxy (`http`) |
+| `pazz-store-age` | age-git store, crypto, manifest, trust pin, git; the `Keys` seam for whoever holds the key. *Done (step 8): the unlock agent and autosync stayed in `pazz`, see 8.3* | core |
+| `pazz-store-helper` | protocol v1 runner, process groups/jobs, built-in vault-kv. *Done (step 8)* | core, proxy (`http`) |
 | `pazz-proxy` | `Relay` trait, `Registry`, pools, HTTP/TLS client, gateway relay (`Http`), `pazz run` local port | core |
 | `pazz-pg` | Postgres relay | core, proxy (`Relay`, `Registry`, `tcp_connect`) |
 | `pazz-broker` | server, peer checks, `answer`, `release`, approvals, audit log | core (relays/stores injected as trait objects) |
@@ -515,12 +515,12 @@ Claude/Codex sandbox and agent stay in one crate each: both render into one conf
 | Module | Target | Seam | Notes |
 |---|---|---|---|
 | `store/names.rs` | core | — | |
-| `store/meta.rs` | core (type), store-age (sidecar I/O) | Store | |
-| `store/mod.rs` | core (facade `Guarded`), store-age (disk, identity, decrypt) | Store | `on_backend()` branches become dispatch |
-| `store/trust.rs`, `store/git.rs`, `manifest.rs`, `crypto.rs` | store-age | — | |
-| `agent.rs` (unlock agent) | store-age | — | age-specific key holder |
-| `autosync.rs` | store-age | — | git sync |
-| `backend.rs` | store-helper; `:400-446` agent write rules → core | Store | |
+| `store/meta.rs` | core (type), store-age (sidecar I/O) | Store | *done:* the sidecar's path and bytes are in store-age; warnings and the `Guarded` reads stay in bin |
+| `store/mod.rs` | core (facade `Guarded`), store-age (disk, identity, decrypt) | Store | *done:* disk, lock, writes and the `Store` impl in store-age; picking the store, the remaining `on_backend()` branches, the key (`VaultKeys`) and the passphrase prompt stay in bin |
+| `store/trust.rs`, `store/git.rs`, `manifest.rs`, `crypto.rs` | *done:* store-age | — | `set_folder_recipients` stays in bin: it re-encrypts through `Guarded` |
+| `agent.rs` (unlock agent) | store-age | — | *kept in bin (step 8):* it re-execs the `pazz` binary (`__agent`), reads requests with the broker's reader and refuses sandboxed peers with `peer.rs`; it reaches the store only through `Keys` |
+| `autosync.rs` | store-age | — | *kept in bin (step 8):* it only schedules `pazz sync --all` with launchd or systemd and reads its log under the user's config dir; nothing in it touches the vault |
+| `backend.rs` | *done:* store-helper; agent write rules → core (step 5) | Store | `refuse` stays in bin (`store::refuse`) |
 | `vault.rs` | core (config types, bind, scope), bin (load/save) | — | `CURRENT` global removed (step 4) |
 | `envs.rs`, `session.rs`, `grants.rs` | core | — | |
 | `guard.rs` | core (rules, `clean`, `check_text`, `hook`), agent crates (`AGENT_ENV` entries) | Agent | `AGENT_DOC` stays core: one text |
@@ -549,7 +549,7 @@ Each step is one PR; `scripts/ci.sh` and the e2e scripts touching that area stay
 | 5 | *Done: `pazz_core::Store` and `Guarded` (names, only what was asked for, metadata hosts, capabilities, the per-request cache, agent write limits by caller); impls `store::AgeGit` and `backend::Helper`, which also covers the built-in Vault/OpenBao client (it speaks the same requests in-process, so no separate `VaultKv`). The broker's repeated write checks are gone (RT12).* `Store` trait in-tree; `AgeGit`, `Helper`, `VaultKv` impls; `Guarded` takes agent write rules from `backend.rs:400-446` | S*, `tests/backend.rs`, `tests/vaults.rs`, `tests/rollback.rs` |
 | 6 | *Done in part: `crates/pazz-core` holds names, meta, masking, wire types (`Req`, `Resp`, `Placeholder`), the `Store` trait and `Guarded`, and the policy (`Caller`, the command table, the gate, the protected-environment check, reach, run floor). Still in the root crate: envs and session (they read the user config), grants, guard's text rules and hook. `Registry` went to `pazz-proxy` in step 7.* Extract `pazz-core` (names, meta, envs, session, grants, guard rules, masking, `Registry`, wire types, traits) | full suite |
 | 7 | *Done: `crates/pazz-proxy` and `crates/pazz-pg`, the `Relay` trait (3.2), broker dispatch by `op()`; R6 now has unit tests on `Registry::issue_all`. Two crates, not one (open question 8).* Extract `pazz-proxy`, then `pazz-pg`; introduce `Relay`; broker dispatch by `op()` | R*, `e2e-postgres.sh` |
-| 8 | Extract `pazz-store-helper`, then `pazz-store-age` | S*, `e2e-backend.sh`, `e2e-sync.sh`, `interop.rs` |
+| 8 | *Done: `crates/pazz-store-helper` (the protocol v1 runner with its process rules and the built-in Vault/OpenBao client, as `Helper`) and `crates/pazz-store-age` (crypto, manifest, trust, the vault's git, `AgeGit` as a `Store`). `AgeGit` owns the manifest cache and vault lock that were on the context; it gets its key through a `Keys` trait the bin implements (local key, unlock agent, passphrase), so the crate never prompts. Sync, history and trust stay functions on `AgeGit`, not the trait. The unlock agent and autosync stay in the bin (8.2). `pazz-store-helper` depends on `pazz-proxy` for its HTTP client (open question 8). `fast-kdf` is forwarded to `pazz-store-age`; the bin keeps its own `release_builds_use_the_full_work_factor` test against the store it links.* Extract `pazz-store-helper`, then `pazz-store-age` | S*, `e2e-backend.sh`, `e2e-sync.sh`, `interop.rs` |
 | 9 | Extract `pazz-broker` | `tests/broker.rs`, `tests/audit.rs` |
 | 10 | `Agent` + `Sandbox` traits in `launch.rs`; then `pazz-agent-claude`, `pazz-agent-codex`, `pazz-sandbox-container` | X*, A*, `e2e-agents.sh`, `e2e-container.sh/.ps1` |
 | 11 | Helper `sha256` pinning; `hello.kind` accepted | S20, docs/backends.md update |
@@ -579,7 +579,7 @@ Steps 7–9 are independent of 10 once 6 lands.
 ## 10. Open questions
 
 1. *Fixed (PR #39): invalid hosts or reach from a store fail closed.* **Store hosts are not re-validated today.** `hosts`/`reach` from a backend flow into Claude's `allowedDomains`/`injectHosts` (`src/launch.rs:541-555,616`) without the `pazz tag` check (`src/ops.rs:150`). A store writer can already redirect a key (documented), but `*` or a bare TLD in `reach` would open the network. Fix in step 1: invalid → fail closed?
-2. *Fixed (PR #39): it was a bug.* **vault-kv drops `reach`** (`src/backend.rs:618`, `META` has 5 of 6 fields). Confirm it's a bug, not a 512-byte budget decision.
+2. *Fixed (PR #39): it was a bug.* **vault-kv drops `reach`** (`crates/pazz-store-helper/src/lib.rs:460`, `META` had 5 of 6 fields). Confirm it's a bug, not a 512-byte budget decision.
 3. ~~Linux + Claude Code only warns~~ Decided (2026-12-01): keep the warning. Nothing is released less safely; the broker is just unreachable, and refusing would push users to plain `claude`. "Refuse rather than degrade" applies when a protection would be lost, not when a feature is.
 4. **Hash pinning vs interpreters.** Pinning `pazz-backend-1password` doesn't pin `python3` or `op`. Pin the resolved interpreter path too, or accept and document? Also: should brew/contrib upgrades re-prompt every time (friction) — maybe ship known hashes for T1 helpers in the release?
 5. **Persistent helpers.** Himitsu's 120 req/min limit and 1Password's per-process prompts may push for a long-lived helper per broker. If adopted: `hello.persistent:true`, newline-delimited requests, same limits per request. Wait for a measured problem?

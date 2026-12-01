@@ -4,11 +4,9 @@ mod agent;
 mod agent_container;
 #[cfg(unix)]
 mod autosync;
-mod backend;
 mod broker;
 mod cli;
 mod container;
-mod crypto;
 mod ctx;
 #[cfg(unix)]
 mod deploy;
@@ -19,7 +17,6 @@ mod grants;
 mod guard;
 #[cfg(unix)]
 mod launch;
-mod manifest;
 mod needs;
 mod ops;
 #[cfg(unix)]
@@ -308,7 +305,7 @@ fn run() -> Result<()> {
         _ => None,
     };
     if let Some(what) = repo_only {
-        backend::refuse(cx(), what)?;
+        store::refuse(cx(), what)?;
     }
     match cli.cmd {
         None => ls(cx(), None),
@@ -328,8 +325,8 @@ fn run() -> Result<()> {
                     continue;
                 }
                 let cx = &Ctx::new(t, None);
-                let id = store::load_identity(cx)?;
-                agent::unlock(cx, &id, ttl_d)?;
+                let id = store::load_identity(&cx.vault)?;
+                agent::unlock(&cx.vault, &id, ttl_d)?;
                 eprintln!("unlocked {} for {ttl}", cx.vault.name);
             }
             Ok(())
@@ -344,7 +341,7 @@ fn run() -> Result<()> {
                     );
                     continue;
                 }
-                let _ = agent::lock(&Ctx::new(t, None));
+                let _ = agent::lock(&Ctx::new(t, None).vault);
             }
             eprintln!("locked");
             Ok(())
@@ -393,7 +390,7 @@ fn run() -> Result<()> {
         Some(Cmd::Ls { path }) => ls(cx(), path),
         Some(Cmd::Show { name }) => show(cx(), &name),
         Some(Cmd::Find { pattern }) => {
-            manifest::load(cx())?;
+            store::manifest(cx())?;
             let scope = store::scope_prefix();
             for s in store::all_secrets(cx(), "")
                 .into_iter()
@@ -511,7 +508,7 @@ fn run() -> Result<()> {
         Some(Cmd::Cp { from, to, force }) => transfer(cx(), &from, &to, false, force),
         Some(Cmd::Git { args }) => {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            if !store::git(cx(), &a)? {
+            if !store::git(&cx().age, &a)? {
                 std::process::exit(1);
             }
             Ok(())
@@ -549,7 +546,7 @@ fn run() -> Result<()> {
             cmd: Some(TrustCmd::Fingerprint),
             ..
         }) => {
-            println!("{}", store::fingerprint(cx()));
+            println!("{}", store::fingerprint(&cx().age));
             if !store::pin_matches(cx()) {
                 eprintln!("note: this differs from what you last trusted here; see `pazz trust`");
             }

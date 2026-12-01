@@ -64,7 +64,7 @@ pub fn folder_secrets(cx: &Ctx, folder: &str) -> Result<Vec<(String, Zeroizing<S
 pub fn folder_entries(cx: &Ctx, folder: &str) -> Result<Vec<(String, String)>> {
     // an untrusted or tampered manifest must be an error, never an empty set of secrets; so must a
     // signed entry missing from the checkout, which could otherwise drop a setting the app needs
-    let m = crate::manifest::load(cx)?;
+    let m = crate::store::manifest(cx)?;
     if let Some(gone) = m
         .entries
         .keys()
@@ -97,7 +97,7 @@ pub fn folder_entries(cx: &Ctx, folder: &str) -> Result<Vec<(String, String)>> {
 /// (env var name, store path) for each secret directly in `scope` and each parent down to `floor`;
 /// deeper wins. Nothing is decrypted.
 pub fn scope_entries(cx: &Ctx, scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
-    crate::manifest::load(cx)?;
+    crate::store::manifest(cx)?;
     // a directory named `@prod` would otherwise make its environment level the scope, selecting a
     // (possibly protected) environment without --env and past the broker's --allow-env
     if pazz_core::env_of(scope).is_some() {

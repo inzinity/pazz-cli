@@ -1,11 +1,12 @@
-use crate::crypto;
 use crate::ctx::Ctx;
+use crate::vault::Vault;
 use age::x25519;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 #[cfg(windows)]
 use interprocess::local_socket::ListenerOptions;
 use interprocess::local_socket::{Stream, prelude::*};
+use pazz_store_age::crypto;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
@@ -33,11 +34,11 @@ struct Resp {
 
 // Kept short and outside $HOME: unix socket paths are capped at ~104 bytes on macOS.
 #[cfg(unix)]
-fn sock_path(cx: &Ctx) -> PathBuf {
+fn sock_path(v: &Vault) -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(format!("/tmp/pazz-{}", unsafe { libc::getuid() })));
-    base.join("pazz").join(format!("{}.sock", cx.vault.name))
+    base.join("pazz").join(format!("{}.sock", v.name))
 }
 
 /// Marks a running agent session of this vault, next to its unlock socket.
@@ -46,10 +47,10 @@ pub struct SessionMark(PathBuf);
 
 #[cfg(unix)]
 impl SessionMark {
-    pub fn new(cx: &Ctx) -> Result<Self> {
+    pub fn new(v: &Vault) -> Result<Self> {
         // a vault in another store has no unlock agent, so the directory may not exist yet
-        secure_dirs(cx, true)?;
-        let p = sock_path(cx).with_extension(format!("session-{}", std::process::id()));
+        secure_dirs(v, true)?;
+        let p = sock_path(v).with_extension(format!("session-{}", std::process::id()));
         std::fs::write(&p, b"")?;
         Ok(Self(p))
     }
@@ -65,9 +66,9 @@ impl Drop for SessionMark {
 /// Whether a session of this vault other than `own` is still running: the one that unlocked the
 /// vault leaves it unlocked for those still using it.
 #[cfg(unix)]
-pub fn other_sessions(cx: &Ctx, own: u32) -> bool {
-    let prefix = format!("{}.session-", cx.vault.name);
-    let Ok(dir) = std::fs::read_dir(sock_dir(cx)) else {
+pub fn other_sessions(v: &Vault, own: u32) -> bool {
+    let prefix = format!("{}.session-", v.name);
+    let Ok(dir) = std::fs::read_dir(sock_dir(v)) else {
         return false;
     };
     dir.flatten().any(|f| {
@@ -80,30 +81,30 @@ pub fn other_sessions(cx: &Ctx, own: u32) -> bool {
 
 /// Where unlock sockets live; sandboxed agents are denied this directory.
 #[cfg(unix)]
-pub fn sock_dir(cx: &Ctx) -> PathBuf {
-    sock_path(cx).parent().unwrap().to_path_buf()
+pub fn sock_dir(v: &Vault) -> PathBuf {
+    sock_path(v).parent().unwrap().to_path_buf()
 }
 
 #[cfg(unix)]
-fn name(cx: &Ctx) -> Result<interprocess::local_socket::Name<'static>> {
+fn name(v: &Vault) -> Result<interprocess::local_socket::Name<'static>> {
     use interprocess::local_socket::GenericFilePath;
-    Ok(sock_path(cx).to_fs_name::<GenericFilePath>()?)
+    Ok(sock_path(v).to_fs_name::<GenericFilePath>()?)
 }
 
 #[cfg(windows)]
-fn name(cx: &Ctx) -> Result<interprocess::local_socket::Name<'static>> {
+fn name(v: &Vault) -> Result<interprocess::local_socket::Name<'static>> {
     use interprocess::local_socket::GenericNamespaced;
     let user = std::env::var("USERNAME").unwrap_or_default();
-    Ok(format!("pazz-agent-{user}-{}", cx.vault.name).to_ns_name::<GenericNamespaced>()?)
+    Ok(format!("pazz-agent-{user}-{}", v.name).to_ns_name::<GenericNamespaced>()?)
 }
 
 /// The socket's directories must belong to us and not be writable by others, or another user
 /// could pre-create them and impersonate the agent.
 #[cfg(unix)]
-fn secure_dirs(cx: &Ctx, create: bool) -> Result<()> {
+fn secure_dirs(v: &Vault, create: bool) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let uid = unsafe { libc::getuid() };
-    let leaf = sock_path(cx).parent().unwrap().to_path_buf();
+    let leaf = sock_path(v).parent().unwrap().to_path_buf();
     let base = leaf.parent().unwrap().to_path_buf();
     for (d, max_mode) in [(&base, 0o022), (&leaf, 0o077)] {
         if !d.exists() && create {
@@ -239,10 +240,10 @@ mod pipe {
     }
 }
 
-fn call(cx: &Ctx, req: &Req) -> Result<Resp> {
+fn call(v: &Vault, req: &Req) -> Result<Resp> {
     #[cfg(unix)]
-    secure_dirs(cx, false).context("agent not running")?;
-    let conn = Stream::connect(name(cx)?).context("agent not running")?;
+    secure_dirs(v, false).context("agent not running")?;
+    let conn = Stream::connect(name(v)?).context("agent not running")?;
     #[cfg(windows)]
     pipe::check_owner(&conn)?;
     let mut conn = BufReader::new(conn);
@@ -254,13 +255,13 @@ fn call(cx: &Ctx, req: &Req) -> Result<Resp> {
     Ok(serde_json::from_str(&buf)?)
 }
 
-pub fn is_unlocked(cx: &Ctx) -> bool {
+pub fn is_unlocked(v: &Vault) -> bool {
     // a vault kept in another store has no key of pazz's to unlock: its store handles sign-in
-    if cx.vault.backend.is_some() {
+    if v.backend.is_some() {
         return true;
     }
     call(
-        cx,
+        v,
         &Req {
             op: "ping".into(),
             data: String::new(),
@@ -270,9 +271,9 @@ pub fn is_unlocked(cx: &Ctx) -> bool {
 }
 
 /// Why a running agent turns this process away (it is sandboxed), if it does.
-pub fn refusal(cx: &Ctx) -> Option<String> {
+pub fn refusal(v: &Vault) -> Option<String> {
     call(
-        cx,
+        v,
         &Req {
             op: "ping".into(),
             data: String::new(),
@@ -283,9 +284,9 @@ pub fn refusal(cx: &Ctx) -> Option<String> {
     .map(|r| r.err)
 }
 
-pub fn remaining(cx: &Ctx) -> Option<Duration> {
+pub fn remaining(v: &Vault) -> Option<Duration> {
     let r = call(
-        cx,
+        v,
         &Req {
             op: "ping".into(),
             data: String::new(),
@@ -295,9 +296,9 @@ pub fn remaining(cx: &Ctx) -> Option<Duration> {
     r.data.parse::<u64>().ok().map(Duration::from_secs)
 }
 
-pub fn decrypt(cx: &Ctx, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+pub fn decrypt(v: &Vault, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let r = call(
-        cx,
+        v,
         &Req {
             op: "decrypt".into(),
             data: B64.encode(ciphertext),
@@ -309,9 +310,9 @@ pub fn decrypt(cx: &Ctx, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     Ok(Zeroizing::new(B64.decode(r.data)?))
 }
 
-pub fn sign(cx: &Ctx, msg: &[u8]) -> Result<[u8; 64]> {
+pub fn sign(v: &Vault, msg: &[u8]) -> Result<[u8; 64]> {
     let r = call(
-        cx,
+        v,
         &Req {
             op: "sign".into(),
             data: B64.encode(msg),
@@ -323,9 +324,9 @@ pub fn sign(cx: &Ctx, msg: &[u8]) -> Result<[u8; 64]> {
     <[u8; 64]>::try_from(B64.decode(r.data)?).map_err(|_| anyhow!("bad signature from agent"))
 }
 
-pub fn signer_public(cx: &Ctx) -> Result<String> {
+pub fn signer_public(v: &Vault) -> Result<String> {
     let r = call(
-        cx,
+        v,
         &Req {
             op: "signer".into(),
             data: String::new(),
@@ -337,9 +338,9 @@ pub fn signer_public(cx: &Ctx) -> Result<String> {
     Ok(r.data.to_string())
 }
 
-pub fn lock(cx: &Ctx) -> Result<()> {
+pub fn lock(v: &Vault) -> Result<()> {
     call(
-        cx,
+        v,
         &Req {
             op: "lock".into(),
             data: String::new(),
@@ -348,16 +349,16 @@ pub fn lock(cx: &Ctx) -> Result<()> {
     .map(|_| ())
 }
 
-pub fn unlock(cx: &Ctx, identity: &x25519::Identity, ttl: Duration) -> Result<()> {
+pub fn unlock(v: &Vault, identity: &x25519::Identity, ttl: Duration) -> Result<()> {
     use age::secrecy::ExposeSecret;
     // the agent's own stderr is discarded, so an unsafe directory must be reported from here
     #[cfg(unix)]
-    secure_dirs(cx, true)?;
-    if is_unlocked(cx) {
-        lock(cx).ok();
+    secure_dirs(v, true)?;
+    if is_unlocked(v) {
+        lock(v).ok();
         // the old agent removes its socket on exit; wait so it can't delete the new one
         for _ in 0..40 {
-            if !is_unlocked(cx) {
+            if !is_unlocked(v) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -365,7 +366,7 @@ pub fn unlock(cx: &Ctx, identity: &x25519::Identity, ttl: Duration) -> Result<()
         std::thread::sleep(Duration::from_millis(100));
     }
     let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg("__agent").arg(ttl.as_secs().to_string()).arg(&cx.vault.name);
+    cmd.arg("__agent").arg(ttl.as_secs().to_string()).arg(&v.name);
     cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {
@@ -392,7 +393,7 @@ pub fn unlock(cx: &Ctx, identity: &x25519::Identity, ttl: Duration) -> Result<()
         .unwrap()
         .write_all(identity.to_string().expose_secret().as_bytes())?;
     for _ in 0..30 {
-        if is_unlocked(cx) {
+        if is_unlocked(v) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -439,7 +440,7 @@ fn harden() {
 
 /// Runs until the TTL ends or `lock`, so it owns its context: every connection's thread shares it.
 pub fn serve(cx: Ctx, ttl: Duration) -> Result<()> {
-    let cx = std::sync::Arc::new(cx);
+    let v = std::sync::Arc::new(cx.vault);
     #[cfg(unix)]
     harden();
     let mut s = Zeroizing::new(String::new());
@@ -449,28 +450,28 @@ pub fn serve(cx: Ctx, ttl: Duration) -> Result<()> {
 
     #[cfg(unix)]
     {
-        secure_dirs(&cx, true)?;
-        let _ = std::fs::remove_file(sock_path(&cx));
+        secure_dirs(&v, true)?;
+        let _ = std::fs::remove_file(sock_path(&v));
     }
     #[cfg(unix)]
-    let listener = std::os::unix::net::UnixListener::bind(sock_path(&cx))?;
+    let listener = std::os::unix::net::UnixListener::bind(sock_path(&v))?;
     #[cfg(windows)]
     let listener = {
         use interprocess::os::windows::local_socket::ListenerOptionsExt;
         ListenerOptions::new()
-            .name(name(&cx)?)
+            .name(name(&v)?)
             .security_descriptor(pipe::security()?)
             .create_sync()?
     };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(sock_path(&cx), std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(sock_path(&v), std::fs::Permissions::from_mode(0o600))?;
     }
 
     // wall clock: a monotonic clock pauses during sleep and would stretch the TTL
     let deadline = SystemTime::now() + ttl;
-    let watch = cx.clone();
+    let watch = v.clone();
     std::thread::spawn(move || {
         while SystemTime::now() < deadline {
             std::thread::sleep(Duration::from_secs(1));
@@ -480,10 +481,10 @@ pub fn serve(cx: Ctx, ttl: Duration) -> Result<()> {
 
     let identity = std::sync::Arc::new(identity);
     for conn in listener.incoming().flatten() {
-        let (identity, cx) = (identity.clone(), cx.clone());
+        let (identity, v) = (identity.clone(), v.clone());
         // one thread per connection so a stalled client cannot block `lock` or other callers
         std::thread::spawn(move || {
-            let _ = handle(&cx, conn, &identity, deadline);
+            let _ = handle(&v, conn, &identity, deadline);
         });
     }
     Ok(())
@@ -511,7 +512,7 @@ fn read_request(conn: &mut Conn) -> Result<Zeroizing<String>> {
     Ok(line)
 }
 
-fn handle(cx: &Ctx, mut conn: Conn, identity: &x25519::Identity, deadline: SystemTime) -> Result<()> {
+fn handle(v: &Vault, mut conn: Conn, identity: &x25519::Identity, deadline: SystemTime) -> Result<()> {
     #[cfg(unix)]
     if crate::peer::sandboxed(&conn) {
         // read the request first: closing with it unread makes Linux reset the connection, and the
@@ -554,7 +555,7 @@ fn handle(cx: &Ctx, mut conn: Conn, identity: &x25519::Identity, deadline: Syste
         },
         "sign" => match B64.decode(&req.data) {
             // the key only ever signs vault manifests, never arbitrary data
-            Ok(msg) if msg.starts_with(crate::manifest::DOMAIN) => Resp {
+            Ok(msg) if msg.starts_with(pazz_store_age::manifest::DOMAIN) => Resp {
                 ok: true,
                 data: Zeroizing::new(B64.encode(crypto::sign(identity, &msg))),
                 err: String::new(),
@@ -578,9 +579,9 @@ fn handle(cx: &Ctx, mut conn: Conn, identity: &x25519::Identity, deadline: Syste
         "lock" => {
             // gone before we answer: once `pazz lock` returns, no new caller can reach the key
             #[cfg(unix)]
-            let _ = std::fs::remove_file(sock_path(cx));
+            let _ = std::fs::remove_file(sock_path(v));
             let _ = conn.write_all(b"{\"ok\":true}\n");
-            cleanup_and_exit(cx);
+            cleanup_and_exit(v);
         }
         _ => Resp {
             ok: false,
@@ -594,8 +595,8 @@ fn handle(cx: &Ctx, mut conn: Conn, identity: &x25519::Identity, deadline: Syste
     Ok(())
 }
 
-fn cleanup_and_exit(cx: &Ctx) -> ! {
+fn cleanup_and_exit(v: &Vault) -> ! {
     #[cfg(unix)]
-    let _ = std::fs::remove_file(sock_path(cx));
+    let _ = std::fs::remove_file(sock_path(v));
     std::process::exit(0)
 }

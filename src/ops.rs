@@ -16,7 +16,7 @@ pub fn ls(cx: &Ctx, path: Option<String>) -> Result<()> {
         bail!("agents can only list this scope and below; run `pazz ls` without a path");
     }
     // a vault that can't be verified must say so, not list as empty
-    crate::manifest::load(cx)?;
+    crate::store::manifest(cx)?;
     store::print_tree(cx, &prefix);
     Ok(())
 }
@@ -241,7 +241,7 @@ pub fn tag(
     if changed {
         store::write_meta(cx, &p, &m)?;
     }
-    store::commit(cx, &format!("tag {p}"));
+    store::commit(&cx.age, &format!("tag {p}"));
     Ok(())
 }
 
@@ -348,7 +348,7 @@ pub fn edit(cx: &Ctx, name: &str) -> Result<()> {
     }
     store::write(cx, &t, &new)?;
     store::rotated(cx, &t)?;
-    store::commit(cx, &format!("edit {t}"));
+    store::commit(&cx.age, &format!("edit {t}"));
     Ok(())
 }
 
@@ -426,7 +426,8 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
     // the agent wrote the question, so it could ask for the passphrase: that is never stored
     for v in crate::vault::all()? {
         if let Ok(wrapped) = std::fs::read(&v.identity)
-            && crate::crypto::unwrap_identity(&wrapped, age::secrecy::SecretString::from(value.to_string())).is_ok()
+            && pazz_store_age::crypto::unwrap_identity(&wrapped, age::secrecy::SecretString::from(value.to_string()))
+                .is_ok()
         {
             bail!("that is a pazz vault passphrase; not stored. Change it if you think the agent learnt it");
         }
@@ -637,7 +638,7 @@ pub fn store_requested(cx: &Ctx, t: &str, v: &str, keywords: &[String], descript
     store::write(cx, t, v.as_bytes())?;
     store::rotated(cx, t)?;
     apply_meta(cx, t, keywords, description, None)?;
-    store::commit(cx, &format!("add {t}"));
+    store::commit(&cx.age, &format!("add {t}"));
     Ok(())
 }
 
@@ -670,7 +671,7 @@ pub fn store_value(
     store::write(cx, t, value.as_bytes())?;
     store::rotated(cx, t)?;
     apply_meta(cx, t, keywords, description, Some(value))?;
-    store::commit(cx, &format!("{verb} {t}"));
+    store::commit(&cx.age, &format!("{verb} {t}"));
     Ok(())
 }
 
@@ -712,7 +713,7 @@ pub fn generate(
     store::write(cx, &t, content.as_bytes())?;
     store::rotated(cx, &t)?;
     apply_meta(cx, &t, keywords, description, Some(&pw))?;
-    store::commit(cx, &format!("generate {t}"));
+    store::commit(&cx.age, &format!("generate {t}"));
     if !quiet {
         if pazz_core::policy::can_reveal(cx.caller) {
             println!("{}", *pw);
@@ -765,7 +766,7 @@ pub fn rm(cx: &Ctx, name: &str, recursive: bool, force: bool) -> Result<()> {
     } else {
         bail!("{name} not found");
     }
-    store::commit(cx, &format!("remove {t}"));
+    store::commit(&cx.age, &format!("remove {t}"));
     Ok(())
 }
 
@@ -866,7 +867,7 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
             )));
         }
     }
-    store::commit(cx, &format!("import from vault {}", sv.name));
+    store::commit(&cx.age, &format!("import from vault {}", sv.name));
     if remove {
         let cx = scx;
         if store::exists(cx, &src) {
@@ -874,7 +875,7 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
         } else if !src.is_empty() {
             store::remove_dir(cx, &src)?;
         }
-        store::commit(cx, &format!("move {src} out"));
+        store::commit(&cx.age, &format!("move {src} out"));
     }
     Ok(())
 }
@@ -947,6 +948,9 @@ pub fn transfer_within(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool
             store::remove(cx, s)?;
         }
     }
-    store::commit(cx, &format!("{} {src} to {dst}", if remove { "move" } else { "copy" }));
+    store::commit(
+        &cx.age,
+        &format!("{} {src} to {dst}", if remove { "move" } else { "copy" }),
+    );
     Ok(())
 }

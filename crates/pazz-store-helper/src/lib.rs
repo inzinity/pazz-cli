@@ -13,7 +13,6 @@
 //! - `{"op":"meta-put","path":"...","meta":{...}}` → `{}`
 //!
 //! A helper fails with a non-zero exit and a message on stderr.
-use crate::ctx::Ctx;
 use anyhow::{Context, Result, bail};
 use pazz_core::{Caps, Meta, Name, Store};
 use serde::{Deserialize, Serialize};
@@ -316,17 +315,6 @@ impl Store for Helper<'_> {
         call_with(self.0, json!({"op": "meta-put", "path": name.as_str(), "meta": meta}))?;
         Ok(())
     }
-}
-
-/// Commands that work on the git repo itself have nothing to do in a backend vault.
-pub fn refuse(cx: &Ctx, what: &str) -> Result<()> {
-    if cx.vault.backend.is_some() {
-        bail!(
-            "`pazz {what}` works on pazz's own git vault; {} keeps its values in another store, which owns versions, access and sync",
-            cx.vault.name
-        );
-    }
-    Ok(())
 }
 
 /// HashiCorp Vault and OpenBao, KV version 2, over their HTTP API. Arguments: `addr=URL` (or

@@ -74,9 +74,9 @@ flowchart LR
 | Component | Source | Role |
 |---|---|---|
 | CLI | `main.rs`, `cli.rs`, `ops.rs`, `admin.rs` | every command |
-| Store | `store/` (`mod`, `names`, `trust`, `meta`, `git`), `manifest.rs` | paths, names, metadata, the signed manifest, the trust pin; routes a backend vault's reads and writes to its backend |
-| Backends | `backend.rs` | vaults in another store: the JSON helper protocol, a cache per command or broker request, the built-in HashiCorp Vault / OpenBao KV v2 client |
-| Crypto | `crypto.rs` | age encryption, the passphrase-wrapped key, the Ed25519 signing key |
+| Store | `store/` (`mod`, `names`, `meta`) | picks the vault's store and wraps it in `Guarded`; scopes and names, metadata warnings; the git vault's key (`VaultKeys`: this process's key, the unlock agent or the passphrase prompt) |
+| Git vault | `crates/pazz-store-age` (`lib`, `manifest`, `trust`, `git`, `crypto`) | `AgeGit` as a `Store`: entries and metadata on disk, the vault lock, the signed manifest, the trust pin and fingerprint, the vault's git repo; age encryption, the passphrase-wrapped key, the Ed25519 signing key |
+| Backends | `crates/pazz-store-helper` | vaults in another store, as `Helper`: the JSON helper protocol and its process rules, the built-in HashiCorp Vault / OpenBao KV v2 client |
 | Unlock agent | `agent.rs` | holds the decrypted key for a TTL; decrypts and signs over a unix socket; refuses sandboxed callers |
 | Runner | `runner.rs` | `pazz run`: secrets as environment variables, output masked as it streams |
 | Broker | `broker.rs` | serves an agent that must not touch the vault: releases and stores secrets by policy; issues placeholders for host-tagged secrets |
@@ -310,11 +310,12 @@ Status and step order: [spec/README.md](spec/README.md). Until a step lands, the
 
 What exists now:
 
-- **`crates/pazz-core`**, a workspace crate with no git, sockets, crypto or CLI: names and metadata checks, masking, the broker's wire types, the `Store` trait and `Guarded`, and the policy (`Caller`, the command table, the gate, the protected-environment check, reach and the run floor). The root package (`src/`) depends on it and holds everything else.
+- **`crates/pazz-core`**, a workspace crate with no git, sockets, crypto or CLI: names and metadata checks, masking, the broker's wire types, the `Store` trait and `Guarded`, and the policy (`Caller`, the command table, the gate, the protected-environment check, reach and the run floor). The root package (`src/`) depends on it and holds what isn't in one of the crates below.
 - **Relays behind `Relay`** (`crates/pazz-proxy`, `crates/pazz-pg`): HTTP and Postgres placeholders, first-party and in-process only. The broker picks the relay that claims a tagged value, issues its tokens through the `Registry` (all or none), and serves each tunnel with the relay whose op the request names. A relay gets a value only by its token from the registry, never from a store. Both crates depend on `pazz-core`, not on the root package.
+- **Stores as crates** (`crates/pazz-store-age`, `crates/pazz-store-helper`): the git vault and the helper/Vault KV stores. Both depend on `pazz-core`, `pazz-store-helper` also on `pazz-proxy` for its HTTPS client, and neither on the root package. The git vault never prompts: the root package hands it the key through `Keys`. The unlock agent and autosync stay in the root package: the agent re-runs the `pazz` binary and checks its callers with the broker's peer checks, and autosync only schedules `pazz sync`.
 - **Caller, decided once.** A command's caller comes from the agent markers at its start (`ctx::caller`: person or agent running pazz itself); a broker's from how it was started (`broker::Policy::caller`: session, broker client, container, deployment). Each `Ctx` carries it.
 - **One command table** (`pazz_core::policy::COMMANDS`): each command or flag that changes access, with its gate (none, a person, a person at a terminal), whether an agent may run it itself, its broker op, and whether a deployment answers it. The dispatch gate, the hook and its message, the `PAZZ_BROKER` client, the broker's ops and the agent instructions all read it.
-- **Stores behind `Store` + `Guarded`.** `store::AgeGit` and `backend::Helper` (a helper program or the built-in Vault/OpenBao client) only answer list, get, put, delete and metadata; `Guarded` checks names, metadata hosts and capabilities, keeps a request's answers, and applies the agent write limits by caller. Sync, history and trust stay plain functions on the git vault.
+- **Stores behind `Store` + `Guarded`.** `pazz_store_age::AgeGit` and `pazz_store_helper::Helper` (a helper program or the built-in Vault/OpenBao client) only answer list, get, put, delete and metadata; `Guarded` checks names, metadata hosts and capabilities, keeps a request's answers, and applies the agent write limits by caller. Sync, history and trust stay plain functions on the git vault.
 
 ## Best practice, and where it comes from
 

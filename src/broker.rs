@@ -272,9 +272,9 @@ pub fn serve(o: Options) -> Result<()> {
             let _ = std::fs::remove_file(&sock);
             if lock
                 && let Some(cx) = &started
-                && !crate::agent::other_sessions(cx, pid as u32)
+                && !crate::agent::other_sessions(&cx.vault, pid as u32)
             {
-                let _ = crate::agent::lock(cx);
+                let _ = crate::agent::lock(&cx.vault);
             }
             std::process::exit(0);
         });
@@ -807,7 +807,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         "tag" => {
             let p = existing(cx, &scope, &req.name)?;
             ops::apply_meta(cx, &p, &req.keywords, req.description.clone(), None)?;
-            store::commit(cx, &format!("tag {p}"));
+            store::commit(&cx.age, &format!("tag {p}"));
             eprintln!("[pazz broker] {who} tag {}", pazz_core::clean(&p));
             Ok(Resp {
                 ok: true,
@@ -818,7 +818,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             let p = existing(cx, &scope, &req.name)?;
             crate::envs::check_shared_write(cx, &p)?;
             store::remove(cx, &p)?;
-            store::commit(cx, &format!("remove {p}"));
+            store::commit(&cx.age, &format!("remove {p}"));
             eprintln!("[pazz broker] {who} rm {}", pazz_core::clean(&p));
             Ok(Resp {
                 ok: true,

@@ -719,7 +719,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     }
     let remote = match manifest_at(cx, "@{u}")? {
         Some(r) => r,
-        None if manifest::acked(&cx.age).is_empty() => manifest::Manifest::default(),
+        None if manifest::acked(&cx.age)?.is_empty() => manifest::Manifest::default(),
         None => bail!("the remote no longer has a signed manifest (tampered?). Not syncing"),
     };
     manifest::check_not_rolled_back(&cx.age, &remote)?;

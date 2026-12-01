@@ -679,6 +679,25 @@ fn a_manifest_naming_another_vault_is_refused() {
     assert!(err.contains("belongs to another vault"), "{err}");
 }
 
+#[test]
+fn damaged_rollback_or_vault_id_state_is_an_error_not_first_use() {
+    let (a, _bare) = machine_a();
+    a.ok(&["insert", "/x"], Some("v"));
+    a.ok(&["sync"], None);
+    for f in ["manifest.acked", "vault.id"] {
+        let p = a.config().join(f);
+        let good = fs::read(&p).unwrap();
+        fs::write(&p, b"\xff").unwrap();
+        let err = a.fail(&["show", "/x"], None);
+        assert!(err.contains("damaged") && err.contains(f), "{f}: {err}");
+        fs::write(&p, good).unwrap();
+    }
+    // a missing file is first use
+    fs::remove_file(a.config().join("manifest.acked")).unwrap();
+    fs::remove_file(a.config().join("vault.id")).unwrap();
+    assert_eq!(a.ok(&["show", "/x"], None), "v");
+}
+
 /// Two machines sharing a device id (a copied config dir) make different states with equal clocks.
 #[test]
 fn equal_clocks_with_different_entries_merge_as_concurrent_edits() {

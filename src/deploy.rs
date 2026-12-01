@@ -339,7 +339,7 @@ fn warn_expiry(cx: &Ctx, m: &pazz_store_age::manifest::Manifest) {
 fn still_valid(cx: &Ctx, t: &Token) -> Result<()> {
     let m = crate::store::manifest(cx)?;
     check_state(t, &m)?;
-    if !pazz_store_age::manifest::covers(&pazz_store_age::manifest::acked(&cx.age), &m.clock) {
+    if !pazz_store_age::manifest::covers(&pazz_store_age::manifest::acked(&cx.age)?, &m.clock) {
         pazz_store_age::manifest::ack(&cx.age, &m.clock).context("recording the vault state this deployment uses")?;
     }
     // the checkout must be at least as new as the vault was when the token was made: someone who

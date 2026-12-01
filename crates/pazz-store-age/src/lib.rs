@@ -193,7 +193,7 @@ pub fn remove_many(g: &AgeGit, paths: &[String]) -> Result<()> {
 pub fn reseal_from_disk(g: &AgeGit) -> Result<()> {
     let cur = manifest::load_for_reseal(g).unwrap_or_default();
     let mut m = manifest::Manifest {
-        clock: manifest::merge_clocks(&cur.clock, &manifest::acked(g)),
+        clock: manifest::merge_clocks(&cur.clock, &manifest::acked(g)?),
         vault: cur.vault,
         window: cur.window,
         ..Default::default()

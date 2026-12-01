@@ -73,7 +73,9 @@ There's nothing to unlock: the store handles sign-in. Commands that work on pazz
 
 ## Writing a helper
 
-A helper is any executable. For each request pazz runs it with the configured arguments and `PAZZ_BACKEND_PROTOCOL=1`, writes one JSON object to its stdin, and reads one JSON object from its stdout. To fail, exit non-zero with a one-line message on stderr; pazz shows the last line. Anything the helper starts is stopped with it: a process group on macOS and Linux, a job object on Windows.
+A helper is any executable. For each request pazz runs it with the configured arguments, in your home directory, writes one JSON object to its stdin, and reads one JSON object from its stdout. To fail, exit non-zero with a one-line message on stderr; pazz shows the last line. Anything the helper starts is stopped with it: a process group on macOS and Linux, a job object on Windows.
+
+Its environment is yours (or the broker's, which drops from `PATH` the project directories it serves) with `PAZZ_BACKEND_PROTOCOL=1` added, and with every other `PAZZ_*` variable and every agent marker (`AI_AGENT`, `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`) removed: a helper can't tell whether a person or an agent is asking, or from which project. Everything else stays, so the store's own sign-in variables (`OP_SESSION_*`, `OP_SERVICE_ACCOUNT_TOKEN`, `HIMITSU_TOKEN`, `VAULT_TOKEN`, a cloud's workload identity) reach it. A relative path in the helper's arguments is relative to your home directory.
 
 On Windows, a helper that isn't an `.exe` (such as the Python helpers in `contrib/backends`) runs through the Python launcher, `py.exe`, which reads the script's `#!` line the way macOS and Linux do. pazz uses the launcher where the python.org installer puts it (`%SystemRoot%\py.exe`, or `%LOCALAPPDATA%\Programs\Python\Launcher\py.exe` for a per-user install), never one found on `PATH`.
 
@@ -91,7 +93,7 @@ On Windows, a helper that isn't an `.exe` (such as the Python helpers in `contri
 - **`meta-get` failing, or answering with something that isn't metadata,** stops whatever needed it: pazz never writes back or releases from metadata it couldn't read. Leave out paths that have no metadata.
 - **`write: false`** makes the vault read-only in pazz: values are managed in the store, and pazz only reads them.
 - **`meta: false`** means the store keeps no keywords, descriptions or hosts. `pazz tag` then fails, and placeholders (`--host`) aren't available for that vault.
-- **`private_paths` and `private_env`** name where the helper keeps the store's credentials or data (a token file, a local cache) and the environment variables that hold them. `pazz claude` and `pazz codex` deny those paths in the agent's sandbox and remove those variables from its environment. List everything an agent must not read; the reference helper lists its directory, the built-in client `~/.vault-token`, `VAULT_TOKEN` and `BAO_TOKEN`.
+- **`private_paths` and `private_env`** name where the helper keeps the store's credentials or data (a token file, a local cache) and the environment variables that hold them. `pazz claude` and `pazz codex` deny those paths in the agent's sandbox and remove those variables from its environment. Paths are absolute or start with `~/`; any other entry is an error, so a path pazz can't place is never left readable. List everything an agent must not read; the reference helper lists its directory, the built-in client `~/.vault-token`, `VAULT_TOKEN` and `BAO_TOKEN`.
 - **Batching:** `pazz run` asks for every value it needs in one `get` request, so a helper with network round trips stays fast.
 - **Sign-in** is the helper's job: read a token from the environment or a file, call the store's CLI, use the machine's workload identity. pazz never sees the store's credentials, and agents never reach the helper; it runs in your account or in the broker, outside the sandbox.
 

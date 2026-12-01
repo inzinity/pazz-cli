@@ -68,7 +68,7 @@ fn private_paths(cx: &Ctx) -> Result<Vec<PathBuf>> {
         ];
         if let Some(b) = &vt.backend {
             ps.extend(
-                pazz_store_helper::private(&vt.name, b)
+                pazz_store_helper::private(&vt.name, b, &crate::agents::markers())
                     .with_context(|| format!("asking vault {}'s backend", vt.name))?
                     .0,
             );
@@ -573,7 +573,7 @@ pub fn run<T: Agent + Sandbox>(
         // a backend's credentials in this environment (a store token) stay out of the agent's
         for vt in vault::all()? {
             if let Some(b) = &vt.backend {
-                for e in pazz_store_helper::private(&vt.name, b)?.1 {
+                for e in pazz_store_helper::private(&vt.name, b, &crate::agents::markers())?.1 {
                     c.env_remove(e);
                 }
             }

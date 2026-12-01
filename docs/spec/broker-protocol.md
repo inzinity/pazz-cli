@@ -100,7 +100,7 @@ What each broker serves is the policy table's ([core-policy.md](core-policy.md),
 Rules every broker enforces (the invariants an auditor checks):
 
 1. Who is asking is decided before the request is read (§1.1).
-2. Approval (`--confirm`, a protected environment) is decided before any value is decrypted. After a "no", no new dialog for 60 s (`declined`); an approval or access dialog unanswered for 5 minutes is `no_answer`, not a "no". "For this session" is never offered in a protected environment.
+2. Approval (`--confirm`, a protected environment) is decided before any value is decrypted. After a "no", no new dialog for 60 s (`declined`); a dialog or terminal prompt unanswered for 5 minutes is `no_answer`, not a "no", and starts no quiet period. "For this session" is never offered in a protected environment.
 3. Values leave only through `env` (and, as tokens, `placeholders`).
 4. Every operation stays within the served scope; the environment comes only from `env` and the broker's allow-list, never from `name` or the directory.
 5. Nothing in a protected environment is replaced or removed; it gains only new entries the person approves one by one.
@@ -120,7 +120,7 @@ Every failure answers `ok: false` with one of these codes. The set is closed for
 | `exists` | the entry exists and `force` wasn't given | `insert`, `generate`, `request`; a new protected-environment entry whose name was taken meanwhile | keep it, or retry with `force` |
 | `declined` | the person said no | denied or cancelled a dialog, or within a minute of a "no" | not retry soon |
 | `no_answer` | the dialog closed unanswered | 5 minutes passed | ask again later |
-| `busy` | too many tunnels in flight | the tunnel pool is full | retry |
+| `busy` | too many tunnels or placeholders in flight | the tunnel pool is full; 10 000 placeholder tokens live | retry |
 | `too_large` | the answer would exceed 1 MiB | many large values | ask for fewer (`only`) |
 | `internal` | anything else | a store, git or file error | report it |
 
@@ -199,7 +199,7 @@ All in `pazz_broker::handle`, before the request is read:
 
 | Check | How | Applies to |
 |---|---|---|
-| Kernel uid | macOS `getpeereid`, Linux `SO_PEERCRED` (`pazz_broker::peer_uid`). Allowed if the broker's uid list is empty or holds it | every unix-socket broker |
+| Kernel uid | macOS `getpeereid`, Linux `SO_PEERCRED` (`pazz_broker::peer_uid`). Allowed only if the broker's uid list holds it; an empty list answers nobody | every unix-socket broker |
 | Session ancestry | the peer is pinned first (`pazz_broker::peer::peer`: macOS the audit token's pid and pid version; Linux `SO_PEERPIDFD` on 6.5+, else `pidfd_open`), its parent chain is walked up to the launcher's pid, at most 256 steps (`peer::descends_from`), and it must still be the same process afterwards (`Peer::still_running`). A process reparented away (`nohup`, `setsid`, a double fork) fails; so does a peer the kernel can't pin (Linux before 5.3) | session broker (`--session`) |
 | Container boundary | none at the relay; the host answers whatever arrives over the exec pipe as the container | container host |
 
@@ -233,12 +233,12 @@ Modes (`pazz_broker::Confirm`): `Off`; `Terminal` (`pazz broker --confirm`, `[y/
 An `env` release (`approved`, `approve`):
 
 1. `Off`: allowed.
-2. If every store path to release was allowed for the session, allowed without asking.
+2. Outside a protected environment, if every store path to release was allowed for the session, allowed without asking. In a protected environment every release is asked, even of shared entries allowed for the session under another environment.
 3. Within 60 s of a "no": `declined` (`check_quiet`).
 4. Asked: in a dialog (`Host::ask_approval`), the secret names (up to 400 characters), environment, scope and the agent-claimed command (first 12 arguments, up to 160 characters, marked "not verified"), all through `pazz_core::dialog_text`; at the terminal the same on one line. Answers: deny, once, or for the session (`a` at the terminal), the last never offered in a protected environment.
-5. Deny or cancel starts the 60 s quiet period; no answer within 5 minutes is `no_answer` and starts none.
+5. Deny or cancel starts the 60 s quiet period; no answer within 5 minutes, in a dialog or at the terminal (`tty_line`), is `no_answer` and starts none.
 
-All of it happens before any value is decrypted. A new entry in an opened protected environment (`approved_write`) is asked every time, never for the session, and its name and the variable it would become must be free before and after the dialog (`still_free`). `request` asks the person for the value itself (`Host::ask_value`); `access` asks for the grant (`Host::request_grants`). Both observe the quiet period. The value dialog also closes after 5 minutes, but today that is answered `declined` and starts the quiet period, as does any other failure of `request`'s dialog (no desktop, an empty value).
+All of it happens before any value is decrypted. A new entry in an opened protected environment (`approved_write`) is asked every time, never for the session, and its name and the variable it would become must be free before and after the dialog (`still_free`). `request` asks the person for the value itself (`Host::ask_value`); `access` asks for the grant (`Host::request_grants`). Both observe the quiet period, and only a "no" starts it (`quiet_after`): the value dialog closing unanswered after 5 minutes is `no_answer`, and no desktop or an empty value is an error that starts none. Keywords and a description are checked (`bad_request`) before any dialog.
 
 ### 2.4 Issuing placeholders
 
@@ -372,7 +372,7 @@ Spawn (`unlock`): `pazz __agent <ttl secs> <vault>`, the identity on stdin, in i
 
 ### 4.2 Framing
 
-One JSON line each way, one request per connection, a thread per connection (`serve`, `handle`, `call`). Requests up to 16 MiB (`MAX_REQUEST`, as `sign` carries a whole manifest). On unix the request must arrive within 5 s (`read_request`, through `pazz_broker::read_request`); on Windows there is no read timeout. The client reads the answer without a bound.
+One JSON line each way, one request per connection, a thread per connection (`serve`, `handle`, `call`). Requests up to 16 MiB (`MAX_REQUEST`, as `sign` carries a whole manifest). On unix the request must arrive within 5 s (`read_request`, through `pazz_broker::read_request`); on Windows there is no read timeout. The client reads at most 16 MiB of the answer: none is larger than its request.
 
 ### 4.3 Messages
 

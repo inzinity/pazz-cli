@@ -3,7 +3,10 @@
 //! base URL; `pazz run` tunnels each HTTP connection to the broker, which swaps the token for the
 //! real value and sends the request over TLS to the tagged host only. The value never enters the
 //! sandbox. No TLS is intercepted: clients reach the API through its base URL.
-// Windows builds only what a container host passes on: placeholder types and the registry
+//!
+//! Also the token registry and the `Relay` seam every placeholder protocol (HTTP here, Postgres in
+//! `pazz-pg`) plugs into, and the small HTTPS client the built-in store client uses.
+// Windows builds only what a container host passes on: placeholder types, the registry and the client
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -28,14 +31,12 @@ mod local;
 
 #[cfg(unix)]
 use gateway::Head;
-#[cfg(unix)]
-pub use gateway::serve;
-pub(crate) use http::{http, tcp_connect};
+pub use http::{http, tcp_connect};
 #[cfg(unix)]
 pub use local::{Local, listen};
 
-pub(super) const MAX_HEAD: usize = 64 << 10;
-pub(super) const MAX_BODY: u64 = 64 << 20;
+const MAX_HEAD: usize = 64 << 10;
+const MAX_BODY: u64 = 64 << 20;
 /// Requests a broker serves at once; more wait for the agent to retry.
 /// A bounded set of slots, so no kind of connection can use up a process.
 pub struct Pool {
@@ -44,7 +45,7 @@ pub struct Pool {
 }
 
 impl Pool {
-    const fn new(max: usize) -> Pool {
+    pub const fn new(max: usize) -> Pool {
         Pool {
             used: AtomicUsize::new(0),
             max,
@@ -53,10 +54,9 @@ impl Pool {
 }
 
 /// The broker's HTTP placeholder requests; database sessions, which stay open, have their own.
-pub static HTTP: Pool = Pool::new(64);
-pub static DATABASE: Pool = Pool::new(32);
+static HTTP: Pool = Pool::new(64);
 /// Connections `pazz run`'s own port serves at once.
-pub(super) static LOCAL: Pool = Pool::new(256);
+static LOCAL: Pool = Pool::new(256);
 
 /// One slot of a pool, given back however the request ends.
 pub struct Slot(&'static Pool);
@@ -85,16 +85,91 @@ impl Drop for Slot {
 /// that asked; its port opens the tunnels from that same process.
 pub type Owner = (u32, Option<i32>);
 
-/// The broker's tokens: each stands for one value and may only be sent to its host, by the run it
-/// was issued to. They live as long as that `pazz run`.
+/// One way a host-tagged value reaches its host without entering the sandbox: the broker holds the
+/// value, the command gets a token. First-party and in-process only, since a relay holds values by
+/// design; there is no relay protocol. A relay never reads a store: it gets a value only by its
+/// token from the `Registry`, which the broker fills with what the core released, and it never
+/// chooses which secrets become placeholders.
+pub trait Relay: Send + Sync {
+    /// The broker request op that opens one of its tunnels.
+    fn op(&self) -> &'static str;
+    /// Whether this relay carries the value; the broker asks each in turn, HTTP last.
+    fn claims(&self, value: &str) -> bool;
+    /// The host the value itself names, if it names one: the broker refuses a tag that disagrees.
+    fn value_host(&self, value: &str) -> Result<Option<String>>;
+    /// What the command side needs besides the token (Postgres: the database name).
+    fn extra(&self, value: &str) -> Result<Option<String>>;
+    /// The broker's slots for its tunnels.
+    fn pool(&self) -> &'static Pool;
+    /// Broker side of one tunnel: find the value by token for this run, talk to its host only.
+    #[cfg(unix)]
+    fn serve(&self, conn: UnixStream, reg: &Registry, owner: Owner) -> Result<()>;
+    /// The command's environment for one of its placeholders, given `pazz run`'s local port.
+    fn command_env(&self, p: &Placeholder, port: u16) -> Vec<(String, Zeroizing<String>)>;
+}
+
+/// HTTP APIs: the token goes in a header, the target or Basic credentials, and the broker sends
+/// the request on to the tagged host over verified TLS.
+pub struct Http;
+
+/// SDKs that read their API address from a variable, so they use the placeholder untouched.
+const BASE_URL_VARS: &[(&str, &str, &str)] = &[
+    ("api.openai.com", "OPENAI_BASE_URL", "/v1"),
+    ("api.anthropic.com", "ANTHROPIC_BASE_URL", ""),
+];
+
+impl Relay for Http {
+    fn op(&self) -> &'static str {
+        "proxy"
+    }
+
+    fn claims(&self, _: &str) -> bool {
+        true
+    }
+
+    fn value_host(&self, _: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn extra(&self, _: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn pool(&self) -> &'static Pool {
+        &HTTP
+    }
+
+    #[cfg(unix)]
+    fn serve(&self, conn: UnixStream, reg: &Registry, owner: Owner) -> Result<()> {
+        gateway::serve(conn, reg, owner)
+    }
+
+    /// The token, `<VAR>_BASE_URL`, and the SDK variable of a known host.
+    fn command_env(&self, p: &Placeholder, port: u16) -> Vec<(String, Zeroizing<String>)> {
+        let base = format!("http://127.0.0.1:{port}/{}", p.var);
+        let mut out = vec![
+            (p.var.clone(), Zeroizing::new(p.token.clone())),
+            (format!("{}_BASE_URL", p.var), Zeroizing::new(base.clone())),
+        ];
+        for (host, var, suffix) in BASE_URL_VARS {
+            if p.host == *host && std::env::var_os(var).is_none() {
+                out.push((var.to_string(), Zeroizing::new(format!("{base}{suffix}"))));
+            }
+        }
+        out
+    }
+}
+
+/// The broker's tokens: each stands for one value and may only be sent to its host, through the
+/// relay it was issued for, by the run it was issued to. They live as long as that `pazz run`.
 #[derive(Default)]
 pub struct Registry(Mutex<HashMap<String, Issued>>);
 
-/// Value, host, and the run it is for (none until bound).
-type Issued = (Zeroizing<String>, String, Option<Owner>);
+/// Value, host, the relay's op, and the run it is for (none until bound).
+type Issued = (Zeroizing<String>, String, &'static str, Option<Owner>);
 
 impl Registry {
-    pub fn issue(&self, var: &str, value: Zeroizing<String>, host: &str) -> Result<Placeholder> {
+    pub fn issue(&self, var: &str, value: Zeroizing<String>, host: &str, relay: &dyn Relay) -> Result<Placeholder> {
         let token: String = format!(
             "pazz_{}",
             (0..32)
@@ -106,13 +181,9 @@ impl Registry {
         if m.len() >= 10_000 {
             bail!("too many runs with placeholders at once; try again when some have finished");
         }
-        let pg_database = if crate::pg::is_url(&value) {
-            Some(crate::pg::parse(&value)?.database)
-        } else {
-            None
-        };
+        let pg_database = relay.extra(&value)?;
         // unusable until bound to the caller, before it learns the token
-        m.insert(token.clone(), (value, host.to_string(), None));
+        m.insert(token.clone(), (value, host.to_string(), relay.op(), None));
         Ok(Placeholder {
             var: var.to_string(),
             token,
@@ -121,11 +192,27 @@ impl Registry {
         })
     }
 
+    /// A token for each `(variable, value, host, relay)`, or none at all: if one can't be issued,
+    /// those issued before it are revoked.
+    pub fn issue_all(&self, items: Vec<(String, Zeroizing<String>, String, &dyn Relay)>) -> Result<Vec<Placeholder>> {
+        let mut ph: Vec<Placeholder> = Vec::new();
+        for (k, v, host, relay) in items {
+            match self.issue(&k, v, &host, relay) {
+                Ok(t) => ph.push(t),
+                Err(e) => {
+                    self.revoke(&ph.iter().map(|p| p.token.clone()).collect::<Vec<_>>());
+                    return Err(e);
+                }
+            }
+        }
+        Ok(ph)
+    }
+
     pub fn bind(&self, tokens: &[String], owner: Owner) {
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         for t in tokens {
             if let Some(e) = m.get_mut(t) {
-                e.2 = Some(owner);
+                e.3 = Some(owner);
             }
         }
     }
@@ -134,8 +221,8 @@ impl Registry {
     pub fn lookup(&self, token: &str, owner: Owner) -> Option<(Zeroizing<String>, String)> {
         let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         m.get(token)
-            .filter(|(_, _, o)| *o == Some(owner))
-            .map(|(v, h, _)| (v.clone(), h.clone()))
+            .filter(|(_, _, _, o)| *o == Some(owner))
+            .map(|(v, h, _, _)| (v.clone(), h.clone()))
     }
 
     pub fn revoke(&self, tokens: &[String]) {
@@ -160,73 +247,13 @@ impl Registry {
         }
         // a database's token stands for a whole URL, never for an API key
         m.iter()
-            .filter(|(_, (v, _, o))| !crate::pg::is_url(v) && *o == Some(owner))
+            .filter(|(_, (_, _, op, o))| *op == Http.op() && *o == Some(owner))
             .find(|(t, _)| places.iter().any(|p| p.contains(t.as_str())))
-            .map(|(t, (v, h, _))| (t.clone(), v.clone(), h.clone()))
+            .map(|(t, (v, h, _, _))| (t.clone(), v.clone(), h.clone()))
     }
 }
 
-/// SDKs that read their API address from a variable, so they use the placeholder untouched.
-const BASE_URL_VARS: &[(&str, &str, &str)] = &[
-    ("api.openai.com", "OPENAI_BASE_URL", "/v1"),
-    ("api.anthropic.com", "ANTHROPIC_BASE_URL", ""),
-];
-
-/// Environment for the command: each token, `<VAR>_BASE_URL`, the SDK variable of a known host, and
-/// (unless the user has a proxy of their own) the proxy and CA trust variables common clients read.
-#[cfg(unix)]
-pub fn command_env(ph: &[Placeholder], local: &Local) -> Vec<(String, Zeroizing<String>)> {
-    let port = local.port;
-    let mut out = Vec::new();
-    for p in ph {
-        if let Some(db) = &p.pg_database {
-            out.push((p.var.clone(), Zeroizing::new(crate::pg::local_url(&p.token, port, db))));
-            continue;
-        }
-        let base = format!("http://127.0.0.1:{port}/{}", p.var);
-        out.push((p.var.clone(), Zeroizing::new(p.token.clone())));
-        out.push((format!("{}_BASE_URL", p.var), Zeroizing::new(base.clone())));
-        for (host, var, suffix) in BASE_URL_VARS {
-            if p.host == *host && std::env::var_os(var).is_none() {
-                out.push((var.to_string(), Zeroizing::new(format!("{base}{suffix}"))));
-            }
-        }
-    }
-    if let Some(dir) = &local.bundle {
-        let proxy = format!("http://pazz:{}@127.0.0.1:{port}", local.secret.as_str());
-        for v in ["HTTPS_PROXY", "https_proxy"] {
-            out.push((v.into(), Zeroizing::new(proxy.clone())));
-        }
-        // Node's own fetch reads the proxy variables only when asked to
-        out.push(("NODE_USE_ENV_PROXY".into(), Zeroizing::new("1".into())));
-        // the base URLs themselves go straight to the port
-        let no = std::env::var("NO_PROXY")
-            .or_else(|_| std::env::var("no_proxy"))
-            .unwrap_or_default();
-        let no = [no.as_str(), "127.0.0.1,localhost"]
-            .iter()
-            .filter(|s| !s.is_empty())
-            .copied()
-            .collect::<Vec<_>>()
-            .join(",");
-        for v in ["NO_PROXY", "no_proxy"] {
-            out.push((v.into(), Zeroizing::new(no.clone())));
-        }
-        let ca = dir.path().join("ca.pem").display().to_string();
-        for v in [
-            "SSL_CERT_FILE",
-            "CURL_CA_BUNDLE",
-            "REQUESTS_CA_BUNDLE",
-            "GIT_SSL_CAINFO",
-            "NODE_EXTRA_CA_CERTS",
-        ] {
-            out.push((v.into(), Zeroizing::new(ca.clone())));
-        }
-    }
-    out
-}
-
-pub(super) fn read_line(from: &mut impl Read) -> Result<String> {
+fn read_line(from: &mut impl Read) -> Result<String> {
     let mut out = Vec::new();
     let mut b = [0u8; 1];
     while !out.ends_with(b"\r\n") {
@@ -238,7 +265,7 @@ pub(super) fn read_line(from: &mut impl Read) -> Result<String> {
     Ok(String::from_utf8(out)?)
 }
 
-pub(super) fn find(h: &[u8], n: &[u8]) -> Option<usize> {
+fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     memchr::memmem::find(h, n)
 }
 
@@ -306,19 +333,51 @@ mod tests {
         }
     }
 
+    /// A database relay as the broker sees one: its own op, and a value it can't read refused.
+    struct Db;
+
+    impl Relay for Db {
+        fn op(&self) -> &'static str {
+            "pg"
+        }
+        fn claims(&self, v: &str) -> bool {
+            v.starts_with("postgres://")
+        }
+        fn value_host(&self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn extra(&self, v: &str) -> Result<Option<String>> {
+            Ok(Some(v.rsplit_once('/').context("no database")?.1.into()))
+        }
+        fn pool(&self) -> &'static Pool {
+            &HTTP
+        }
+        fn serve(&self, _: UnixStream, _: &Registry, _: Owner) -> Result<()> {
+            Ok(())
+        }
+        fn command_env(&self, _: &Placeholder, _: u16) -> Vec<(String, Zeroizing<String>)> {
+            Vec::new()
+        }
+    }
+
+    fn len(reg: &Registry) -> usize {
+        reg.0.lock().unwrap().len()
+    }
+
     #[test]
     fn only_tokens_this_broker_issued_are_accepted_until_revoked() {
         let reg = Registry::default();
         let run: Owner = (501, Some(42));
         // a database's token is no good as an API key
         let db = reg
-            .issue("DB", Zeroizing::new("postgres://u:pw@db.x/app".into()), "db.x")
+            .issue("DB", Zeroizing::new("postgres://u:pw@db.x/app".into()), "db.x", &Db)
             .unwrap();
+        assert_eq!(db.pg_database.as_deref(), Some("app"));
         reg.bind(std::slice::from_ref(&db.token), run);
         let as_api = format!("GET / HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n", db.token);
         assert!(reg.find(&head(&as_api), run).is_none());
         let p = reg
-            .issue("API_KEY", Zeroizing::new("real".into()), "api.example.com")
+            .issue("API_KEY", Zeroizing::new("real".into()), "api.example.com", &Http)
             .unwrap();
         assert!(p.token.starts_with("pazz_") && p.token.len() == 69);
         assert!(
@@ -338,6 +397,53 @@ mod tests {
         assert!(reg.find(&head(&basic), run).is_some());
         reg.revoke(std::slice::from_ref(&p.token));
         assert!(reg.find(&h, run).is_none());
+    }
+
+    fn item(
+        var: &str,
+        value: &str,
+        relay: &'static dyn Relay,
+    ) -> (String, Zeroizing<String>, String, &'static dyn Relay) {
+        (var.into(), Zeroizing::new(value.into()), "h.example".into(), relay)
+    }
+
+    #[test]
+    fn a_failed_issue_revokes_the_tokens_issued_before_it() {
+        let reg = Registry::default();
+        let err = reg
+            .issue_all(vec![
+                item("A", "a", &Http),
+                item("B", "postgres://u@db", &Db),
+                item("C", "no database", &Db),
+                item("D", "d", &Http),
+            ])
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.to_string().contains("no database"), "{err:#}");
+        assert_eq!(len(&reg), 0);
+        let ph = reg
+            .issue_all(vec![item("A", "a", &Http), item("B", "postgres://u@db/x", &Db)])
+            .unwrap();
+        assert_eq!(ph.len(), 2);
+        assert_eq!(len(&reg), 2);
+    }
+
+    #[test]
+    fn at_the_cap_a_partly_issued_run_leaves_no_token_behind() {
+        let reg = Registry::default();
+        for i in 0..9_999 {
+            reg.0.lock().unwrap().insert(
+                format!("other_{i}"),
+                (Zeroizing::new(String::new()), String::new(), "proxy", None),
+            );
+        }
+        let err = reg
+            .issue_all(vec![item("A", "a", &Http), item("B", "b", &Http)])
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.to_string().contains("too many runs"), "{err:#}");
+        assert_eq!(len(&reg), 9_999);
+        assert!(reg.0.lock().unwrap().keys().all(|t| t.starts_with("other_")));
     }
 
     #[test]
@@ -471,18 +577,14 @@ mod tests {
 
     #[test]
     fn known_sdks_get_their_base_url() {
-        let env = command_env(
-            &[Placeholder {
+        let env = Http.command_env(
+            &Placeholder {
                 var: "OPENAI_KEY".into(),
                 token: "pazz_t".into(),
                 host: "api.openai.com".into(),
                 pg_database: None,
-            }],
-            &Local {
-                port: 4000,
-                bundle: None,
-                secret: Zeroizing::new("s".into()),
             },
+            4000,
         );
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str().to_string());
         assert_eq!(get("OPENAI_KEY").as_deref(), Some("pazz_t"));

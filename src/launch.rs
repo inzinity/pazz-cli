@@ -150,7 +150,7 @@ fn hosted_secrets(cx: &Ctx, scope: &str) -> Result<(Vec<Hosted>, bool)> {
         }
         let value = runner::value(cx, &path)?;
         // Claude Code's proxy speaks HTTP; a database goes through pazz's broker instead
-        if crate::pg::is_url(&value) {
+        if pazz_pg::is_url(&value) {
             db = true;
         } else {
             out.push(Hosted {

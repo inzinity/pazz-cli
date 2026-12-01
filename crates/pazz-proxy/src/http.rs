@@ -126,7 +126,7 @@ pub(super) fn read_upstream_all(s: &mut dyn ReadWrite, out: &mut Vec<u8>) -> std
 }
 
 /// Connects within 10 seconds to the first address `host` resolves to that answers.
-pub(crate) fn tcp_connect(host: &str, port: u16) -> Result<TcpStream> {
+pub fn tcp_connect(host: &str, port: u16) -> Result<TcpStream> {
     use std::net::ToSocketAddrs;
     let mut last = None;
     for a in (host, port).to_socket_addrs()? {

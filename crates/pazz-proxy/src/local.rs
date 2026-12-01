@@ -14,6 +14,48 @@ pub struct Local {
     pub secret: Zeroizing<String>,
 }
 
+impl Local {
+    /// The command's environment for the port as a whole: unless the user has a proxy of their
+    /// own, the proxy and CA trust variables common clients read. Each placeholder's own variables
+    /// come from its relay.
+    pub fn env(&self) -> Vec<(String, Zeroizing<String>)> {
+        let mut out = Vec::new();
+        let Some(dir) = &self.bundle else {
+            return out;
+        };
+        let proxy = format!("http://pazz:{}@127.0.0.1:{}", self.secret.as_str(), self.port);
+        for v in ["HTTPS_PROXY", "https_proxy"] {
+            out.push((v.into(), Zeroizing::new(proxy.clone())));
+        }
+        // Node's own fetch reads the proxy variables only when asked to
+        out.push(("NODE_USE_ENV_PROXY".into(), Zeroizing::new("1".into())));
+        // the base URLs themselves go straight to the port
+        let no = std::env::var("NO_PROXY")
+            .or_else(|_| std::env::var("no_proxy"))
+            .unwrap_or_default();
+        let no = [no.as_str(), "127.0.0.1,localhost"]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(",");
+        for v in ["NO_PROXY", "no_proxy"] {
+            out.push((v.into(), Zeroizing::new(no.clone())));
+        }
+        let ca = dir.path().join("ca.pem").display().to_string();
+        for v in [
+            "SSL_CERT_FILE",
+            "CURL_CA_BUNDLE",
+            "REQUESTS_CA_BUNDLE",
+            "GIT_SSL_CAINFO",
+            "NODE_EXTRA_CA_CERTS",
+        ] {
+            out.push((v.into(), Zeroizing::new(ca.clone())));
+        }
+        out
+    }
+}
+
 /// Client side (`pazz run` with `PAZZ_BROKER`): a local port whose connections are tunnelled to
 /// the broker. Lives as long as this process.
 pub fn listen(sock: &Path, ph: &[Placeholder]) -> Result<Local> {
@@ -97,7 +139,9 @@ impl Mitm {
         .find_map(|f| std::fs::read_to_string(f).ok())
         .unwrap_or_default();
         let dir = tempfile::Builder::new().prefix("pazz-run-").tempdir()?;
-        crate::store::write_private(&dir.path().join("ca.pem"), format!("{system}\n{}", ca.pem()).as_bytes())?;
+        let mut pem = tempfile::NamedTempFile::new_in(dir.path())?;
+        pem.write_all(format!("{system}\n{}", ca.pem()).as_bytes())?;
+        pem.persist(dir.path().join("ca.pem"))?;
         let mut hosts = HashMap::new();
         for p in ph.iter().filter(|p| p.pg_database.is_none()) {
             hosts.entry(p.host.clone()).or_insert_with(|| p.var.clone());

@@ -3,10 +3,11 @@
 //! the vault, then relays the session. The command never holds the database password.
 // Windows builds only the URL parsing a container host's broker uses
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
-use crate::proxy::{Owner, Registry};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use pazz_core::Placeholder;
+use pazz_proxy::{Owner, Pool, Registry, Relay};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -21,13 +22,13 @@ const GSS_REQUEST: u32 = 80877104;
 const PROTOCOL_3: u32 = 196608;
 
 /// The parts of a Postgres URL pazz needs.
-pub struct Url {
-    pub user: String,
-    pub password: Zeroizing<String>,
-    pub host: String,
-    pub port: u16,
-    pub database: String,
-    pub sslmode: String,
+struct Url {
+    user: String,
+    password: Zeroizing<String>,
+    host: String,
+    port: u16,
+    database: String,
+    sslmode: String,
 }
 
 pub fn is_url(v: &str) -> bool {
@@ -57,7 +58,7 @@ fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-pub fn parse(v: &str) -> Result<Url> {
+fn parse(v: &str) -> Result<Url> {
     let rest = v
         .strip_prefix("postgres://")
         .or_else(|| v.strip_prefix("postgresql://"))
@@ -93,8 +94,46 @@ pub fn parse(v: &str) -> Result<Url> {
 }
 
 /// What the command gets in place of the real URL.
-pub fn local_url(token: &str, port: u16, database: &str) -> String {
+fn local_url(token: &str, port: u16, database: &str) -> String {
     format!("postgres://pazz:{token}@127.0.0.1:{port}/{database}?sslmode=disable")
+}
+
+/// Database sessions the broker relays at once; they stay open, so apart from HTTP requests.
+static DATABASE: Pool = Pool::new(32);
+
+/// Postgres URLs: the token is the password the command logs in to `pazz run`'s port with.
+pub struct Postgres;
+
+impl Relay for Postgres {
+    fn op(&self) -> &'static str {
+        "pg"
+    }
+
+    fn claims(&self, value: &str) -> bool {
+        is_url(value)
+    }
+
+    fn value_host(&self, value: &str) -> Result<Option<String>> {
+        Ok(Some(parse(value)?.host))
+    }
+
+    fn extra(&self, value: &str) -> Result<Option<String>> {
+        Ok(Some(parse(value)?.database))
+    }
+
+    fn pool(&self) -> &'static Pool {
+        &DATABASE
+    }
+
+    #[cfg(unix)]
+    fn serve(&self, conn: UnixStream, reg: &Registry, owner: Owner) -> Result<()> {
+        serve(conn, reg, owner)
+    }
+
+    fn command_env(&self, p: &Placeholder, port: u16) -> Vec<(String, Zeroizing<String>)> {
+        let db = p.pg_database.as_deref().unwrap_or_default();
+        vec![(p.var.clone(), Zeroizing::new(local_url(&p.token, port, db)))]
+    }
 }
 
 fn read_n(r: &mut (impl Read + ?Sized), n: usize) -> Result<Vec<u8>> {
@@ -261,7 +300,7 @@ impl rustls::client::danger::ServerCertVerifier for AnyCert {
 }
 
 fn upstream(u: &Url) -> Result<Box<dyn Stream>> {
-    let mut tcp = crate::proxy::tcp_connect(&u.host, u.port).with_context(|| format!("connecting to {}", u.host))?;
+    let mut tcp = pazz_proxy::tcp_connect(&u.host, u.port).with_context(|| format!("connecting to {}", u.host))?;
     tcp.set_read_timeout(Some(Duration::from_secs(30)))?;
     if u.sslmode == "disable" {
         return Ok(Box::new(tcp));
@@ -442,7 +481,7 @@ fn login(up: &mut dyn Stream, u: &Url, params: &[(String, String)]) -> Result<()
 
 /// Broker side: one Postgres connection from `pazz run`'s port.
 #[cfg(unix)]
-pub fn serve(mut c: UnixStream, reg: &Registry, owner: Owner) -> Result<()> {
+fn serve(mut c: UnixStream, reg: &Registry, owner: Owner) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let params = client_startup(&c, deadline)?;
     // the placeholder is the client's password

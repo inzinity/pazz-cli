@@ -205,6 +205,35 @@ pub fn status() -> Result<()> {
     Ok(())
 }
 
+/// The variables a helper gets beyond the base list: `wanted`, and what it declares it reads
+/// (`hello`'s `env` and `private_env`, asked with `wanted` only). None for the built-in client,
+/// which runs inside pazz.
+fn helper_env(name: &str, b: &pazz_store_helper::Backend, wanted: Vec<String>) -> Result<Vec<String>> {
+    if let Some(v) = wanted.iter().find(|v| v.starts_with("PAZZ_")) {
+        bail!("{v}: pazz's own variables never reach a helper");
+    }
+    if b.command == "vault" {
+        return Ok(Vec::new());
+    }
+    let asking = pazz_store_helper::Backend {
+        env: wanted.clone(),
+        ..b.clone()
+    };
+    let caps = pazz_store_helper::hello(name, &asking, &crate::agents::markers())?;
+    let mut all: Vec<String> = wanted.into_iter().chain(caps.env).chain(caps.private_env).collect();
+    all.sort();
+    all.dedup();
+    Ok(all)
+}
+
+fn passed_env(env: &[String]) -> String {
+    if env.is_empty() {
+        "it gets only the base environment (PATH, HOME, locale, proxies, ...); add more with `pazz vault pin NAME --pass-env VAR`".into()
+    } else {
+        format!("it gets the base environment and {}", env.join(", "))
+    }
+}
+
 pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
     match cmd {
         VaultCmd::Add {
@@ -212,12 +241,13 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             path,
             backend,
             backend_args,
+            pass_env,
         } => {
             vault::validate_name(&name)?;
             if vault::load()?.vaults.contains_key(&name) {
                 bail!("vault {name} already exists");
             }
-            let backend = backend
+            let mut backend = backend
                 .map(|c| pazz_store_helper::resolve_command(&c))
                 .transpose()?
                 .map(|command| {
@@ -227,10 +257,12 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                             .transpose()?,
                         command,
                         args: backend_args,
+                        env: Vec::new(),
                     })
                 })
                 .transpose()?;
-            if let Some(b) = &backend {
+            if let Some(b) = &mut backend {
+                b.env = helper_env(&name, b, pass_env)?;
                 // reach the store once now, so a wrong address or a missing sign-in shows here
                 let cx = &Ctx::new(
                     vault::build(
@@ -245,6 +277,7 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 let caps = crate::store::guarded(cx).caps()?;
                 let n = crate::store::guarded(cx).names()?.len();
                 let third_party = (b.command != "vault").then(|| b.command.clone());
+                let b_env = b.env.clone();
                 vault::register(&name, vault::VaultCfg { path: None, backend })?;
                 eprintln!(
                     "registered {name}: {n} secrets in its store, {}{}; bind a directory with `pazz bind {name} <dir>`",
@@ -255,13 +288,14 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     eprintln!(
                         "note: {helper} sees every value and the metadata of {name}; it runs only while its sha256 matches the pin"
                     );
+                    eprintln!("{}", passed_env(&b_env));
                 }
             } else {
                 vault::register(&name, vault::VaultCfg { path, backend: None })?;
                 eprintln!("registered {name}; create it with `pazz init --vault {name}`");
             }
         }
-        VaultCmd::Pin { name } => {
+        VaultCmd::Pin { name, pass_env } => {
             let mut cfg = vault::load()?;
             let b = cfg
                 .vaults
@@ -272,8 +306,14 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 .filter(|b| b.command != "vault")
                 .with_context(|| format!("vault {name} has no backend helper to pin"))?;
             let h = pazz_store_helper::sha256(&b.command)?;
-            let msg = format!("pinned {name}'s backend helper {} (sha256 {h})", b.command);
-            b.sha256 = Some(h);
+            b.sha256 = Some(h.clone());
+            let wanted = b.env.iter().cloned().chain(pass_env).collect();
+            b.env = helper_env(&name, b, wanted)?;
+            let msg = format!(
+                "pinned {name}'s backend helper {} (sha256 {h})\n{}",
+                b.command,
+                passed_env(&b.env)
+            );
             vault::save(&cfg)?;
             eprintln!("{msg}");
         }

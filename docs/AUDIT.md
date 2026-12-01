@@ -1,10 +1,10 @@
 # Audit package
 
-Material for an external security review. [architecture.md](architecture.md) gives the overview, with diagrams and the best-practice sources. Read [SECURITY.md](../SECURITY.md) first: it defines assets, trust boundaries and known limitations. Findings that contradict SECURITY.md are the most valuable. [security-reviews.md](security-reviews.md) lists what earlier self-reviews looked at and fixed.
+Material for an external security review. [architecture.md](architecture.md) gives the overview, with diagrams and the best-practice sources. Read [threat-model.md](spec/threat-model.md) first: it defines assets, actors, trust boundaries and every control; [SECURITY.md](../SECURITY.md) lists the known limitations. Findings that contradict either are the most valuable. [security-reviews.md](security-reviews.md) lists what earlier self-reviews looked at and fixed.
 
 ## Scope
 
-In scope: everything under `src/`, the helpers in `contrib/backends/`, the on-disk and on-wire formats below, the CLI's behaviour as a security boundary, and the claims in `README.md`, `SECURITY.md` and `docs/` (especially `sandboxed-agents.md`, `backends.md`, `dev-containers.md`, `deployed-agents.md` and `agent-isolation.md`).
+In scope: everything under `src/`, the helpers in `contrib/backends/`, the on-disk and on-wire formats ([below](#formats)), the CLI's behaviour as a security boundary, and the claims in `README.md`, `SECURITY.md` and `docs/` (especially `sandboxed-agents.md`, `backends.md`, `dev-containers.md`, `deployed-agents.md` and `agent-isolation.md`). The draft specs in [`docs/spec/`](spec/README.md) are in scope too: where code and spec disagree, the code is current behaviour, the spec the target, and each known difference is listed in [core-policy.md](spec/core-policy.md#refactor-targets).
 
 Out of scope: the `age`, `ed25519-dalek`, `sha2`, `interprocess`, `rustls` and `webpki-roots` crates themselves (but not how pazz uses them), Windows (not supported for security purposes), and the user's git host.
 
@@ -66,28 +66,13 @@ Toolchain: Rust ≥ 1.88 (edition 2024). Unix only for the broker's socket, the 
 
 ## Formats
 
-**Entry**: `<scope>/<name>.age` (binary age, X25519 recipients: members from the nearest `.age-recipients` listing any, plus deployment keys from its own folder's file) and an optional `<name>.meta` (JSON `{keywords, description, hosts, expires, exposed}`, plaintext, signed with the entry).
+| Format | Spec |
+|---|---|
+| Git vault on disk: entries, metadata, recipients, signers, manifest, signing key, trust pin and fingerprint, local state, sync | [age-git-format.md](spec/age-git-format.md) |
+| Broker socket, container relay, placeholder tunnels, unlock agent socket | [broker-protocol.md](spec/broker-protocol.md) |
+| Backend helper protocol (store protocol v1) | [backends.md](backends.md#writing-a-helper), [plugin-protocol.md](spec/plugin-protocol.md#13-out-of-process-store-protocol-v1) |
 
-**Manifest**: `.pazz-manifest` is JSON `{"format": 2, "vault": hex32, "expires": "YYYY-MM-DDTHH:MM:SSZ", "window": days, "trust": {path: hex(SHA-256(item))}, "clock": {device_id: u64}, "entries": {path: hex(SHA-256(ct)) ‖ hex(SHA-256(meta))}}`; format 1 has only `clock` and `entries`. `.pazz-manifest.sig` is base64 Ed25519 over `"pazz-manifest-v1\0" ‖ json_bytes`, verified with the keys in the root `.pazz-signers`. `trust` covers every trust file and `.identity.age`; `item` is the tagged, length-prefixed encoding of the trust digest. The full format, its weaknesses and test vectors (`tests/vectors/`) are in the vault format spec.
-
-**Signing key**: `SigningKey::from_bytes(SHA-256("pazz-sign-v1\0" ‖ age_identity_bech32))`.
-
-**Local state** (the pazz config dir, `vaults/<name>/` within it for other vaults; never synced), all files 0600:
-- `identity.age`, the wrapped identity, and `identity.pub`;
-- `recipients.pin`, `v2:` and a SHA-256 over `"pazz-trust-v2\0"` then, per trust file (every recipients and signers file, the root `.gitattributes`, `.pazz-protected` and `.identity.pub`), `u64be(len(path)) ‖ path ‖ tag ‖ u64be(len(body)) ‖ body`; a bare digest is a pin from an earlier release, replaced when it still matches;
-- `vault.id`, the vault id first seen in a signed manifest;
-- `manifest.acked`, the highest clock this machine has confirmed on the remote;
-- `device.id`;
-- `settings.reviewed` (config dir only), one SHA-256 of `path ‖ 0 ‖ content` per `pazz.toml` a direct run may use.
-
-**Agent socket**: `$XDG_RUNTIME_DIR` or `/tmp/pazz-<uid>`, then `/pazz/<vault>.sock`. It carries line-delimited JSON with these ops:
-- `ping` returns seconds left;
-- `decrypt` takes b64 ciphertext and returns b64 plaintext;
-- `sign` takes a b64 message and returns a b64 signature;
-- `signer` returns the public signer key;
-- `lock` stops the agent.
-
-**Broker socket**: default `/tmp/pazz-broker-<uid>/broker.sock`, mode 0666 in a 0711 directory. A request is one JSON line: `op` (`env`, `names`, `ls`, `find`, `info`, `request`, `access`, `generate`, `insert`, `tag`, `rm`), `cwd`, `argv`, and optionally `env`, `name`, `value`, `keywords`, `description`, `length`, `no_symbols`, `force`, `only`. The peer uid comes from `getpeereid`/`SO_PEERCRED`; a session broker also checks that the peer descends from its session (`--session`).
+Not vault format, so not in those specs: `settings.reviewed` (pazz config dir, 0600) holds one SHA-256 of `path ‖ 0 ‖ content` per `pazz.toml` a direct run may use.
 
 ## Questions we would like answered
 

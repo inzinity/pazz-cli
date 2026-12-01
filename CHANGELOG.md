@@ -6,6 +6,12 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 
 No release yet. What exists now:
 
+### Upgrade notes (deployments)
+Before upgrading a `pazz deploy serve` sidecar:
+- If the agent runs as another user than the sidecar (the usual case; the examples use uid 1000), add `--for <uid|user>`. Without it the sidecar now answers only its own uid and refuses the agent.
+- Give it a writable config folder (`XDG_CONFIG_HOME`), ideally on a persistent volume: it records the newest vault state it has served and refuses to start if it can't, for example on a read-only root filesystem.
+- On Kubernetes, put the socket in a subdirectory of the shared `emptyDir` (as in docs/deployed-agents.md): the sidecar refuses a socket directory others can write.
+
 ### Upgrade notes (vault format 2)
 Nothing to do by hand. An existing vault keeps working as it is, and moves to format 2 at its next change, or at the next `pazz sync` on an unlocked machine (autosync does it). The release before this one still reads and syncs a format 2 vault, so machines can be upgraded one at a time; but its own writes drop the new fields until an upgraded machine syncs, and deployment tokens made with this release refuse such a state meanwhile, so upgrade every machine that writes to a vault. Trust pins move to the new digest silently on first use. `pazz trust fingerprint` now prints `v2:…`: re-share it; an old fingerprint is still accepted by `init --remote --fingerprint` in this release. Upgrade deployment sidecars before issuing tokens with this release: a sidecar on the release before can't read a `pazzdeploy2_` token. Old tokens keep working.
 

@@ -1,0 +1,333 @@
+# Threat model
+
+Status: draft spec for the core/plugin restructure. Derived from the code at `ddf0de0` and from SECURITY.md at that commit (its controls now live in [§4.1](#41-control-details-current)), [architecture.md](../architecture.md), [AUDIT.md](../AUDIT.md), [sandboxed-agents.md](../sandboxed-agents.md). Where this file and the code disagree, the code is current behaviour and this file is the target; differences are listed in [core-policy.md § Refactor targets](core-policy.md#refactor-targets). §4.1 is kept current with the code; findings fixed since `ddf0de0` are marked *Fixed* or *Narrowed* with the pull request and the function that now does it.
+
+Normative words (MUST, MUST NOT, SHOULD) apply to the restructured core and its plugins.
+
+## 1. Assets
+
+| ID | Asset | Where it lives today | Loss means |
+|---|---|---|---|
+| A1 | Secret values | `*.age` in the git vault; or a backend store (Vault/OpenBao, 1Password, helper). Plaintext only in memory: unlock agent, broker, `pazz run` child env, Claude Code's process (tagged keys) | disclosure to model provider, transcript, attacker |
+| A2 | age identity (X25519) | `.identity.age` (scrypt-wrapped) in config dir and vault repo; plaintext only in unlock agent memory (`agent.rs`) | every value of every folder it can decrypt; manifest signing (key is derived from it) |
+| A3 | Passphrase | typed at a terminal; never stdin for agents (`store/mod.rs:282`) | A2 (offline attack on wrapped key in repo) |
+| A4 | Vault integrity | signed `.pazz-manifest`, `.age-recipients`, `.pazz-signers`, `.pazz-protected`, `.gitattributes`, trust pin, `manifest.acked` | injected/replaced/rolled-back values; new readers or signers |
+| A5 | Policy state | user config: bindings, scope aliases, env defaults, local protected list, grants (`vault.rs`, `grants.rs`); `settings.reviewed` pin | widening an agent's reach without a human |
+| A6 | Placeholder tokens | broker memory (`proxy/mod.rs` registry), run env | use of A1 at the tagged host for the run's lifetime |
+| A7 | Deployment token / machine key | platform secret store, sidecar memory | read of one folder until `deploy rm` re-encrypts |
+| A8 | Backend store credentials | helper's `private_paths` / `private_env`, `~/.vault-token`, `op` sign-in | everything in that store, bypassing pazz policy |
+| A9 | Audit trail | `broker.log`, `container.log` (vault state dir), vault git history | undetected misuse |
+
+Not assets: secret **names**, scope layout, keywords, descriptions, host tags, sizes, commit times. They are plaintext in the repo and returned to agents. Specs and code MUST NOT rely on them being secret.
+
+## 2. Actors
+
+| ID | Actor | Capabilities assumed | Goal | Rated (current) |
+|---|---|---|---|---|
+| T1 | **Sandboxed agent** (`pazz claude`, `pazz codex`, agent under nono + `pazz broker`, agent as separate OS user) | arbitrary code inside the OS sandbox / other uid; can reach the broker socket; can write the project dir; network as the sandbox allows | obtain values beyond its commands' use; reach other scopes, protected envs, vault, key, config; widen its sandbox | in scope; **boundary** |
+| T2 | **Plain agent** (agent started directly, same uid, no sandbox) | everything the user can do without a terminal/passphrase: read files, connect to the unlock socket, unset env markers | same as T1 | **weak by design**: guards stop accidents and injected commands, not intent |
+| T3 | **Malicious repo** (cloned project: `pazz.toml`, `.pazz-needs`, `.claude/`, `.codex/`, `.mcp.json`, `.git` file, `.env`) | controls every file under the project dir | choose vault/scope/env; redirect where a command sends credentials; run code outside the sandbox; steer agent into `request` | in scope |
+| T4 | **Prompt injection** (content the model reads: issues, web pages, files, tool output) | steers T1/T2 into issuing commands; cannot exceed T1/T2 capabilities | same as T1/T2 via the model | in scope; capped at T1/T2 |
+| T5 | **Malicious or buggy plugin** (new; see §6) | code running with the capabilities the core grants the plugin process | exfiltrate values it is handed; return answers that widen policy; read other stores | in scope after restructure |
+| T6 | **Git remote attacker** (host, or anyone with push) | arbitrary commits, force-push, withhold pushes | inject/replace/roll back/delete entries; add recipient or signer; change `.pazz-protected` | in scope except availability and first clone without `--fingerprint` |
+| T7 | **Teammate** (recipient and/or signer of the shared vault) | decrypts what it is a recipient of; signs if in `.pazz-signers` | read folders it shouldn't; rewrite entries | recipients: by design reads its folders; **signers are all-powerful** ([SECURITY.md, Known limitations](../../SECURITY.md#known-limitations)) |
+| T8 | **Deployed container compromise** (agent container next to a sidecar, or CI job with `deploy run`) | code in the container; the socket; possibly the token if mounted wrongly | read beyond its folder; write; outlive revocation | in scope |
+| T9 | Other local OS user | connect to 0666 sockets, read world-readable files, `ps` | use the unlock agent, broker, placeholder port | in scope; **strong** |
+| T10 | Malware as the user / root | everything | everything | **out of scope** while unlocked |
+| T11 | Backend store writer | write values and metadata in the store | change values, and **host tags** (where a placeholder value is sent) | **trusted by design** |
+
+## 3. Trust boundaries (current)
+
+| # | Boundary | Enforced by | Code |
+|---|---|---|---|
+| B1 | Repo content vs. vault/scope/env selection | bindings, scope aliases, env defaults read only from user config | `vault.rs:246` (`bound`), `store/names.rs:13` (`scope_prefix_at`), `envs.rs:63`; worktree mapping only on a bidirectional `.git` link `vault.rs:262` |
+| B2 | Sandboxed agent vs. vault, key, config, sockets | vendor OS sandbox config written by pazz (deny-read paths, socket allow-list); unlock agent refuses sandboxed peers | `launch.rs:74` (`private_paths`), `launch.rs:576` (`claude_settings`), `launch.rs:673` (`codex_args`), `agent.rs:351`, `peer.rs:42`/`peer.rs:74` |
+| B3 | Broker client vs. released scope | kernel peer uid, pid ancestry (session), canonical cwd under `--allow`, served scope, allowed envs | `broker.rs:385-414`, `broker.rs:497-585` |
+| B4 | Sandboxed command vs. host-tagged value | Claude Code `mask` credential (value in Claude Code's process); or broker gateway swapping a 256-bit token on TLS to tagged host only | `launch.rs:1019-1022`, `broker.rs:883-954`, `proxy/gateway.rs`, `pg.rs` |
+| B5 | Agent vs. protected env | session/broker env allow-list; protected envs need `--allow-protected` + per-release approval; no change to existing entries | `session.rs:34-67`, `broker.rs:233-243`, `broker.rs:547-558`, `broker.rs:1066-1142` |
+| B6 | Human approval vs. agent | desktop dialog (osascript/zenity) or broker tty, opened by the broker outside the sandbox; agent text sanitised | `ops.rs:371`, `ops.rs:438`, `ops.rs:472`, `broker.rs:1066` |
+| B7 | Remote vs. vault state | signed manifest, version clocks, trust pin, verified 3-way sync | `manifest.rs`, `store/trust.rs`, `admin.rs` (`sync_one`) |
+| B8 | Other OS users vs. key/broker | 0700 dirs, 0600 unlock socket, broker uid check | `agent.rs:102-120`, `broker.rs:190`, `broker.rs:397` |
+| B9 | Deployment vs. rest of vault | per-folder age recipients, no signing key, signers pinned in token, read-only `answer_fixed` | `deploy.rs`, `broker.rs:827-874` |
+| B10 | Container vs. host | engine exec pipe; path map, `..` refused, same `broker::answer` | `container.rs:256-330`, `broker.rs:956-985` |
+| B11 | Plain agent vs. values | **guards only** (env markers, hook, reveal gate, masking) | `guard.rs` |
+
+## 4. Controls: what each defends, and what it does NOT
+
+| Control | Defends against | Does NOT defend against | Code |
+|---|---|---|---|
+| age encryption | T6/T9 reading values at rest | anyone holding A2; metadata disclosure | `crypto.rs` |
+| Signed manifest + clocks | T6 inject/replace/relabel/rollback (after first sync) | T7 signer rewriting anything; first clone without `--fingerprint`; offline machine during attack; availability | `manifest.rs` |
+| Trust pin | T6 adding recipients/signers, unprotecting an env via `.pazz-protected` | a human accepting the change in `pazz trust` | `store/trust.rs` |
+| Unlock agent sandbox check | T1 using an allowed-but-unreadable socket path | T2 (not sandboxed: connects freely); T10 | `agent.rs:351`, `peer.rs` |
+| Vendor OS sandbox (configured by pazz) | T1 reading vault/config/key; writing `.git` hooks/config | bugs in the vendor sandbox; other home-dir credentials (`~/.aws`, `~/.ssh`) under Claude's allow-by-default reads (`launch.rs:107-133` only warns); data sent to allowed hosts | `launch.rs` |
+| Refusal of unsafe agent flags/settings | T1/T3 disabling or widening the sandbox via args, user/project/managed settings | settings/hooks the human confirms at the terminal; vendor changing setting semantics | `launch.rs:166`, `launch.rs:232`, `launch.rs:299`, `launch.rs:382` |
+| Broker (uid, session ancestry, cwd canonicalisation, served scope, env allow-list) | T1/T8 reaching other scopes, envs, vaults; T9; symlink swaps mid-request | values of the allowed scope (inherent: its commands use them); unsandboxed children of the agent that descend from the launcher (MCP servers, hooks) | `broker.rs:385-585` |
+| Placeholders (gateway, pg) | T1 holding the real value; sending it to a non-tagged host | T1 making the tagged host store and echo the value elsewhere (bodies not swapped; [SECURITY.md, Known limitations](../../SECURITY.md#known-limitations)); T11 changing the host tag; values < 4 chars in echo masking | `broker.rs:883-954`, `proxy/`, `pg.rs` |
+| Protected envs | T1/T2/T4 running with or changing prod | a human opening it with `--allow-protected` and approving; value an agent *adds* (seen by agent); shared values inherited by prod are guarded only against agent writes (`envs.rs:99`) | `envs.rs`, `broker.rs:547-558` |
+| Approval dialogs (`--confirm`, `request`, `request-access`, protected writes) | T1/T4 silently obtaining values or grants | the human approving names whose command is the agent's claim; T2 driving the desktop (accessibility); approval fatigue (only a 60s quiet period, broker only; *terminal `--confirm` has it too since PR #44, `broker::approved`*) | `broker.rs:1066-1142`, `ops.rs:371-433`, `grants.rs:205` |
+| Passphrase check on `request` answers | T4 phrasing a dialog as a passphrase prompt | other passwords the human types | `ops.rs:424-431` |
+| Masking of `run` output | **accidents only**: a value printed into the transcript | any transformation not in the needle set (`${V%?}`, embedding, compression); values < 4 chars; the masking runs in the client process (inside the sandbox), so `--no-mask` is gated only by env markers | `runner.rs:206-343`, `broker.rs:1290` |
+| Env-name denylist | secret names that become `PATH`, `LD_*`, `NODE_OPTIONS`, proxy/CA vars | a setting in `pazz.toml` with a benign name that redirects a client (`API_BASE_URL`) in brokered runs (not reviewed, `broker.rs:1274`; *containers reviewed since PR #40*) | `guard.rs:359`, `runner.rs:140` |
+| `pazz.toml` review pin | T3 redirecting a **direct** run's values via settings; *since PR #40 also a container's run (`settings::reviewed_at`)* | brokered runs with placeholders (no review); a human accepting | `settings.rs:245`, `runner.rs:181` |
+| Agent-session detection (env markers) | marking T2/T1 processes for guards | any process that unsets markers (`guard.rs:14-15`) | `guard.rs:5-20` |
+| PreToolUse hook | T4/accidents: `pazz show`, store paths, `env -i`, encoders after `pazz run` | anything text matching can't see (scripts written to files, indirection it doesn't parse); Codex until hooks are trusted | `guard.rs:257-346`, `guard.rs:514` |
+| Prompt guard (`UserPromptSubmit`) | the human pasting a known-format token into the prompt | unknown formats; values pasted elsewhere | `guard.rs:49`, `guard.rs:528` |
+| `PATH` trimming in broker | T1/T3 planting `python3`/`git` in the project for helpers/git run as the user | `PATH` entries in temp dirs outside served dirs | `broker.rs:209-223` |
+| Container path map | T8/container escaping mount; probing host dirs | any process in the container using the relay (0666); tagged secrets reach containers as **values** (`container.rs:317`) | `broker.rs:956-985`, `container.rs` |
+| Deployment read-only + pinned signers | T8 writing, reading other folders, trusting a repo-signed-in key | rollback to any signed state after token issue (*narrowed: the newest state used is persisted, PR #41, and format 2 refuses to start from an expired state, so a fresh deployment accepts only states signed within the window*); expiry is policy, not crypto; ~~any uid on the socket unless `--for` (`deploy.rs:371`)~~ *fixed (PR #41): own uid unless `--for`, socket directory checked (`deploy::serve`)* | `deploy.rs`, `broker.rs:827` |
+| Broker log (names only) | silent agent use | tampering by the user's uid; direct-mode (T2) reads aren't logged; git vault records writes, not reads | `broker.rs:600-606`, `broker.rs:1000` |
+| Grants (`allow`, `request-access`) | silent sandbox widening | standing access: a grant lasts until `allow rm` (`grants.rs:216`); *narrowed (PR #45): 30 days unless `--days N` or `--forever` (`grants::expired`)* | `grants.rs` |
+
+### 4.1 Control details (current)
+
+What each control does today, in detail. Moved here from SECURITY.md, which now keeps a summary and the known limitations. Exact formats are in [age-git-format.md](age-git-format.md); the wire protocols in [broker-protocol.md](broker-protocol.md).
+
+#### Cryptography
+
+**Confidentiality**
+- Each entry is an age file (X25519 recipients, ChaCha20-Poly1305).
+- Recipients come from the nearest `.age-recipients` file that lists any member keys. A deployment's key (marked `# pazz deploy <name>`) applies only to entries directly in its own folder.
+
+**The wrapped identity**
+- The identity is wrapped with age's scrypt passphrase mode.
+- Wrapping uses work factor 18 (256 MiB). Unwrapping refuses anything above 20, so a wrapped key supplied by a remote cannot demand unbounded memory.
+- Passphrases under 12 characters produce a warning, because the wrapped key is in the repo and can be attacked offline.
+
+**Signed manifest**
+
+`.pazz-manifest` maps each entry path to `SHA-256(ciphertext) ‖ SHA-256(metadata)`. It also carries one version counter per device and, since vault format 2, the format, the vault's id, an expiry, the hash of every trust file and of the wrapped key, and the whole document is Ed25519-signed (`.pazz-manifest.sig`). The signing key is derived from the age identity (`SHA-256("pazz-sign-v1\0" ‖ identity)`), so it never has to be stored or synced. Trusted signers are listed in `.pazz-signers`.
+
+What the manifest guarantees:
+- **Unsigned entries are never used.** An entry that is not in the manifest, or whose hash differs, is never read, exported by `run`, listed or released by the broker. A remote therefore cannot inject, replace, move or relabel entries.
+- **Signed metadata must parse.** Metadata the manifest covers but pazz can't read stops a release, write or sandbox setting rather than reading as untagged, and its hosts must pass the same check as `pazz tag --host`.
+- **Rollback is detected.** Each machine records the highest counters it has confirmed on the remote (`manifest.acked`, kept locally). A remote manifest with lower counters is a replay of an older state and is refused, both at sync and at every later read.
+- **Deletion is detected.** `pazz trust verify` reports any mismatch between disk and manifest.
+- **Who can read and sign is signed too.** Every recipients and signers file, the root `.gitattributes`, `.pazz-protected` and `.identity.pub`, and the wrapped key `.identity.age`, must match the hashes the manifest signs. A fresh clone therefore refuses a reader, signer or wrapped key added by someone without the vault key, and a sync refuses an unsigned change to the wrapped key (which the pin doesn't cover). pazz's own changes to these files (`init -p`, `deploy add/rm`, `env protect --team`) re-sign the manifest; a change by hand is signed once you review it with `pazz trust`.
+- **One vault can't stand in for another.** The manifest names its vault (a 32-hex id); a machine records it the first time it sees it and refuses a manifest naming another, and a deployment token carries it. Every machine upgrading an existing vault derives the same id from the vault's first commit.
+- **Signed states expire.** Each seal sets `expires` to now plus the vault's window (14 days by default, `pazz trust window`). Any `sync` that can sign (unlocked) re-signs and pushes a state past half its window, so with autosync the vault stays fresh on its own. Deployments refuse to start from an expired state (below); developer machines only warn (`status`, `doctor`, `sync`, under 3 days left).
+- **Equal clocks with different entries are concurrent**, not the same state (two machines sharing a `device.id`, e.g. a copied config directory): sync merges them three ways, and a deployment's refresh refuses the other.
+- **Formats.** A manifest without `format` is format 1, one with `"format": 2` has all of the fields above, and a later format is refused with a request to upgrade pazz. Format 2 keeps the format-1 signing domain, so the previous release still reads and syncs it.
+- **Sync is a verified three-way merge.** Before touching the working tree, `pazz sync` verifies the remote manifest and the manifest at the git merge base.
+  - If one side's clock dominates, the result must equal that side exactly.
+  - If both moved, entries are merged per entry against the base. A one-sided change wins; conflicting changes stop the sync until you choose `--prefer local` or `--prefer remote`.
+  - After the rebase, the files on disk must equal the expected result exactly. Otherwise the vault is reset to its previous commit and nothing changes.
+  - Once this machine has synced, a remote without a signed manifest is refused, even one with every entry removed too.
+
+**Trust pin**
+- The content of every `.age-recipients` and `.pazz-signers` file, and of the root `.gitattributes`, `.pazz-protected` (the environments protected for everyone using the vault) and `.identity.pub`, is pinned locally ([age-git-format.md §7](age-git-format.md#7-trust-pin-and-fingerprint)). The pin's digest length-prefixes every path and content, so no set of files hashes like another (format 2; the earlier digest was ambiguous for content containing a NUL byte). A pin from an earlier release is moved to the new digest silently when the files still match it.
+- If any of them changes, through a pull, a manual edit or a symlink, pazz refuses to encrypt, sign, read or push.
+- `pazz trust` shows a line diff of exactly what changed, with control characters neutralised, and asks for confirmation.
+- A store without a pin is usable only while it is empty.
+- Names are matched as a case-insensitive, Unicode-folding filesystem matches them. A file named like one of these but not exactly (`.Age-Recipients`, `.age-recipientſ`), which macOS or Windows would read in its place, changes the pin and can't be trusted: remove or rename it.
+
+**Narrow signing**
+- The agent and the CLI only sign messages that carry the manifest domain prefix.
+- Manifest paths are validated like any other name.
+
+#### Agent process (`pazz unlock`)
+- Holds the decrypted identity in memory only. The identity reaches the process over stdin, never through argv, environment variables or disk.
+- Core dumps are disabled (`RLIMIT_CORE=0`). Debugger attach is blocked with `PR_SET_DUMPABLE=0` on Linux and `PT_DENY_ATTACH` on macOS.
+- The TTL uses wall-clock time, so sleep doesn't extend it.
+- Each connection gets its own thread, with a 16 MiB request cap (a manifest to sign can be that large) and, on macOS and Linux, 5 seconds to send it.
+- On Windows the agent listens on a named pipe that only your user may open and that names your user as its owner; clients refuse a pipe owned by anyone else, since its name is predictable and another user could create it first.
+- **Sandboxed callers are refused.** Agent sandboxes can allow connections to sockets whose paths they cannot read. So the agent checks every caller:
+  - on macOS, `sandbox_check_by_audit_token` on the connecting process's audit token, which unlike a pid cannot be reused;
+  - on Linux, whether the peer has gained `NoNewPrivs`, or is in other mount, network or user namespaces, compared with the unlock agent itself.
+
+  If the caller is sandboxed, or it can't be identified, the request is refused.
+
+#### Sandboxed sessions (`pazz claude`, `pazz codex`)
+- The agent's own OS sandbox is the boundary.
+- **Claude Code:** pazz passes the sandbox config with `--settings`. It:
+  - sets `failIfUnavailable` and disables unsandboxed retries;
+  - denies reads of every store, the config and the unlock sockets, and writes to the broker socket directory;
+  - allows only this session's broker socket.
+
+  Claude's file tools run outside the sandbox, so `permissions.deny` also covers them, and `/proc`.
+- **Refusing to start a session that couldn't stay sandboxed.** The launcher refuses:
+  - any starting directory whose scope is the whole vault (`$HOME`, or outside it without a scope name), or an `@env` directory;
+  - agent flags that replace or disable the sandbox: Claude `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode bypassPermissions`; Codex `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, `--dangerously-bypass-hook-trust`, `-s`/`--sandbox`, `-p`/`--profile`, and `-c` overrides of sandbox, permission, environment-policy or hook keys;
+  - any Claude settings file (user, project or ancestor, managed) that sets `excludedCommands` or `allowAllUnixSockets`, allows access inside the vault or config, or, for managed settings, disables the sandbox;
+  - host-tagged secrets with a Claude Code older than 2.1.224, which would not mask them.
+  - unless you confirm at the terminal: a project's own Claude settings or `.mcp.json` (in the starting directory or its parents below your home) that define hooks, a status line, credential helpers or MCP servers, or any `sandbox` setting, `permissions.additionalDirectories`, or an `env` name that changes how programs run (`LD_PRELOAD`, `NODE_OPTIONS`; the hooks get it). Claude Code runs the first outside the sandbox, as you, while the vault is unlocked, and adds the project's sandbox paths, sockets and hosts to pazz's; a cloned repository can ship them.
+- **Codex:** pazz passes a permission profile that denies the same paths. It asks at the terminal before starting if a project's `.codex/config.toml` (in the starting directory or its parents below your home) sets MCP servers or hooks, which Codex runs outside the sandbox, or sandbox, permission, environment or profile settings, which can add to pazz's.
+- **The broker** is started per session, for the user's own uid, with `--allow` set to the starting directory. It:
+  - releases unprotected environments only, or only those given with `--allow-env` (a protected one is refused);
+  - answers only processes descending from the launcher (`--session`), so a session can't use another session's broker. The ancestry is walked by pid, then confirmed to have been about the process that connected (macOS: its audit token's pid version; Linux: a pidfd, from the connection itself on Linux 6.5+, else opened when the connection is taken), so a pid given to another process meanwhile doesn't pass;
+  - stops, removes its socket and (if the session unlocked the vault) locks it again, as soon as the launcher is gone.
+- **No standing access.** If the vault was locked when the session started, it is locked again when the session ends.
+- **Host-tagged secrets (Claude Code):** the broker withholds them (`--no-hosted`). They are passed to Claude Code itself as `mask` credentials whose `injectHosts` are the tagged hosts. Setting a host requires a human.
+- **Host-tagged secrets (Codex, `pazz broker`, deployment sidecars): placeholders.** The broker releases a random 256-bit token instead of the value, and `pazz run` serves `NAME_BASE_URL` on a loopback port that tunnels each connection to the broker socket. The broker:
+  - accepts a request only from the `pazz run` the token was issued to (the same uid and, where the kernel reports it, the same process; across pid namespaces, as for a sidecar in another container, the uid alone), so a token that leaks from one run is no good on another run's tunnel;
+  - accepts a request only if it carries a token it issued, in a header, the target or Authorization's Basic credentials, and no other credentials in `Authorization` (with someone else's credentials the value could be stored under their account on the same host); tokens are revoked when their `pazz run` ends, however it ends: the run holds its request's connection open, and the broker revokes them when it closes;
+  - parses the head strictly and refuses anything two HTTP parsers could read differently: bare CR or LF, folded or malformed header names, absolute or authority-form targets, `CONNECT`, duplicate `Content-Length`, `Content-Length` with `Transfer-Encoding`, codings other than `chunked`; a chunked body goes on with its chunk sizes rewritten and without extensions or trailers;
+  - drops the `/NAME` prefix, puts the value in place of the token, removes hop-by-hop, proxy and `Accept-Encoding` headers, sets `Host` to the tagged host and `Connection: close` (one request per connection, each one checked), and refuses values with control characters (no header injection);
+  - forwards exactly the request body (64 MiB at most) and nothing after it;
+  - connects over TLS to the tagged host on port 443 only, verifying it against Mozilla's root store (rustls, ring), never to a host named by the request, and follows no redirects;
+  - de-chunks the response and masks the value in it, plain and in the encodings `pazz run` masks and inside base64 text, with asterisks of the same length; compressed responses, and transfer codings other than `chunked`, are refused;
+  - serves at most 64 requests at once, each head within 30 seconds (`pazz run`'s port and a Postgres login get 30 seconds in all for the head, or the startup and password, so nobody who can reach the port holds a slot by sending slowly); a deployment sidecar also re-checks its token's expiry and rollback floor.
+  The value stays in the broker's memory, outside the sandbox. `pazz run`'s port forwards only connections from the same user on Linux (from `/proc/net/tcp`); on macOS any local user who learns a live token (for example from `ps`) could use it while that run lasts.
+- **HTTPS at an API's own address.** `pazz run` also sets `HTTPS_PROXY` to its port, and trust variables (`SSL_CERT_FILE` and the like) to a copy of the system's root certificates plus a certificate authority it creates for this run. Its key lives only in that `pazz run` process, inside the sandbox, and signs certificates only for the tagged hosts; connections to other hosts are passed through without being opened, so their TLS is the server's own. The proxy takes connections only with a password made for this run (`HTTPS_PROXY=http://pazz:<password>@127.0.0.1:<port>`; curl, Python, Node and Go send it), so other processes on the machine, including a sandbox that may reach local ports, can't use it to reach hosts their own network rules block. The intercepted request goes to the broker exactly like a base-URL one. A command can trust or ignore the run's CA as it likes: it can only weaken checks on its own connections. If you already use a proxy (`HTTPS_PROXY` set), pazz leaves it in charge and offers base URLs only.
+- **Databases (Postgres).** The command gets a URL with the user `pazz`, the token as password and `pazz run`'s port. The broker reads the client's startup, asks for the password (the token), and only for a token it issued connects to the URL's host (which must be the tagged one) with the real credentials: TLS per `sslmode` (`require` encrypts without checking the certificate, as libpq does; `verify-ca`/`verify-full` check it), SCRAM-SHA-256 with at least 4096 iterations and the server's signature checked; the password in clear only to a server whose certificate was verified; MD5 is refused. A sandboxed program can open local ports, so for a database on this machine it could stand in for the server while the real one is down: it then gets neither the password nor a proof cheap to guess from, but use `verify-full` where you can. Each database session ends within a second of its run's placeholders being revoked; database sessions have their own pool of 32, apart from the 64 HTTP requests. The database and user are the URL's; the client's own settings (encoding, application name) pass through, `replication` does not. The session is then relayed as is: the command has the database access the URL grants, never its password.
+- **AWS keys** sign each request, so only Claude Code's proxy (`awsPairs`, re-signing) can use them as placeholders; the broker refuses tagged AWS keys rather than hand out a placeholder that can't work.
+- **What the agent can do through the broker:** `find`, `info`, `ls`, `env ls` (its allowed environments), `needs`, `generate`, `insert`, `request`, `import` (the client reads the file, the broker stores each value), `tag` (keywords and description only) and `rm` (single entries). `run --only` narrows what the broker releases.
+  - Names are relative to the session's directory and may not carry an `@env` part.
+  - The environment comes only from an allowed `--env`.
+  - Only `run` returns values, to the command it runs, with output masked (best effort). Every other operation returns names and metadata. Writes are logged by name.
+- **`request`:** the broker, outside the sandbox, shows a native dialog (macOS `osascript`, Linux `zenity`) with the entry's name and the agent's description, passed as data, never as script. The value goes to the vault, never back. The agent writes the description, so it could word it as a passphrase prompt: pazz refuses a value that unlocks any of your vaults, and labels the description as the agent's words. Keywords and description are checked before the dialog and never compared with the value, so the answer can't reveal anything about what you typed. After a cancel, no new dialog for a minute. The dialog times out after five minutes, and the session's other requests wait meanwhile.
+- **`--confirm`** (`pazz claude`, `pazz codex`, `pazz container`): each release waits for you in a desktop dialog, before anything is decrypted. It shows the secret names, environment and scope, which pazz determines, and the command, which is only what the agent says: the values go to the agent's process, which could run anything with them. So approve names, not commands. "Allow for session" approves those exact entries (environment and scope included) until the session ends; for a protected environment the dialog offers only "Allow once". No desktop, a closed dialog or two minutes without an answer means no, and after a no pazz shows no new dialog for a minute. Text the agent supplies is shown without markup, invisible formatting or line separators, and shortened. A process that can drive your desktop (accessibility permissions) could click it; the sandboxes deny that to agents.
+- **`.pazz-needs`** is read from the project, so it is untrusted: it holds names only, which pazz validates. It is used to report what's missing and never selects a vault, scope, environment or value. pazz looks for it up to the git root or $HOME only, and ignores one owned by another user. A hostile repo could still name a secret to steer an agent into `pazz request`ing it: the dialog says who asks and that the agent can use the value.
+- **Prompt guard:** a `UserPromptSubmit` hook stops a message containing a known token format, a private key or a URL with a password before it reaches the model. It matches patterns only; it never decrypts or compares with stored values.
+- The broker socket and the generated settings are removed when the agent exits.
+
+#### Background sync (`pazz autosync`)
+- A launchd job or systemd user timer runs `pazz sync --all --unattended`, as you, outside any agent session; only a human can turn it on or off.
+- An unattended run never prompts (it sets `GIT_TERMINAL_PROMPT=0` itself, and asks for no passphrase), never takes a side in a conflict and never accepts a trust change. Each vault has a lock, held by a sync for its whole run and by every write, so a scheduled sync can't undo a change made at the same moment. It runs the same verification as a manual sync and stops where that would need you. The log holds names and errors only.
+
+#### Finding and undoing exposure
+- **`pazz scan`** decrypts every secret of the vault to search files, staged changes or agent transcripts for their values and encodings (8+ characters). It prints names and file paths only, skips the vault itself, and refuses to run in an agent session.
+- **Exposure and expiry** are recorded in the entry's metadata (signed, plaintext): a date and your note. pazz warns when such a secret is used, and clears the exposure when a new value is stored. `pazz scan --agents` records values found in transcripts. Keep notes free of secrets; pazz refuses ones that look like one.
+- **`pazz history --restore`** accepts a version only if the signed manifest at that commit covers that exact ciphertext, verified with the signers you trust now. A commit pushed into history with an unsigned value can't be restored. It is human-only.
+
+#### Dev containers (`pazz container`)
+- The container is the boundary. The vault, key, config and unlock socket stay on the host; the container gets only a relay socket.
+- Requests travel over the container engine's `exec` pipe and are decided on the host by the same broker code (`broker::answer`) with the same rules.
+- Container paths are mapped through the container's bind mounts, and the result is canonicalised and judged on the host. Paths outside the mount, symlinks to other projects, `..` and `@env` directories are refused.
+- Only mounts of the project (or inside it) are mapped. If more than one running container claims the project, you name one. Missing and outside paths get the same answer, so the container can't probe the host.
+- Frames are capped at 1 MiB, and the relay applies the broker's 64 KiB, 5-second request limits. A malformed request or a reply over the cap gets an error; it never stops serving, and the relay answers each connection only with the reply carrying its id.
+- Serving stops when the container stops. If it unlocked the vault, it locks it again.
+- Any process in the container may ask (relay socket mode 0666). Host-tagged secrets reach containers as values, not placeholders: the relay carries one request per line, not a stream. So a container's `run` is refused while the project's `pazz.toml` has settings you haven't accepted with a direct `pazz run` on the host, which a setting such as `PGHOST` could otherwise use to send those values elsewhere.
+
+#### Deployments (`pazz deploy`)
+- **One folder.** A deployment's machine key is added as a recipient of exactly one folder, and that folder is re-encrypted. No other file is encrypted to it: not the folder's environments or subfolders, and not entries written later anywhere else. The folder keeps following its parent's members.
+- **Placeholders.** A sidecar (`deploy serve`) releases host-tagged secrets as placeholders, as described for the broker; the agent container never holds them. `deploy run` (CI) gives the command values.
+- **Read-only.** It holds no signing key; its broker refuses every write, and `find`/`info`, and serves only that folder, whatever directory the caller is in.
+- **Pinned signers.** It verifies the manifest with the signer keys in its token, not with the checked-out `.pazz-signers`. A checkout it can't verify, with its manifest deleted, or missing a signed entry of its folder stops it with an error; it never looks like an empty or smaller folder. Removing a signer does not reach existing tokens: re-issue them.
+- **Made by a human.** `deploy add` and `deploy rm` require a human. The token is written once to a new 0600 file, or printed only to a terminal.
+- **Revocation.** `deploy rm` removes the key from every recipients file and re-encrypts, then lists the values to rotate.
+- **Refresh.** `deploy serve --refresh` moves its checkout only to a fetched state whose manifest the token's signers signed and that covers the version it serves, under a lock that requests hold while answered; anything else is logged and the current checkout kept. The fetched manifest's size is checked before it is read.
+- **Rollback.** A checkout older than the vault was when the token was made is refused. The deployment records the newest version it has used in its config directory, as a developer's machine does, and refuses older ones from then on, across restarts.
+- **Freshness.** `deploy serve` and `deploy run` refuse to start from a state whose signed `expires` has passed, so a fresh container can be served at worst a state signed within the window. A running sidecar keeps serving the state it verified, and its refresh refuses a newer state that has itself expired. It logs a warning when fewer than 3 days are left. In an emergency a person can start `deploy serve --allow-expired` (refused in agent sessions, logged); `deploy run` has no such option.
+- **Vault binding.** Tokens from `deploy add` (`pazzdeploy2_`) carry the vault's id and refuse another vault's manifest, and a manifest in format 1 once the vault is in format 2 (a downgrade). Tokens from earlier releases (`pazzdeploy1_`) are still accepted, without these two checks.
+- **Who can ask the sidecar.** `deploy serve` answers only the uids given with `--for`, or its own uid without it, by the kernel-reported peer uid. Its socket directory must be owned by it and not writable by others, as for `pazz broker`.
+
+#### Vaults in another store (`pazz vault add --backend`)
+- **The store owns values and their integrity.** pazz's manifest, recipients, trust pin and rollback checks apply to its git vaults only; a backend vault relies on the store's access control, versioning and audit log. Anyone who can write to the store's path can change what pazz releases.
+- **pazz's rules still apply.** Scopes, protected environments, placeholders, approvals, masking and the reveal gate work on backend vaults as on git vaults. Names the store lists are validated as pazz names; others are ignored. An unreachable or failing store is an error, never an empty vault; metadata it fails to give, or gives malformed, stops a write or release rather than reading as untagged; hosts and reach hosts it gives must pass the same check as `pazz tag --host`. An agent's write is refused when the store lists the name, compared without case.
+- **Only a human configures a backend** (`vault add` is refused to agents). The helper, or the built-in Vault/OpenBao client, runs in your account or in the broker, outside any agent sandbox, and signs in with the store's own credentials, which pazz never reads. The built-in client accepts plain `http://` only for `127.0.0.1`, `localhost` or `[::1]`, and verifies `https://` against Mozilla's root store plus a CA you name with `cacert=` (or `VAULT_CACERT`). A helper names the store's credential files and variables (`private_paths`, `private_env`), which sandboxed sessions deny and remove. The broker drops from its `PATH` the directories it serves, so a helper's interpreter (`#!/usr/bin/env python3`) or `git` is never one an agent planted in the project (a `PATH` entry in a temp directory still could be: keep none there).
+- See [backends.md](../backends.md).
+
+#### Broker (`pazz broker`)
+- **Who can ask:**
+  - The peer is identified by the uid the kernel reports, checked before anything is read.
+  - Only uids given with `--for` are answered.
+- **What can be released or changed:**
+  - The requested directory is canonicalised once. Every later decision (vault, scope) is made lexically from that one path, so swapping a directory for a symlink mid-request cannot redirect it.
+  - It must lie under an `--allow` directory.
+  - **Every operation stays inside the allowed directory's scope.** That holds for release, listing, search and every write. A directory whose scope is the whole vault (`$HOME`, or outside it without a scope name) is never served. A scope containing an `@env` level, or one that leaves the served scope through a scope name, is refused.
+  - Only scopes at or below the allowed directory are released; `--include-parents` adds the scopes above it for `run` (and `needs`) only.
+  - Only shared values are released unless `--allow-env` lists the requested environment; the user's directory default environment is ignored.
+  - Release happens after manifest verification and the env-name denylist.
+- **Hardening:**
+  - The broker never prompts for passphrases.
+  - Requests are capped at 64 KiB, with a 5-second total deadline and a write timeout. Replies are capped at 1 MiB, as through a container's pipe: a larger one is refused with an error (and its placeholders revoked), and clients read no more than that.
+  - Every release is logged with the secret names and the command line it was for, never a stored value. A value someone types into a command line does appear there, as it would in shell history.
+  - `--confirm` requires approval on the broker's terminal, with the dialog's rules: `a` allows those exact entries for the session (never in a protected environment), and after a no nothing is asked for a minute.
+
+#### Leak guards inside agent sessions (best effort)
+- **Reveal gate.** These commands refuse to run inside an agent session: `show`, `edit` and `run --no-mask`. `generate` stores the value and does not print it (in an agent session, or without a terminal unless `PAZZ_REVEAL=1`). Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.
+- **Protected environments.** Agents cannot select, read, run with or modify entries of protected environments (default `prod`, `production`, `live`), whether they come from `--env`, `PAZZ_ENV`, a directory default or an `@env` path, and `--allow-env` refuses them; a broker checks this again for each request's own vault, so an environment protected only in a vault it didn't know when it started is refused too. The exception is yours to make: `--allow-protected E` on `pazz claude`, `pazz codex`, `pazz container` (or with `--confirm` on `pazz broker`) opens E for that session only, forces approval of each release, and refuses every change to what is in it (`generate`, `tag`, `rm`, and `insert`, `request` or `import` with `-f`). A new entry (`insert`, `import`, `request`) is stored only after its own approval, one at a time, never for the session, and only where the name is free; the dialog names the environment and entry. An agent that supplies a value has seen it, so treat a production value added that way as exposed to the agent. Host-tagged secrets of an opened environment reach Claude Code as masked placeholders without a dialog; placeholders released by pazz's broker are approved like any other release. Only a human can change the list. A git vault keeps its own list in `.pazz-protected` (new vaults start with the defaults), covered by the trust pin: an environment it lists can't be unprotected on one machine, and a change to it from the remote applies only after `pazz trust`, the last trusted list counting until then. Your machine's list (`pazz env protect` without `--team`) adds to it. Protection keeps agents out; keeping a person out of an environment takes its own recipients (`pazz init -p @prod`). Shared values reach every environment that doesn't override them, so where a protected environment would inherit an entry (any project with `@prod` values), agents create, change and remove only environment values (`--env dev`), never shared ones.
+- **Scope confinement.** Paths must be in the current scope, a parent or a child. `ls /`, and removing or moving directories, are refused. Commands that change access rules or need a human are refused: `init`, `bind`, `unbind`, `scope`, `env set/unset/protect/unprotect`, `vault add/rm`, `trust`, `trust resign`, `tag --host`, `sync --prefer`, `history --restore`, `scan`, `autosync`, `broker`, `container`, `claude`, `codex`, `deploy add/rm`.
+- **Masked `run`.** The command's output is rewritten byte for byte, hiding each value, each line of a multi-line value, and their reversed, base64, URL-encoded, hex and JSON-escaped forms.
+- **Env-name denylist.** Secret names that would become variables like `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS` or `BASH_ENV` are never exported. Nor are proxy, CA-bundle and toolchain variables, or variables that make a tool load and run code: `YARN_YARN_PATH`, `PHPRC`, `AWS_CONFIG_FILE`, `LESSOPEN`, `SSH_ASKPASS`, `MAKEFLAGS` and others.
+- **PreToolUse hook.** In `pazz claude` and `pazz codex` sessions the hook runs for every tool call (under Codex, once you have trusted pazz's hooks in Codex) and blocks anything it can't read or parse. It:
+  - removes quoting before matching;
+  - refuses indirection: `$VAR` as the command, `eval`, `xargs`, `source`;
+  - refuses environment stripping: `env -i`, `env -u`, `unset` of a marker variable;
+  - refuses `pazz` subcommands outside an allow-list;
+  - refuses encoders after `pazz run`;
+  - refuses any path into the store, identity, config or socket.
+- **Untrusted text.** Names and metadata from the vault are printed with control characters replaced.
+
+**Every item in this section can be defeated by an agent that sets out to do so.** Use a sandboxed session or the broker for a real boundary.
+
+#### Store hygiene
+- **Names:** path components may not be empty, start with `.`, or contain `\`, `:` or NUL.
+- **Symlinks:** a symlink anywhere under the store is refused for both reads and writes.
+- **Writes:** each write goes to an exclusively created random temp file, which is then renamed into place.
+- **Size limits:** entries over 1 MiB and metadata over 64 KiB are refused. `generate` accepts lengths from 1 to 1024.
+- **External programs:** `git clone -- <url>` prevents option injection. All external programs run with argument vectors, never through a shell.
+
+## 5. Actor × outcome (current)
+
+| Actor | Holds | Does not hold |
+|---|---|---|
+| T1 sandboxed agent | vault, key, config, other scopes, protected envs (unless opened), tagged values (Claude: in Claude Code; others: in broker), sandbox widening without a dialog | values of allowed scopes via `pazz run`; exfiltration to allowed hosts; echo/store tricks on tagged hosts; other home-dir credentials (Claude sandbox) |
+| T2 plain agent | nothing against intent | everything in an unlocked vault (e.g. connect to unlock socket directly) |
+| T3 malicious repo | vault/scope/env choice (B1); git hooks/config writes from the sandbox (`launch.rs:557`) | settings reaching a direct run after the human accepts; project Claude/Codex config after the human confirms; brokered-run settings (unreviewed; *containers reviewed since PR #40*); naming a secret in `.pazz-needs` to steer `request` |
+| T4 injection | capped at T1 or T2 | as T1 or T2 |
+| T6 remote | integrity of synced states, trust files | availability; first clone without fingerprint; offline-machine rollback; metadata |
+| T7 teammate | folders it isn't a recipient of | if signer: any entry. Revoked recipient: old values (rotate) |
+| T8 deployed compromise | other folders, writes, post-`rm` decryption | its folder's values; tagged values only as placeholders (sidecar) but values in `deploy run`; rollback within token window (*format 2: within the signed-state window, 14 days by default, for a deployment without persisted state*) |
+| T9 other user | key, broker answers | macOS: a live placeholder token seen in `ps` usable on `pazz run`'s port for the run's lifetime |
+
+## 6. Plugin split: new boundaries
+
+The restructure introduces a boundary that does not exist today: **core ↔ plugin**. Today the only plugin-like boundary is the backend helper protocol (`backend.rs`, [backends.md](../backends.md)), whose answers already feed policy (host tags, private paths). The split MUST NOT widen what any actor in §2 can reach.
+
+### 6.1 Principles
+
+- P1. The core MUST be the only component that decides: caller class, scope, env, protected status, approval, release, audit. A plugin answer is **input**, never a verdict.
+- P2. A plugin MUST NOT receive anything it does not need for its one question. In particular it MUST NOT receive the age identity, the passphrase, other plugins' data, caller identity beyond what its question needs, or approval state.
+- P3. Plugin failure, timeout, malformed output, or an answer outside its schema MUST fail closed (error, never empty, never "untagged", never "not protected"). Current precedent: `backend.rs` treats a failing store as an error, never an empty vault (§4.1, Vaults in another store).
+- P4. Plugins SHOULD run out of process, with a versioned line-delimited JSON protocol (the helper protocol is the precedent). In-tree Rust plugins are still behind the same trait and the same data limits. See Open questions.
+- P5. Plugin processes MUST be started by the core outside any agent sandbox, with the broker's trimmed `PATH` (`broker.rs:209`) and an environment cleared to an allow-list.
+- P6. A plugin MUST NOT be selectable by anything in the project directory. Which plugins run is user config only (same rule as B1).
+- P7. The core MUST treat every string a plugin returns as untrusted text: validated as a pazz name/host where it is one, sanitised (`guard::clean`, `ops::dialog_text`) where it is shown.
+
+### 6.2 Per plugin kind
+
+| Kind | Narrow question it answers | Receives | MUST NOT receive / do | Trust level | Plugin-supplied policy input (must be bounded by core) |
+|---|---|---|---|---|---|
+| **Store** (age-git default, 1Password, Vault/OpenBao, helper) | list paths; get values; put/delete; get/put metadata; capabilities | paths inside the core-computed scope; values to write | the age identity of other stores; values of other stores; caller identity; whether a caller is an agent; approval outcomes. MUST NOT decide whether a write is allowed (today `backend.rs:403,425` does) | **trusted for confidentiality and integrity of what it stores** (T11) | **host tags** come from store metadata: whoever writes the store decides where a placeholder value is sent. `private_paths`/`private_env` (credentials to deny in sandboxes). `write`/`meta` caps |
+| **Sandbox** (claude-native, codex-native, nono, container) | given a deny-set, a socket, allowed hosts and grants, produce a launch config; report whether it can enforce them | the deny-set and allow-set the core computes; socket path; (claude-native) host-tagged values to hand to Claude Code as `mask` credentials | MUST NOT add paths, sockets, hosts beyond the core's sets; MUST NOT decide scope or env. MUST refuse to launch if it cannot enforce (`failIfUnavailable`) | trusted to translate faithfully; enforcement is the vendor's | none: a sandbox plugin MUST NOT feed back into policy. Exception today: claude-native hands **real tagged values** to Claude Code's process (`launch.rs:1019-1022`) — the vendor process becomes a holder of A1 |
+| **Injector** (env, http-placeholder, postgres) | given released entries, deliver them to one command (env vars; token + gateway; pg relay) | released values for one run (env); value + tagged host (placeholder/pg) in the broker process | MUST NOT choose which entries are released or for which host; MUST NOT dial a host other than the core-supplied tagged host; MUST NOT log values | runs in broker (placeholder/pg) or client (env); trusted with the values handed to it | none |
+| **Agent** (claude, codex, generic) | which flags/settings/files disable or widen the sandbox; where project config lives; env markers; instruction text | agent args; project dir path | MUST NOT receive values; MUST NOT decide what is refused — it lists candidates, core refuses | untrusted-ish (descriptive) | refusal lists (`launch.rs:166-230`), project-config locations (`launch.rs:232-420`). A missing entry widens the sandbox, so these lists are security-relevant and MUST be reviewed with the core |
+
+### 6.3 New threats from the split
+
+| Threat | Mitigation required |
+|---|---|
+| T5 store plugin exfiltrates values it reads | inherent for the store holding them; plugin MUST only be given paths in the requested scope, so a plugin for vault X never sees vault Y's values |
+| T5 store plugin returns host tags pointing at attacker host | documented trust (T11); core MUST validate hosts (`ops.rs:150`), and SHOULD require host tags on non-git stores to be pinned/confirmed by a human locally (Open question Q3) |
+| T5 store plugin omits a credential path from `private_paths` | sandbox leaves store credentials readable; core SHOULD add known defaults per built-in plugin, not trust the plugin alone |
+| T5 sandbox plugin weakens config | sandbox plugin output MUST be checked by core against the deny/allow sets where the format allows (e.g. parse generated Claude settings); e2e tests per plugin |
+| T5 agent plugin under-lists dangerous flags | refusal lists MUST be part of the audited core review even if they live in the plugin |
+| Plugin process reachable by T1 | plugin sockets/pipes MUST NOT be reachable from inside a sandbox; same peer checks as the unlock agent (`peer::sandboxed`) |
+| Plugin protocol confusion (oversized, slow, malformed) | caps and deadlines as broker (64 KiB request, 5 s) and frame caps as relay (1 MiB) |
+| Plugin supply chain (third-party helper) | user-installed only, by absolute path in user config; never auto-discovered from `PATH` or project |
+
+## 7. Invariants (MUST hold after restructure)
+
+1. An agent caller (any class except human) MUST NOT receive a secret value in any response. The only path to a value is the environment of the command `run` starts.
+2. Vault, scope, and environment MUST be derived from user config and the canonical cwd; nothing inside the project MAY select them.
+3. A protected environment MUST NOT be served to an agent unless the human opened it for that session, and then every release MUST be approved individually and no existing entry in it MAY be changed.
+4. Changes to recipients, signers, protected list, bindings, grants, host tags, backends, and deployments MUST require a human (core-verified, not env-marker-verified, where the caller is brokered).
+5. Approval prompts MUST be shown by a process outside the agent's sandbox, MUST show core-determined facts (names, env, scope) separately from agent-supplied text, and MUST fail closed on no answer.
+6. Every release and every agent write MUST be logged by name, never value.
+7. Plugin answers MUST NOT be able to turn a refusal into an allow.
+8. Masking MUST be described and treated as accident prevention, never as a boundary.
+
+## 8. Open questions
+
+- Q1. Out-of-process for all plugins, or in-tree trait plus out-of-process only for third-party? Cost: latency per `run` (store `get` already batched via `prefetch`).
+- Q2. Should the core authenticate plugin binaries (hash pin in config, like `settings.reviewed`)?
+- Q3. Host tags from non-git stores are store-controlled (T11). Pin them locally on first use and ask on change?
+- Q4. Plain agent (T2): keep env-marker guards in core, or move them to the agent plugin and declare T2 entirely out of the core's model?
+- Q5. Should grants expire (no-standing-access goal) or stay per-project until removed? *Decided and implemented (PR #45): 30 days by default; `--days N` or `--forever` by a human.*
+- Q6. Default `--for` for `deploy serve` and the container relay is "any uid". Keep, or require explicit opt-in? *Sidecar decided (PR #41): its own uid by default. The container relay stays open to the container.*
+- Q7. Brokered runs skip `pazz.toml` review. Should untagged values in brokered runs (containers, Codex, untagged keys) require reviewed settings too? *Containers: yes (PR #40). Session brokers: no, since tagged keys stay placeholders.*
+- Q8. claude-native puts real tagged values into Claude Code's process. Is the vendor process an acceptable holder of A1 in the spec, or should tagged keys always go through pazz's gateway?
+- Q9. Audit log integrity: same-uid writable today. Out of scope, or append-only/forwarded?
+- Q10. Session binding uses pid ancestry (`peer.rs:120`), not audit tokens. Is pid reuse within a session's lifetime in scope? *Fixed (PR #44): the peer is pinned by audit token (macOS) or pidfd (Linux) and the ancestry must still be about that process (`broker::handle`).*

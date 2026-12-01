@@ -315,79 +315,11 @@ fn a_store_cannot_send_a_tagged_secret_to_any_host() {
     }
 }
 
-/// A HashiCorp Vault KV v2 stand-in on loopback for the built-in client; its state is `<home>/kv.json`.
-struct KvStub(std::process::Child);
-
-impl Drop for KvStub {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn kv_stub(e: &Env) -> KvStub {
-    let script = r#"
-import json, os, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-state = sys.argv[1]
-def load():
-    return json.load(open(state)) if os.path.exists(state) else {}
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
-    def send(self, code, body):
-        b = json.dumps(body).encode()
-        self.send_response(code)
-        self.send_header("Content-Length", str(len(b)))
-        self.end_headers()
-        self.wfile.write(b)
-    def route(self):
-        parts = self.path.split("/", 4) + [""]
-        return parts[3], parts[4].rstrip("/")
-    def do_GET(self):
-        kind, p = self.route()
-        s = load()
-        if p not in s:
-            return self.send(404, {"errors": []})
-        if kind == "data":
-            return self.send(200, {"data": {"data": {"value": s[p]["value"]}}})
-        self.send(200, {"data": {"custom_metadata": s[p].get("cm")}})
-    def do_LIST(self):
-        keys = sorted(load())
-        self.send(200, {"data": {"keys": keys}}) if keys else self.send(404, {"errors": []})
-    def do_POST(self):
-        kind, p = self.route()
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        s = load()
-        if kind == "data":
-            s.setdefault(p, {})["value"] = body["data"]["value"]
-        else:
-            s.setdefault(p, {})["cm"] = body["custom_metadata"]
-        json.dump(s, open(state, "w"))
-        self.send(200, {})
-srv = HTTPServer(("127.0.0.1", 0), H)
-open(sys.argv[2] + ".tmp", "w").write(str(srv.server_port))
-os.rename(sys.argv[2] + ".tmp", sys.argv[2])
-srv.serve_forever()
-"#;
-    let port = e.home.join("kv.port");
-    let stub = KvStub(
-        std::process::Command::new("python3")
-            .args(["-c", script])
-            .arg(e.home.join("kv.json"))
-            .arg(&port)
-            .spawn()
-            .unwrap(),
-    );
-    wait_for(|| port.exists());
-    stub
-}
-
 #[test]
 fn the_built_in_vault_client_keeps_every_metadata_field() {
     let e = Env::new();
-    let _stub = kv_stub(&e);
+    let (_stub, port) = kv_stub(&e);
     fs::write(e.home.join(".vault-token"), "t").unwrap();
-    let port = fs::read_to_string(e.home.join("kv.port")).unwrap();
     let addr = format!("addr=http://127.0.0.1:{port}");
     e.ok(
         &["vault", "add", "team", "--backend", "vault", "--backend-arg", &addr],

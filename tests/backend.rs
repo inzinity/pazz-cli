@@ -339,3 +339,74 @@ fn the_built_in_vault_client_keeps_every_metadata_field() {
     assert!(before.contains("(reaches cdn.example.net)"), "{before}");
     assert_eq!(s["proj/app/api-key"]["cm"]["pazz_reach"], "cdn.example.net", "{s}");
 }
+
+#[test]
+fn a_helper_gets_the_base_environment_what_it_declares_and_what_you_add() {
+    let e = Env::new();
+    let seen = e.home.join("seen");
+    let h = e.home.join("pazz-backend-envtest");
+    fs::write(
+        &h,
+        format!(
+            "#!/bin/sh\nenv > {}\ncat >/dev/null\necho '{{\"version\":1,\"paths\":[],\"env\":[\"TEST_DECL_*\"]}}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&h, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let vars = [
+        ("TEST_DECL_ONE", "1"),
+        ("TEST_ADDED", "1"),
+        ("TEST_LATER", "1"),
+        ("TEST_OTHER", "1"),
+    ];
+    let o = e.raw_env(
+        &e.home,
+        &[
+            "vault",
+            "add",
+            "team",
+            "--backend",
+            h.to_str().unwrap(),
+            "--pass-env",
+            "TEST_ADDED",
+        ],
+        None,
+        &vars,
+    );
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert!(err.contains("base environment and TEST_ADDED, TEST_DECL_*"), "{err}");
+    let env = fs::read_to_string(&seen).unwrap();
+    for (v, passed) in [
+        ("TEST_DECL_ONE", true),
+        ("TEST_ADDED", true),
+        ("TEST_LATER", false),
+        ("TEST_OTHER", false),
+    ] {
+        assert_eq!(env.contains(&format!("{v}=1")), passed, "{v}: {env}");
+    }
+    assert!(env.contains("HOME="), "{env}");
+
+    let o = e.raw_env(
+        &e.home,
+        &["vault", "pin", "team", "--pass-env", "TEST_LATER"],
+        None,
+        &vars,
+    );
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        o.status.success() && err.contains("TEST_ADDED, TEST_DECL_*, TEST_LATER"),
+        "{err}"
+    );
+    fs::remove_file(&seen).unwrap();
+    let proj = e.dir("proj");
+    e.ok(&["bind", "team", proj.to_str().unwrap()], None);
+    let o = e.raw_env(&proj, &["ls"], None, &vars);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let env = fs::read_to_string(&seen).unwrap();
+    assert!(env.contains("TEST_LATER=1") && !env.contains("TEST_OTHER"), "{env}");
+
+    let r = e.run(&e.home, &["vault", "pin", "team", "--pass-env", "PAZZ_VAULT"], None);
+    assert!(!r.ok && r.err.contains("never reach a helper"), "{}", r.err);
+}

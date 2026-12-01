@@ -188,7 +188,7 @@ def main():
         if cfg["token_file"]:
             private.append(cfg["token_file"])
         json.dump({"version": 1, "write": cfg["write"], "meta": True,
-                   "private_paths": private, "private_env": ["HIMITSU_TOKEN"]}, sys.stdout)
+                   "private_paths": private, "env": ["HIMITSU_*"], "private_env": ["HIMITSU_TOKEN"]}, sys.stdout)
         return
     h = Himitsu(cfg)
     if op == "list":

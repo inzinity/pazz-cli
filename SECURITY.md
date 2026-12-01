@@ -199,7 +199,7 @@ What the manifest guarantees:
   - Release happens after manifest verification and the env-name denylist.
 - **Hardening:**
   - The broker never prompts for passphrases.
-  - Requests are capped at 64 KiB, with a 5-second total deadline and a write timeout.
+  - Requests are capped at 64 KiB, with a 5-second total deadline and a write timeout. Replies are capped at 1 MiB, as through a container's pipe: a larger one is refused with an error (and its placeholders revoked), and clients read no more than that.
   - Every release is logged with the secret names and the command line it was for, never a stored value. A value someone types into a command line does appear there, as it would in shell history.
   - `--confirm` requires approval on the broker's terminal.
 

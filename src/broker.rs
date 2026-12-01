@@ -390,6 +390,9 @@ pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<Z
 
 #[cfg(unix)]
 const MAX_REQUEST: usize = 64 << 10;
+/// What a client reads at most, as through a container's pipe: a broker refuses a larger reply.
+#[cfg(unix)]
+const MAX_RESPONSE: usize = 1 << 20;
 
 #[cfg(unix)]
 pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
@@ -427,8 +430,22 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         err: format!("{e:#}"),
         ..Default::default()
     });
-    let tokens: Vec<String> = resp.placeholders.iter().map(|p| p.token.clone()).collect();
+    let mut tokens: Vec<String> = resp.placeholders.iter().map(|p| p.token.clone()).collect();
     let mut out = Zeroizing::new(serde_json::to_string(&resp)?);
+    if out.len() >= MAX_RESPONSE {
+        if let Some(reg) = &policy.placeholders {
+            reg.revoke(&tokens);
+        }
+        tokens.clear();
+        out = Zeroizing::new(serde_json::to_string(&Resp {
+            ok: false,
+            err: format!(
+                "reply too large ({} bytes, limit {MAX_RESPONSE}); ask for fewer secrets (`pazz run --only`)",
+                out.len()
+            ),
+            ..Default::default()
+        })?);
+    }
     out.push('\n');
     let sent = conn.write_all(out.as_bytes());
     // placeholders live exactly as long as the run they were issued to: it keeps this connection
@@ -1240,7 +1257,10 @@ fn call_open(sock: &Path, req: &Req) -> Result<(Resp, UnixStream)> {
     // so a failed write still leaves that reason to read
     let sent = s.write_all(line.as_bytes());
     let mut buf = Zeroizing::new(String::new());
-    let _ = BufReader::new(&s).read_line(&mut buf);
+    let _ = BufReader::new((&s).take(MAX_RESPONSE as u64)).read_line(&mut buf);
+    if buf.len() >= MAX_RESPONSE {
+        bail!("the pazz broker's answer is too large");
+    }
     let r: Resp = match serde_json::from_str(&buf) {
         Ok(r) => r,
         Err(e) => {

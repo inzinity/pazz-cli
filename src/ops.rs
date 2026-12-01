@@ -1,6 +1,7 @@
 use crate::ctx::Ctx;
 use crate::{guard, store, vault};
 use anyhow::{Result, bail};
+use pazz_core::policy;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
@@ -11,7 +12,7 @@ pub fn ls(cx: &Ctx, path: Option<String>) -> Result<()> {
         Some("/") => String::new(),
         Some(p) => store::target_dir(cx, p)?,
     };
-    if cx.caller.is_agent() && !store::within_scope(&prefix) {
+    if !policy::may_list(cx.caller, &store::scope_prefix(), &prefix) {
         bail!("agents can only list this scope and below; run `pazz ls` without a path");
     }
     // a vault that can't be verified must say so, not list as empty
@@ -85,7 +86,7 @@ pub fn confirm(q: &str) -> Result<bool> {
 /// even with store-absolute `/paths`. Humans are unrestricted.
 pub fn scoped(cx: &Ctx, path: String) -> Result<String> {
     crate::envs::check_agent_path(cx, &path)?;
-    if cx.caller.is_agent() && !store::is_visible(&path) {
+    if !policy::reach(cx.caller, &store::scope_prefix(), &path) {
         bail!(
             "{} is outside this directory's scope; agents can only reach secrets of this scope, its parents and its children",
             pazz_core::clean(&path)

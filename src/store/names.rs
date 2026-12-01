@@ -129,40 +129,17 @@ pub fn check_scope_name(n: &str) -> Result<()> {
     pazz_core::check_name(n)
 }
 
-/// `prefix` is the current scope or below it.
-pub fn within_scope(prefix: &str) -> bool {
-    let scope = scope_prefix();
-    scope.is_empty() || prefix == scope || prefix.starts_with(&format!("{scope}/"))
-}
-
-pub fn is_visible(path: &str) -> bool {
-    visible_depth(path).is_some()
-}
-
-pub(super) fn visible_depth(path: &str) -> Option<usize> {
-    // Visible = in an ancestor scope (inherited) or below the current scope.
-    let scope = scope_prefix();
-    let dir = path.rsplit_once('/').map_or("", |x| x.0);
-    let under = |a: &str, b: &str| a.is_empty() || b == a || b.starts_with(&format!("{a}/"));
-    if under(dir, &scope) {
-        Some(dir.len())
-    } else if under(&scope, dir) {
-        Some(scope.len())
-    } else {
-        None
-    }
-}
-
 /// Exact name (walking up scopes) first, then keyword lookup among visible secrets.
 pub fn resolve_any(cx: &Ctx, query: &str) -> Result<String> {
     if let Ok(p) = resolve(cx, query) {
         return Ok(p);
     }
     let q = query.to_lowercase();
+    let scope = scope_prefix();
     let mut hits: Vec<(usize, String)> = all_secrets(cx, "")
         .into_iter()
         .filter(|p| read_meta(cx, p).keywords.contains(&q))
-        .filter_map(|p| visible_depth(&p).map(|d| (d, p)))
+        .filter_map(|p| pazz_core::policy::nearness(&scope, &p).map(|d| (d, p)))
         .collect();
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));
     match hits.as_slice() {

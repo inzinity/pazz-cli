@@ -162,7 +162,9 @@ pub fn run_with_secrets(cx: &Ctx, cmd: &[String], mask: bool, only: &[String]) -
             "cannot read the vault ({e}); inside an agent sandbox pazz works through the session's broker (PAZZ_BROKER)"
         );
     }
-    let all = scope_entries(cx, &store::scope_prefix(), "")?;
+    // a direct run takes every level up to the vault root (core-policy RT4)
+    let scope = store::scope_prefix();
+    let all = scope_entries(cx, &scope, pazz_core::policy::floor(cx.caller, &scope, false))?;
     if only.is_empty() {
         crate::needs::warn(&all.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
     }

@@ -314,6 +314,7 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
         quiet_until: Default::default(),
         include_parents: false,
         envs: envs.clone(),
+        opened: o.allow_protected.clone(),
         no_hosted: false,
         held: None,
         // the relay carries one line per request, not a stream: tagged secrets go in as values

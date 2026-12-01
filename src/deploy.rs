@@ -467,6 +467,7 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
         quiet_until: Default::default(),
         include_parents: false,
         envs: Vec::new(),
+        opened: Vec::new(),
         no_hosted: false,
         held: None,
         session: None,

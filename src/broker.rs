@@ -94,6 +94,9 @@ pub struct Policy {
     pub include_parents: bool,
     /// Environments the agent may ask for; none means shared values only.
     pub envs: Vec<String>,
+    /// Of those, the protected ones a person opened for this broker (`--allow-protected`): every
+    /// release and new entry is approved, and nothing in them changes.
+    pub opened: Vec<String>,
     /// Withhold secrets tagged with hosts: the agent's sandbox proxy injects them instead.
     pub no_hosted: bool,
     /// In a `pazz claude` session, the host-tagged entries Claude Code's proxy holds: those are
@@ -209,13 +212,17 @@ pub fn serve(o: Options) -> Result<()> {
     if !o.allow_protected.is_empty() && o.confirm == Confirm::Off {
         bail!("--allow-protected needs --confirm: every release of a protected environment is approved");
     }
+    // the rule every request is checked by, for the environments known protected now; the same for
+    // every brokered caller, as it depends only on what this broker serves
+    let served: Vec<String> = o.allow_env.iter().chain(&o.allow_protected).cloned().collect();
     for e in &o.allow_env {
         pazz_core::check_env(e)?;
-        if protected.contains(e) && !o.allow_protected.contains(e) {
-            bail!(
-                "{e} is a protected environment; agents never get it (`--allow-protected {e}` for one session, or `pazz env unprotect {e}`)"
-            );
-        }
+        pazz_core::policy::check_env(
+            Caller::BrokerClient,
+            e,
+            protected.contains(e),
+            Some((&served, &o.allow_protected)),
+        )?;
     }
     if o.users.is_empty() || o.allow.is_empty() {
         bail!("give the agent's account with --for and at least one directory with --allow");
@@ -236,7 +243,8 @@ pub fn serve(o: Options) -> Result<()> {
         quiet_until: Default::default(),
         include_parents: o.include_parents,
         // a protected environment opened for this broker is one it serves, as in `pazz claude`
-        envs: o.allow_env.iter().chain(&o.allow_protected).cloned().collect(),
+        envs: served,
+        opened: o.allow_protected.clone(),
         no_hosted: o.no_hosted,
         held: o.held,
         session: o.session,
@@ -541,24 +549,22 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         None => p.to_path_buf(),
     };
     let v = vault::resolve_at(policy.vault.as_deref(), false, &project_of(&cwd))?;
-    // only environments explicitly allowed on the broker; directory defaults are ignored here
-    if let Some(e) = &req.env
-        && !policy.envs.contains(e)
-    {
-        bail!("environment {e:?} is not allowed by this broker");
-    }
+    // only environments allowed on the broker; directory defaults are ignored here
     let cx = &Ctx::for_caller(policy.caller(), v, req.env.clone());
     // a protected environment opened to this session (`--allow-protected`) is for running with. It
     // may gain new entries the user approves one by one, so credentials can get into it, but nothing
-    // in it is replaced or removed: that would let an agent quietly redirect production
-    let protected_env = cx.env.clone().filter(|e| crate::envs::is_protected(Some(cx), e));
-    // the start-up check knew only the vault resolved there, if any; a request's vault may protect
-    // more. `--allow-protected` forces approval on, so without it this one came in by `--allow-env`
-    if let Some(e) = &protected_env
-        && policy.confirm == Confirm::Off
-    {
-        bail!("environment {e:?} is protected in this vault; agents get it only with `--allow-protected {e}`");
-    }
+    // in it is replaced or removed: that would let an agent quietly redirect production. Checked
+    // against this request's vault: the start-up check knew only the vault resolved there, if any
+    let protected_env = match &cx.env {
+        Some(e) => pazz_core::policy::check_env(
+            cx.caller,
+            e,
+            crate::envs::is_protected(Some(cx), e),
+            Some((&policy.envs, &policy.opened)),
+        )?
+        .then(|| e.clone()),
+        None => None,
+    };
     if let Some(e) = &protected_env
         && (matches!(req.op.as_str(), "generate" | "tag" | "rm")
             || (matches!(req.op.as_str(), "insert" | "request") && req.force))
@@ -589,14 +595,10 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
             pazz_core::clean(&served)
         );
     }
-    let floor = if policy.include_parents {
-        String::new()
-    } else {
-        served.clone()
-    };
+    let floor = pazz_core::policy::floor(cx.caller, &served, policy.include_parents);
     match req.op.as_str() {
         "env" => {
-            let all = runner::scope_entries(cx, &scope, &floor)?;
+            let all = runner::scope_entries(cx, &scope, floor)?;
             store::prefetch_meta(cx, &all.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
             let entries = runner::select(all, &req.only)?;
             let names: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
@@ -630,7 +632,7 @@ pub fn answer(who: &str, req: Req, policy: &Policy) -> Result<Resp> {
         }
         // the variables `env` would release, without values: for `pazz needs`
         "names" => {
-            let all = runner::scope_entries(cx, &scope, &floor)?;
+            let all = runner::scope_entries(cx, &scope, floor)?;
             Ok(Resp {
                 ok: true,
                 names: all
@@ -1381,6 +1383,7 @@ mod tests {
             quiet_until: Default::default(),
             include_parents: false,
             envs: Vec::new(),
+            opened: Vec::new(),
             no_hosted: false,
             held: None,
             session: None,

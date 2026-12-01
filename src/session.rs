@@ -3,6 +3,7 @@
 use crate::ctx::Ctx;
 use crate::{envs, store, vault};
 use anyhow::{Result, bail};
+use pazz_core::{Caller, policy};
 use std::path::Path;
 
 pub(crate) fn home_relative(p: &Path) -> String {
@@ -48,9 +49,8 @@ pub(crate) fn allowed_envs(cx: &Ctx, explicit: &[String]) -> Result<Vec<String>>
     if !explicit.is_empty() {
         for e in explicit {
             pazz_core::check_env(e)?;
-            if protected.contains(e) {
-                bail!("{e} is a protected environment; agents never get it (`pazz env ls` shows who protects it)");
-            }
+            // `--allow-env` opens nothing: protected ones come only by `--allow-protected`
+            policy::check_env(Caller::Session, e, protected.contains(e), Some((explicit, &[])))?;
         }
         return Ok(explicit.to_vec());
     }

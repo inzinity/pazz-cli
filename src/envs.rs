@@ -6,6 +6,7 @@
 use crate::ctx::Ctx;
 use crate::vault;
 use anyhow::{Result, bail};
+use pazz_core::policy;
 use std::path::Path;
 
 const DEFAULT_PROTECTED: &[&str] = &["prod", "production", "live"];
@@ -62,9 +63,8 @@ pub fn select(cx: Option<&Ctx>, explicit: Option<&str>, dir: &Path) -> Result<Op
     };
     if let Some(e) = &e {
         pazz_core::check_env(e)?;
-        if crate::ctx::caller().is_agent() && is_protected(cx, e) {
-            bail!("environment {e:?} is protected from agents; ask the user (or use the broker with --allow-env)");
-        }
+        let caller = cx.map_or_else(crate::ctx::caller, |c| c.caller);
+        policy::check_env(caller, e, is_protected(cx, e), None)?;
     }
     Ok(e)
 }
@@ -133,14 +133,8 @@ fn protected_heir(cx: &Ctx, path: &str) -> Result<Option<String>> {
 
 /// Agents may not touch entries of protected environments, by any path.
 pub fn check_agent_path(cx: &Ctx, path: &str) -> Result<()> {
-    if cx.caller.is_agent()
-        && let Some(e) = pazz_core::env_of(path)
-        && is_protected(Some(cx), e)
-    {
-        bail!(
-            "{} belongs to protected environment {e:?}; agents cannot use it",
-            pazz_core::clean(path)
-        );
+    if let Some(e) = pazz_core::env_of(path) {
+        policy::check_env(cx.caller, e, is_protected(Some(cx), e), None)?;
     }
     Ok(())
 }

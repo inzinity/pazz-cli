@@ -352,12 +352,15 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Status) => status(),
-        Some(Cmd::Needs) => needs::report(
-            &runner::scope_entries(cx(), &store::scope_prefix(), "")?
-                .into_iter()
-                .map(|(k, _)| k)
-                .collect::<Vec<_>>(),
-        ),
+        Some(Cmd::Needs) => {
+            let scope = store::scope_prefix();
+            needs::report(
+                &runner::scope_entries(cx(), &scope, policy::floor(cx().caller, &scope, false))?
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect::<Vec<_>>(),
+            )
+        }
         Some(Cmd::Doctor) => doctor::doctor(cx()),
         Some(Cmd::Vault { cmd }) => vault_cmd(cmd),
         Some(Cmd::Bind { vault: name, path }) => {
@@ -393,9 +396,10 @@ fn run() -> Result<()> {
         Some(Cmd::Show { name }) => show(cx(), &name),
         Some(Cmd::Find { pattern }) => {
             manifest::load(cx())?;
+            let scope = store::scope_prefix();
             for s in store::all_secrets(cx(), "")
                 .into_iter()
-                .filter(|s| !cx().caller.is_agent() || store::is_visible(s))
+                .filter(|s| policy::reach(cx().caller, &scope, s))
                 .filter(|s| store::matches(cx(), s, &pattern))
             {
                 println!("{}{}", pazz_core::clean(&s), describe(cx(), &s));

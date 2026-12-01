@@ -3,6 +3,7 @@
 use super::gateway::{copy_body, parse_head};
 use super::http::tcp_connect;
 use super::*;
+use pazz_core::Placeholder;
 
 /// What `pazz run` serves its command for placeholders: the base-URL port, which is also an
 /// HTTPS proxy, the CA bundle that makes the command trust this run's own CA for tagged hosts, and
@@ -150,7 +151,7 @@ pub(super) fn same_user(conn: &TcpStream) -> bool {
 /// The broker's side of one placeholder request, accepted and ready for the HTTP bytes.
 pub(super) fn open_broker(sock: &Path, op: &str) -> Result<UnixStream> {
     let mut b = UnixStream::connect(sock)?;
-    let req = broker::Req {
+    let req = pazz_core::Req {
         op: op.into(),
         cwd: std::env::current_dir()?,
         ..Default::default()
@@ -165,7 +166,7 @@ pub(super) fn open_broker(sock: &Path, op: &str) -> Result<UnixStream> {
             bail!("broker answer too long");
         }
     }
-    let r: broker::Resp = serde_json::from_slice(&line).context("no answer from the pazz broker")?;
+    let r: pazz_core::Resp = serde_json::from_slice(&line).context("no answer from the pazz broker")?;
     if !r.ok {
         bail!("broker: {}", r.err);
     }

@@ -10,13 +10,6 @@ use std::path::Path;
 
 const DEFAULT_PROTECTED: &[&str] = &["prod", "production", "live"];
 
-pub fn validate(e: &str) -> Result<()> {
-    if e == "none" {
-        bail!("`none` means shared values only; it can't name an environment");
-    }
-    crate::vault::check_name(e, "environment", 32)
-}
-
 /// Yours (the defaults, or what you set with `pazz env protect`) and, once a vault is selected, the
 /// vault's own list, which binds everyone who uses it.
 pub fn protected(cfg: &vault::Config, cx: Option<&Ctx>) -> Vec<String> {
@@ -68,17 +61,12 @@ pub fn select(cx: Option<&Ctx>, explicit: Option<&str>, dir: &Path) -> Result<Op
         None => default_for(&vault::load()?, dir),
     };
     if let Some(e) = &e {
-        validate(e)?;
+        pazz_core::check_env(e)?;
         if guard::agent_session() && is_protected(cx, e) {
             bail!("environment {e:?} is protected from agents; ask the user (or use the broker with --allow-env)");
         }
     }
     Ok(e)
-}
-
-/// The environment a store path belongs to, if any.
-pub fn of_path(path: &str) -> Option<&str> {
-    path.split('/').find_map(|c| c.strip_prefix('@'))
 }
 
 /// Shared values reach every environment that doesn't override them, protected ones included. So an
@@ -88,7 +76,7 @@ pub fn check_shared_write(cx: &Ctx, path: &str) -> Result<()> {
     if let Some(e) = protected_heir(cx, path)? {
         bail!(
             "{} is shared, so protected environment {e:?} would use it too; agents change only environment values here (e.g. --env dev), or ask the user",
-            guard::clean(path)
+            pazz_core::clean(path)
         );
     }
     Ok(())
@@ -106,11 +94,11 @@ pub fn confirm_shared_write(cx: &Ctx, path: &str) -> Result<()> {
     };
     if !crate::ops::confirm(&format!(
         "{} is shared: agents and every environment, {e} included, will use it. A credential that can reach {e} belongs in @{e} (--env {e}). Store it shared?",
-        guard::clean(path)
+        pazz_core::clean(path)
     ))? {
         bail!(
             "not stored: {} would be shared with agents and every environment; use --env <env> for one environment, or --env none to store it shared",
-            guard::clean(path)
+            pazz_core::clean(path)
         );
     }
     Ok(())
@@ -118,7 +106,7 @@ pub fn confirm_shared_write(cx: &Ctx, path: &str) -> Result<()> {
 
 /// A protected environment that would inherit the shared entry `path`, if any.
 fn protected_heir(cx: &Ctx, path: &str) -> Result<Option<String>> {
-    if of_path(path).is_some() {
+    if pazz_core::env_of(path).is_some() {
         return Ok(None);
     }
     let dir = path.rsplit_once('/').map_or("", |x| x.0);
@@ -146,12 +134,12 @@ fn protected_heir(cx: &Ctx, path: &str) -> Result<Option<String>> {
 /// Agents may not touch entries of protected environments, by any path.
 pub fn check_agent_path(cx: &Ctx, path: &str) -> Result<()> {
     if guard::agent_session()
-        && let Some(e) = of_path(path)
+        && let Some(e) = pazz_core::env_of(path)
         && is_protected(Some(cx), e)
     {
         bail!(
             "{} belongs to protected environment {e:?}; agents cannot use it",
-            guard::clean(path)
+            pazz_core::clean(path)
         );
     }
     Ok(())

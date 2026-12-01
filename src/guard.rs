@@ -345,15 +345,6 @@ pub fn check_text(text: &str) -> Option<String> {
     None
 }
 
-/// Strips terminal control characters from text that came from the store (names, metadata), which a
-/// hostile remote could otherwise use to inject escape sequences or fake output into a transcript.
-pub fn clean(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .take(300)
-        .collect()
-}
-
 /// Secret names become env var names in `pazz run`; refuse names that change how programs run,
 /// where they connect, or which certificates they trust.
 pub fn env_allowed(name: &str) -> bool {

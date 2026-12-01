@@ -75,7 +75,7 @@ pub fn commit(cx: &Ctx, msg: &str) {
             Ok(o) if o.status.success() => {}
             Ok(o) => eprintln!(
                 "pazz: the change is saved but git could not commit it ({}); `pazz sync` will commit it, or see `pazz git status`",
-                crate::guard::clean(String::from_utf8_lossy(&o.stderr).trim())
+                pazz_core::clean(String::from_utf8_lossy(&o.stderr).trim())
             ),
             Err(e) => eprintln!("pazz: the change is saved but git could not commit it ({e})"),
         }

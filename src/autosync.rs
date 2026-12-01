@@ -32,7 +32,7 @@ fn pazz_path() -> Result<PathBuf> {
 fn systemd_path(p: &std::path::Path) -> Result<String> {
     let s = p.display().to_string();
     if s.chars().any(char::is_control) {
-        bail!("{} can't be used in a systemd unit", guard::clean(&s));
+        bail!("{} can't be used in a systemd unit", pazz_core::clean(&s));
     }
     Ok(s.replace('\\', "\\\\")
         .replace('"', "\\\"")
@@ -60,7 +60,7 @@ fn run(cmd: &str, args: &[&str]) -> Result<()> {
         bail!(
             "{cmd} {}: {}",
             args.join(" "),
-            guard::clean(String::from_utf8_lossy(&o.stderr).trim())
+            pazz_core::clean(String::from_utf8_lossy(&o.stderr).trim())
         );
     }
     Ok(())
@@ -165,7 +165,7 @@ pub fn status() -> Result<()> {
     if let Ok(text) = std::fs::read_to_string(log_path()) {
         let lines: Vec<&str> = text.lines().collect();
         for l in &lines[lines.len().saturating_sub(15)..] {
-            println!("  {}", guard::clean(l));
+            println!("  {}", pazz_core::clean(l));
         }
     }
     Ok(())
@@ -178,18 +178,18 @@ pub fn last_problem() -> Option<String> {
         return Some("it hasn't run yet".into());
     };
     let last_run = text.rsplit("[pazz autosync] ").next()?;
-    let ran = last_run.get(..10).and_then(crate::store::parse_date);
-    if ran.is_none_or(|d| crate::store::today() - d > 1) {
+    let ran = last_run.get(..10).and_then(pazz_core::parse_date);
+    if ran.is_none_or(|d| pazz_core::today() - d > 1) {
         return Some(format!(
             "no run since {}",
-            guard::clean(last_run.get(..16).unwrap_or("?"))
+            pazz_core::clean(last_run.get(..16).unwrap_or("?"))
         ));
     }
     // pazz's own error line, not a secret whose name happens to contain the words
     last_run
         .lines()
         .any(|l| l.starts_with("pazz: sync failed"))
-        .then(|| guard::clean(&last_run.lines().skip(1).collect::<Vec<_>>().join("; ")))
+        .then(|| pazz_core::clean(&last_run.lines().skip(1).collect::<Vec<_>>().join("; ")))
 }
 
 /// Keeps the log from growing without end: past 1 MiB, only its last quarter is kept.

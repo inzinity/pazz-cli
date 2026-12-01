@@ -7,7 +7,7 @@
 //! days unless the person chose another lifetime; an expired one is not applied, so the agent asks again.
 use crate::cli::{AllowCmd, Lifetime};
 use crate::vault::{self, Config, Grant};
-use crate::{guard, ops, store};
+use crate::{guard, ops};
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -133,12 +133,12 @@ pub fn describe(g: &Grant) -> String {
 fn expiry(lifetime: Option<&Lifetime>) -> String {
     match lifetime {
         Some(l) if l.forever => NEVER.into(),
-        _ => store::date_string(store::today() + lifetime.and_then(|l| l.days).map_or(DAYS, i64::from)),
+        _ => pazz_core::date_string(pazz_core::today() + lifetime.and_then(|l| l.days).map_or(DAYS, i64::from)),
     }
 }
 
 fn expired(g: &Grant) -> bool {
-    store::parse_date(&g.expires).is_some_and(|d| d < store::today())
+    pazz_core::parse_date(&g.expires).is_some_and(|d| d < pazz_core::today())
 }
 
 /// The config, with grants made before expiry existed given the default lifetime from now: they keep

@@ -32,9 +32,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # fast-kdf: a cheap scrypt work factor, for tests only
-      - run: cargo test --locked --features fast-kdf
+      - run: cargo test --workspace --locked --features fast-kdf
         env:
           PAZZ_TEST_CODEX: "1"
       - run: cargo test --locked --bin pazz release_builds_use_the_full_work_factor

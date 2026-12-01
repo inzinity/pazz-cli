@@ -25,7 +25,7 @@ pub(crate) fn project_scope(project: &Path) -> Result<String> {
             project.display()
         );
     }
-    if envs::of_path(&scope).is_some() {
+    if pazz_core::env_of(&scope).is_some() {
         bail!("start from the project directory, not from inside an @environment directory");
     }
     Ok(scope)
@@ -34,7 +34,7 @@ pub(crate) fn project_scope(project: &Path) -> Result<String> {
 /// `--allow-protected`: environments that are protected, opened for one session or container.
 pub(crate) fn check_protected(cx: &Ctx, names: &[String]) -> Result<()> {
     for e in names {
-        envs::validate(e)?;
+        pazz_core::check_env(e)?;
         if !envs::is_protected(Some(cx), e) {
             bail!("{e} isn't protected; use --allow-env {e}");
         }
@@ -47,7 +47,7 @@ pub(crate) fn allowed_envs(cx: &Ctx, explicit: &[String]) -> Result<Vec<String>>
     let protected = envs::protected(&vault::load()?, Some(cx));
     if !explicit.is_empty() {
         for e in explicit {
-            envs::validate(e)?;
+            pazz_core::check_env(e)?;
             if protected.contains(e) {
                 bail!("{e} is a protected environment; agents never get it (`pazz env ls` shows who protects it)");
             }
@@ -56,7 +56,7 @@ pub(crate) fn allowed_envs(cx: &Ctx, explicit: &[String]) -> Result<Vec<String>>
     }
     let mut out: Vec<String> = Vec::new();
     for p in store::all_secrets(cx, "") {
-        if let Some(e) = envs::of_path(&p)
+        if let Some(e) = pazz_core::env_of(&p)
             && !protected.iter().any(|x| x == e)
             && !out.iter().any(|x| x == e)
         {

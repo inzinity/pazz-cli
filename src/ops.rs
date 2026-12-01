@@ -89,7 +89,7 @@ pub fn scoped(cx: &Ctx, path: String) -> Result<String> {
     if guard::agent_session() && !store::is_visible(&path) {
         bail!(
             "{} is outside this directory's scope; agents can only reach secrets of this scope, its parents and its children",
-            guard::clean(&path)
+            pazz_core::clean(&path)
         );
     }
     Ok(path)
@@ -99,22 +99,22 @@ pub fn describe(cx: &Ctx, path: &str) -> String {
     let m = store::read_meta(cx, path);
     let mut out = String::new();
     if !m.keywords.is_empty() {
-        out += &format!("  [{}]", guard::clean(&m.keywords.join(", ")));
+        out += &format!("  [{}]", pazz_core::clean(&m.keywords.join(", ")));
     }
     if !m.description.is_empty() {
-        out += &format!("  {}", guard::clean(&m.description));
+        out += &format!("  {}", pazz_core::clean(&m.description));
     }
     if !m.hosts.is_empty() {
-        out += &format!("  (sent to {})", guard::clean(&m.hosts.join(", ")));
+        out += &format!("  (sent to {})", pazz_core::clean(&m.hosts.join(", ")));
     }
     if !m.reach.is_empty() {
-        out += &format!("  (reaches {})", guard::clean(&m.reach.join(", ")));
+        out += &format!("  (reaches {})", pazz_core::clean(&m.reach.join(", ")));
     }
     if !m.expires.is_empty() {
-        out += &format!("  (expires {})", guard::clean(&m.expires));
+        out += &format!("  (expires {})", pazz_core::clean(&m.expires));
     }
     if !m.exposed.is_empty() {
-        out += &format!("  (EXPOSED: {})", guard::clean(&m.exposed));
+        out += &format!("  (EXPOSED: {})", pazz_core::clean(&m.exposed));
     }
     out
 }
@@ -142,7 +142,7 @@ pub fn apply_meta(
     }
     check_meta(keywords, description.as_deref(), value)?;
     let mut m = store::try_read_meta(cx, path)?;
-    for k in store::split_keywords(keywords) {
+    for k in pazz_core::split_keywords(keywords) {
         if !m.keywords.contains(&k) {
             m.keywords.push(k);
         }
@@ -154,24 +154,6 @@ pub fn apply_meta(
 }
 
 /// A hostname, optionally with a leading `*.` wildcard.
-pub fn check_host(h: &str) -> Result<()> {
-    let name = h.strip_prefix("*.").unwrap_or(h);
-    if name.is_empty()
-        || name.len() > 253
-        || !name.contains('.')
-        || name.starts_with(['.', '-'])
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
-    {
-        bail!(
-            "{} is not a hostname (lowercase, like api.example.com or *.example.com)",
-            guard::clean(h)
-        );
-    }
-    Ok(())
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn tag(
     cx: &Ctx,
@@ -188,9 +170,9 @@ pub fn tag(
     // validate everything before writing, so a refused tag changes nothing
     if let Some(d) = &expires
         && d != "none"
-        && store::parse_date(d).is_none()
+        && pazz_core::parse_date(d).is_none()
     {
-        bail!("{} is not a date (YYYY-MM-DD)", guard::clean(d));
+        bail!("{} is not a date (YYYY-MM-DD)", pazz_core::clean(d));
     }
     if let Some(w) = &exposed {
         check_meta(&[], Some(w), None)?;
@@ -199,7 +181,7 @@ pub fn tag(
         // where a masked secret may be sent is an access decision
         guard::require_human("tag --host")?;
         for h in hosts {
-            check_host(h)?;
+            pazz_core::check_host(h)?;
         }
     }
     let mut m = store::try_read_meta(cx, &p)?;
@@ -210,7 +192,7 @@ pub fn tag(
             bail!("this vault's backend keeps no reach hosts");
         }
         for h in reach {
-            check_host(h)?;
+            pazz_core::check_host(h)?;
         }
         // reach extends a host-tagged secret's network; on its own it would do nothing, silently
         if !remove && hosts.is_empty() && m.hosts.is_empty() {
@@ -231,10 +213,10 @@ pub fn tag(
         m.expires = if d == "none" { String::new() } else { d };
     }
     if let Some(w) = exposed {
-        m.exposed = format!("{}: {}", store::date_string(store::today()), w);
+        m.exposed = format!("{}: {}", pazz_core::date_string(pazz_core::today()), w);
     }
     if remove {
-        let drop = store::split_keywords(keywords);
+        let drop = pazz_core::split_keywords(keywords);
         m.keywords.retain(|k| !drop.contains(k));
         m.hosts.retain(|h| !hosts.contains(h));
         m.reach.retain(|h| !reach.contains(h));
@@ -242,7 +224,7 @@ pub fn tag(
             m.reach.clear();
         }
     } else {
-        for k in store::split_keywords(keywords) {
+        for k in pazz_core::split_keywords(keywords) {
             if !m.keywords.contains(&k) {
                 m.keywords.push(k);
             }
@@ -319,15 +301,15 @@ pub fn host_hint(cx: &Ctx, t: &str, v: &str) -> Option<String> {
     if v.trim().starts_with("AKIA") || v.trim().starts_with("ASIA") {
         return Some(format!(
             "{} looks like an AWS access key; tag it and its secret key with the AWS hosts you call (`pazz tag {} --host s3.amazonaws.com`) and Claude Code sessions get placeholders it re-signs with",
-            guard::clean(t),
-            guard::clean(t),
+            pazz_core::clean(t),
+            pazz_core::clean(t),
         ));
     }
     let (_, who, host) = KNOWN_KEYS.iter().find(|(p, _, _)| v.trim().starts_with(p))?;
     Some(format!(
         "{} looks like a {who} key; `pazz tag {} --host {host}` gives agents only a placeholder that works with {host}",
-        guard::clean(t),
-        guard::clean(t),
+        pazz_core::clean(t),
+        pazz_core::clean(t),
     ))
 }
 
@@ -405,7 +387,7 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
     let unavailable = || {
         anyhow::anyhow!(
             "no desktop to ask on; ask the user to run `pazz insert {}` in their terminal",
-            guard::clean(path)
+            pazz_core::clean(path)
         )
     };
     // the message travels as an argument, never as script text, so a name can't inject AppleScript
@@ -757,9 +739,9 @@ fn here(cx: &Ctx, name: &str) -> Result<String> {
     {
         bail!(
             "{} isn't in this scope; the one in use here is {}, which other directories may share. To change it, name it: /{}",
-            guard::clean(name),
-            guard::clean(&found),
-            guard::clean(&found)
+            pazz_core::clean(name),
+            pazz_core::clean(&found),
+            pazz_core::clean(&found)
         );
     }
     Ok(t)
@@ -807,10 +789,10 @@ pub fn split_spec(s: &str) -> (Option<vault::Vault>, String) {
 fn check_destinations<'a>(cx: &Ctx, pairs: impl Iterator<Item = (&'a str, &'a str)>, force: bool) -> Result<()> {
     for (s, d) in pairs {
         if s == d {
-            bail!("{} is already there", guard::clean(d));
+            bail!("{} is already there", pazz_core::clean(d));
         }
         if !force && store::exists(cx, d) {
-            bail!("{} exists (use -f to replace it)", guard::clean(d));
+            bail!("{} exists (use -f to replace it)", pazz_core::clean(d));
         }
     }
     Ok(())
@@ -845,7 +827,7 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
     } else {
         store::resolve(cx, &from_p).unwrap_or(store::target(cx, &from_p)?)
     };
-    let mut items: Vec<(String, Zeroizing<Vec<u8>>, store::Meta)> = Vec::new();
+    let mut items: Vec<(String, Zeroizing<Vec<u8>>, pazz_core::Meta)> = Vec::new();
     if store::exists(cx, &src) {
         items.push((String::new(), store::read(cx, &src)?, store::try_read_meta(cx, &src)?));
     } else if store::is_dir(cx, &src) {

@@ -79,11 +79,11 @@ pub fn scan(cx: &Ctx, o: Opts) -> Result<()> {
         let v = match runner::value(cx, &s) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("[pazz] not scanning for {}: {e:#}", guard::clean(&s));
+                eprintln!("[pazz] not scanning for {}: {e:#}", pazz_core::clean(&s));
                 continue;
             }
         };
-        let finders: Vec<Finder<'static>> = runner::mask_needles(std::iter::once(v.as_str()))
+        let finders: Vec<Finder<'static>> = pazz_core::mask_needles(std::iter::once(v.as_str()))
             .into_iter()
             .filter(|n| n.len() >= MIN_LEN)
             .map(|n| Finder::new(&n).into_owned())
@@ -152,7 +152,7 @@ pub fn scan(cx: &Ctx, o: Opts) -> Result<()> {
         }
         if !found.is_empty() {
             hits += 1;
-            println!("{}: {}", guard::clean(label), found.join(", "));
+            println!("{}: {}", pazz_core::clean(label), found.join(", "));
         }
     }
     eprintln!(
@@ -170,7 +170,10 @@ pub fn scan(cx: &Ctx, o: Opts) -> Result<()> {
     for n in &sent {
         let mut m = store::try_read_meta(cx, n)?;
         if m.exposed.is_empty() {
-            m.exposed = format!("{}: found in an agent transcript", store::date_string(store::today()));
+            m.exposed = format!(
+                "{}: found in an agent transcript",
+                pazz_core::date_string(pazz_core::today())
+            );
             store::write_meta(cx, n, &m)?;
         }
     }

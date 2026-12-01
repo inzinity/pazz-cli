@@ -14,7 +14,7 @@ pub fn scope_prefix_at(dir: &Path) -> String {
     if let Ok(cfg) = crate::vault::load()
         && let Some((root, name)) = crate::vault::scope_alias(&cfg, dir)
         && let Ok(rel) = dir.strip_prefix(&root)
-        && check_name(&name).is_ok()
+        && pazz_core::check_name(&name).is_ok()
     {
         return join(&name, &slash(rel));
     }
@@ -50,7 +50,7 @@ fn target_in_env(name: &str, env: Option<&str>) -> Result<String> {
     let n = if let Some(abs) = name.strip_prefix('/') {
         abs.to_string()
     } else if let Some(e) = env
-        && crate::envs::of_path(name).is_none()
+        && pazz_core::env_of(name).is_none()
     {
         join(&join(&scope_prefix(), &format!("@{e}")), name)
     } else {
@@ -61,7 +61,7 @@ fn target_in_env(name: &str, env: Option<&str>) -> Result<String> {
     if n.is_empty() {
         bail!("give the secret a name");
     }
-    check_name(&n)?;
+    pazz_core::check_name(&n)?;
     Ok(n)
 }
 
@@ -97,7 +97,7 @@ pub fn resolve(cx: &Ctx, name: &str) -> Result<String> {
         };
     }
     let mut prefix = scope_prefix();
-    let env = cx.env.as_deref().filter(|_| crate::envs::of_path(name).is_none());
+    let env = cx.env.as_deref().filter(|_| pazz_core::env_of(name).is_none());
     loop {
         if let Some(e) = &env {
             let cand = target_in(&join(&prefix, &format!("@{e}")), name)?;
@@ -118,7 +118,7 @@ pub fn resolve(cx: &Ctx, name: &str) -> Result<String> {
 
 pub(super) fn target_in(prefix: &str, name: &str) -> Result<String> {
     let name = name.trim_end_matches('/');
-    check_name(name)?;
+    pazz_core::check_name(name)?;
     Ok(join(prefix, name))
 }
 
@@ -126,26 +126,7 @@ pub fn check_scope_name(n: &str) -> Result<()> {
     if n.is_empty() {
         bail!("empty scope name");
     }
-    check_name(n)
-}
-
-/// Dot-components are rejected so a secret can never be named `.identity`, `.git`, or `..`.
-pub fn check_name(n: &str) -> Result<()> {
-    if n.split('/')
-        .filter_map(|c| c.strip_prefix('@'))
-        .any(|e| crate::envs::validate(e).is_err())
-    {
-        bail!("invalid environment in path {n:?}");
-    }
-    if n.split('/')
-        .any(|c| c.is_empty() || c.starts_with('.') || c.contains(['\\', '\0', ':']))
-        && !n.is_empty()
-    {
-        bail!(
-            "invalid path {n:?}: no empty or dot-prefixed parts (a hidden directory like ~/.foo needs `pazz scope set <name>`)"
-        );
-    }
-    Ok(())
+    pazz_core::check_name(n)
 }
 
 /// `prefix` is the current scope or below it.

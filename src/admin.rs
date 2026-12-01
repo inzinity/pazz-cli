@@ -87,7 +87,7 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
                 let mut seen: Vec<&str> = Vec::new();
                 let all = store::all_secrets(cx, "");
                 for p in &all {
-                    if let Some(e) = envs::of_path(p)
+                    if let Some(e) = pazz_core::env_of(p)
                         && !seen.contains(&e)
                     {
                         seen.push(e);
@@ -99,7 +99,7 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
         }
         EnvCmd::Set { env, path } => {
             guard::require_human("env set")?;
-            envs::validate(&env)?;
+            pazz_core::check_env(&env)?;
             let p = here(path)?;
             cfg.envdefault.retain(|d| std::path::Path::new(&d.path) != p);
             cfg.envdefault.push(vault::EnvDefault {
@@ -114,7 +114,7 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
         }
         EnvCmd::Protect { env, team: true } => {
             guard::require_human("env protect")?;
-            envs::validate(&env)?;
+            pazz_core::check_env(&env)?;
             let cx = &team_vault()?;
             let mut list = store::vault_protected(cx);
             if !list.contains(&env) {
@@ -143,7 +143,7 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
         }
         EnvCmd::Protect { env, .. } => {
             guard::require_human("env protect")?;
-            envs::validate(&env)?;
+            pazz_core::check_env(&env)?;
             let mut list = envs::protected(&cfg, None);
             if !list.contains(&env) {
                 list.push(env);
@@ -464,7 +464,7 @@ pub fn now_utc() -> String {
         .unwrap_or(0);
     format!(
         "{} {:02}:{:02} UTC",
-        store::date_string((secs / 86400) as i64),
+        pazz_core::date_string((secs / 86400) as i64),
         secs % 86400 / 3600,
         secs % 3600 / 60
     )
@@ -554,15 +554,15 @@ pub fn history(cx: &Ctx, name: &str) -> Result<()> {
         ],
     )?;
     if log.trim().is_empty() {
-        bail!("no history for {}", guard::clean(&p));
+        bail!("no history for {}", pazz_core::clean(&p));
     }
-    println!("{}", guard::clean(&p));
+    println!("{}", pazz_core::clean(&p));
     for l in log.lines() {
-        println!("  {}", guard::clean(l));
+        println!("  {}", pazz_core::clean(l));
     }
     eprintln!(
         "restore a version: pazz history {} --restore <commit>",
-        guard::clean(name)
+        pazz_core::clean(name)
     );
     Ok(())
 }
@@ -572,7 +572,7 @@ pub fn history(cx: &Ctx, name: &str) -> Result<()> {
 pub fn restore(cx: &Ctx, name: &str, rev: &str) -> Result<()> {
     guard::require_human("history --restore")?;
     if rev.starts_with('-') || rev.contains(':') {
-        bail!("not a commit: {}", guard::clean(rev));
+        bail!("not a commit: {}", pazz_core::clean(rev));
     }
     let p = entry_path(cx, name)?;
     let ct = git_bytes(cx, &["show", &format!("{rev}:{p}.age")]).context("that commit has no such secret")?;
@@ -581,13 +581,17 @@ pub fn restore(cx: &Ctx, name: &str, rev: &str) -> Result<()> {
     if m.entries.get(&p) != Some(&manifest::entry_hash(&ct, &meta)) {
         bail!(
             "that version isn't covered by the vault's signature at {}; not restoring",
-            guard::clean(rev)
+            pazz_core::clean(rev)
         );
     }
     let value = store::decrypt(cx, &ct)?;
     store::write(cx, &p, &value)?;
     store::commit(cx, &format!("restore {p} from {rev}"));
-    eprintln!("restored {} as it was at {}", guard::clean(&p), guard::clean(rev));
+    eprintln!(
+        "restored {} as it was at {}",
+        pazz_core::clean(&p),
+        pazz_core::clean(rev)
+    );
     Ok(())
 }
 
@@ -602,7 +606,7 @@ pub fn log(cx: &Ctx, lines: usize) -> Result<()> {
         println!("{}", p.display());
         let all: Vec<&str> = text.lines().collect();
         for l in &all[all.len().saturating_sub(lines)..] {
-            println!("  {}", guard::clean(l));
+            println!("  {}", pazz_core::clean(l));
         }
     }
     Ok(())
@@ -714,7 +718,11 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
             }
             None => bail!(
                 "the same secret changed differently on two machines: {}. Nothing was changed. Decide, then run `pazz sync --prefer local` or `--prefer remote`",
-                conflicts.iter().map(|p| guard::clean(p)).collect::<Vec<_>>().join(", ")
+                conflicts
+                    .iter()
+                    .map(|p| pazz_core::clean(p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         },
     };
@@ -741,7 +749,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
         let files = git_out(cx, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
         return Err(restore(anyhow::anyhow!(
             "pull conflicted (the same secret changed on two machines); nothing was changed. Conflicting files:\n{}",
-            guard::clean(files.trim())
+            pazz_core::clean(files.trim())
         )));
     }
     manifest::invalidate(cx);
@@ -760,7 +768,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     {
         return Err(restore(anyhow::anyhow!(
             "the remote changes {} without the vault's signature. Nothing was changed",
-            guard::clean(&k)
+            pazz_core::clean(&k)
         )));
     }
     let mut disk = std::collections::BTreeMap::new();
@@ -776,7 +784,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
             .collect::<std::collections::BTreeSet<_>>()
         {
             if disk.get(k) != expected.get(k) {
-                diff.push(guard::clean(k));
+                diff.push(pazz_core::clean(k));
             }
         }
         return Err(restore(anyhow::anyhow!(
@@ -830,13 +838,13 @@ fn report_incoming(
     let mut lines = Vec::new();
     for (p, h) in after {
         match before.get(p) {
-            None => lines.push(format!("  + {}", guard::clean(p))),
-            Some(old) if old != h => lines.push(format!("  ~ {}", guard::clean(p))),
+            None => lines.push(format!("  + {}", pazz_core::clean(p))),
+            Some(old) if old != h => lines.push(format!("  ~ {}", pazz_core::clean(p))),
             _ => {}
         }
     }
     for p in before.keys().filter(|p| !after.contains_key(*p)) {
-        lines.push(format!("  - {}", guard::clean(p)));
+        lines.push(format!("  - {}", pazz_core::clean(p)));
     }
     if lines.is_empty() {
         return;
@@ -861,7 +869,7 @@ pub fn verify(cx: &Ctx) -> Result<()> {
     };
     problems.extend(manifest::audit(cx, &m));
     for p in &problems {
-        println!("{}", guard::clean(p));
+        println!("{}", pazz_core::clean(p));
     }
     if !problems.is_empty() {
         bail!("{} problem(s) in vault {}", problems.len(), cx.vault.name);
@@ -912,7 +920,7 @@ pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
     }
     println!("Not signed by the vault's key as they are now:");
     for k in &unsigned {
-        println!("  {}", guard::clean(k));
+        println!("  {}", pazz_core::clean(k));
     }
     if !yes && !crate::ops::confirm("Sign them?")? {
         bail!("not signed (review, then run `pazz trust` in a terminal or with --yes)");
@@ -961,7 +969,7 @@ pub fn resign(cx: &Ctx, yes: bool) -> Result<()> {
                 .collect()
         });
     for p in &problems {
-        println!("  {}", guard::clean(p));
+        println!("  {}", pazz_core::clean(p));
     }
     let q = format!(
         "Sign {} entries of vault {} as they are on disk now?",

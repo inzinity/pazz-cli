@@ -1,6 +1,6 @@
 //! `pazz doctor`: checks, in one place, what the other commands would only discover one at a time.
 use crate::ctx::Ctx;
-use crate::{agent, envs, guard, manifest, store, vault};
+use crate::{agent, envs, manifest, store, vault};
 use anyhow::Result;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -86,19 +86,23 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
         }
         audit_protected(cx, &r);
     }
-    let today = store::today();
+    let today = pazz_core::today();
     for s in store::all_secrets(cx, "") {
         let m = store::read_meta(cx, &s);
         if !m.exposed.is_empty() {
             r.warn(&format!(
                 "{} was exposed ({}): rotate it",
-                guard::clean(&s),
-                guard::clean(&m.exposed)
+                pazz_core::clean(&s),
+                pazz_core::clean(&m.exposed)
             ));
         }
-        match store::parse_date(&m.expires).map(|d| d - today) {
-            Some(left) if left < 0 => r.warn(&format!("{} expired on {}", guard::clean(&s), m.expires)),
-            Some(left) if left <= 30 => r.warn(&format!("{} expires on {} ({left} days)", guard::clean(&s), m.expires)),
+        match pazz_core::parse_date(&m.expires).map(|d| d - today) {
+            Some(left) if left < 0 => r.warn(&format!("{} expired on {}", pazz_core::clean(&s), m.expires)),
+            Some(left) if left <= 30 => r.warn(&format!(
+                "{} expires on {} ({left} days)",
+                pazz_core::clean(&s),
+                m.expires
+            )),
             _ => {}
         }
     }
@@ -127,14 +131,14 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
         let shown = crate::session::home_relative(&project);
         r.ok(&format!(
             "a git worktree of {}: its vault and scope apply here",
-            guard::clean(&shown)
+            pazz_core::clean(&shown)
         ));
     }
     let scope = store::scope_prefix_at(&project);
     if scope.is_empty() {
         r.warn("maps to the whole vault ($HOME, or outside it without a name): agent sessions start from a project directory");
     } else {
-        r.ok(&format!("scope {}", guard::clean(&scope)));
+        r.ok(&format!("scope {}", pazz_core::clean(&scope)));
     }
     let protected = envs::protected(&vault::load()?, Some(cx));
     r.ok(&format!("protected environments: {}", protected.join(", ")));
@@ -249,7 +253,7 @@ const STALE_DAYS: i64 = 180;
 fn audit_protected(cx: &Ctx, r: &Report) {
     let protected = envs::protected(&vault::load().unwrap_or_default(), Some(cx));
     let in_protected = |s: &str| {
-        envs::of_path(s)
+        pazz_core::env_of(s)
             .filter(|e| protected.iter().any(|p| p == e))
             .map(String::from)
     };
@@ -269,9 +273,9 @@ fn audit_protected(cx: &Ctx, r: &Report) {
         {
             r.warn(&format!(
                 "{} can be decrypted by all {n} keys that read {}: protection keeps agents out, not people; to limit it: `pazz init -p /{} -r <key> …`",
-                guard::clean(f),
-                if from.is_empty() { "the vault".to_string() } else { guard::clean(&from) },
-                guard::clean(f)
+                pazz_core::clean(f),
+                if from.is_empty() { "the vault".to_string() } else { pazz_core::clean(&from) },
+                pazz_core::clean(f)
             ));
         }
     }
@@ -286,7 +290,7 @@ fn audit_protected(cx: &Ctx, r: &Report) {
             changed.entry(p.to_string()).or_insert(when);
         }
     }
-    let today = store::today();
+    let today = pazz_core::today();
     for s in store::all_secrets(cx, "") {
         let Some(e) = in_protected(&s) else { continue };
         if !store::read_meta(cx, &s).expires.is_empty() {
@@ -297,7 +301,7 @@ fn audit_protected(cx: &Ctx, r: &Report) {
         {
             r.warn(&format!(
                 "{} ({e}) unchanged for {days} days: rotate it, or record when it runs out with `pazz tag --expires`",
-                guard::clean(&s)
+                pazz_core::clean(&s)
             ));
         }
     }

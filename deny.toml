@@ -38,6 +38,8 @@ confidence-threshold = 0.9
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# workspace members by path; neither is published
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

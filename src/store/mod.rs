@@ -405,7 +405,7 @@ pub fn print_tree(cx: &Ctx, prefix: &str) {
         if prefix.is_empty() {
             "Password Store".to_string()
         } else {
-            crate::guard::clean(prefix)
+            pazz_core::clean(prefix)
         }
     );
     let strip = if prefix.is_empty() { 0 } else { prefix.len() + 1 };
@@ -429,7 +429,7 @@ fn tree(paths: &[&str], indent: &str) {
         } else {
             ("├── ", "│   ")
         };
-        println!("{indent}{branch}{}", crate::guard::clean(name));
+        println!("{indent}{branch}{}", pazz_core::clean(name));
         tree(children, &format!("{indent}{next}"));
     }
 }
@@ -437,19 +437,6 @@ fn tree(paths: &[&str], indent: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dates_round_trip_and_reject_nonsense() {
-        assert_eq!(parse_date("1970-01-01"), Some(0));
-        assert_eq!(parse_date("2000-03-01"), Some(11017));
-        for d in [0, 59, 60, 11016, 11017, 20406, 47482] {
-            assert_eq!(parse_date(&date_string(d)), Some(d), "{}", date_string(d));
-        }
-        assert_eq!(date_string(20406), "2025-11-14");
-        for bad in ["", "2026-13-01", "2026-00-10", "2026-1-1", "soon", "2026-02-32"] {
-            assert_eq!(parse_date(bad), None, "{bad}");
-        }
-    }
 
     #[test]
     fn fingerprints_compare_however_they_are_pasted() {
@@ -464,12 +451,6 @@ mod tests {
         let (m, d) = parse_recipients("age1member\n# pazz deploy ci\n\nage1deploy\nage1other\n");
         assert_eq!(m, vec!["age1member", "age1other"]);
         assert_eq!(d, vec!["age1deploy"]);
-    }
-
-    #[test]
-    fn keywords_split_trim_lowercase() {
-        let raw = vec!["DB, Postgres".to_string(), " prod ".to_string(), ",".to_string()];
-        assert_eq!(split_keywords(&raw), vec!["db", "postgres", "prod"]);
     }
 
     #[test]

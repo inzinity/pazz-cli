@@ -1324,6 +1324,7 @@ dependencies = [
  "interprocess",
  "libc",
  "memchr",
+ "pazz-core",
  "rand 0.10.4",
  "rcgen",
  "rpassword",
@@ -1337,6 +1338,17 @@ dependencies = [
  "toml_edit",
  "walkdir",
  "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 

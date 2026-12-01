@@ -68,8 +68,8 @@ pub fn parse_verified(cx: &Ctx, json: &[u8], sig_b64: &[u8]) -> Result<Manifest>
     let m: Manifest = serde_json::from_slice(json).context("malformed vault manifest")?;
     check_shape(&m)?;
     for k in m.entries.keys() {
-        if k.is_empty() || k.starts_with(".identity") || store::check_name(k).is_err() {
-            bail!("vault manifest lists an invalid path {:?}", crate::guard::clean(k));
+        if k.is_empty() || k.starts_with(".identity") || pazz_core::check_name(k).is_err() {
+            bail!("vault manifest lists an invalid path {:?}", pazz_core::clean(k));
         }
     }
     Ok(m)
@@ -194,7 +194,7 @@ pub fn time_string(secs: i64) -> String {
     let t = secs.rem_euclid(86400);
     format!(
         "{}T{:02}:{:02}:{:02}Z",
-        store::date_string(secs.div_euclid(86400)),
+        pazz_core::date_string(secs.div_euclid(86400)),
         t / 3600,
         t % 3600 / 60,
         t % 60
@@ -207,7 +207,7 @@ pub fn parse_time(s: &str) -> Option<i64> {
         return None;
     }
     let n = |r: std::ops::Range<usize>, max: i64| s.get(r)?.parse::<i64>().ok().filter(|v| (0..=max).contains(v));
-    let day = store::parse_date(&s[..10])?;
+    let day = pazz_core::parse_date(&s[..10])?;
     Some(day * 86400 + n(11..13, 23)? * 3600 + n(14..16, 59)? * 60 + n(17..19, 59)?)
 }
 

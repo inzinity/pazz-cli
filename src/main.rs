@@ -116,7 +116,7 @@ fn run() -> Result<()> {
     #[cfg(unix)]
     if let Some(sock) = std::env::var_os("PAZZ_BROKER") {
         let sock = std::path::PathBuf::from(sock);
-        let req = |op: &str| broker::Req {
+        let req = |op: &str| pazz_core::Req {
             op: op.into(),
             env: cli.environment.clone(),
             ..Default::default()
@@ -128,7 +128,7 @@ fn run() -> Result<()> {
             Some(Cmd::Ls { .. }) | None => broker::client(&sock, req("ls")),
             Some(Cmd::Env { cmd: cli::EnvCmd::Ls }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     env: cli.environment.clone(),
                     ..req("envs")
                 },
@@ -136,7 +136,7 @@ fn run() -> Result<()> {
             Some(Cmd::Needs) => needs::report(
                 &broker::call(
                     &sock,
-                    &broker::Req {
+                    &pazz_core::Req {
                         cwd: std::env::current_dir()?,
                         env: cli.environment.clone().filter(|e| e != "none"),
                         ..req("names")
@@ -146,12 +146,12 @@ fn run() -> Result<()> {
             ),
             Some(Cmd::Find { pattern }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name: pattern,
                     ..req("find")
                 },
             ),
-            Some(Cmd::Info { name }) => broker::client(&sock, broker::Req { name, ..req("info") }),
+            Some(Cmd::Info { name }) => broker::client(&sock, pazz_core::Req { name, ..req("info") }),
             Some(Cmd::Generate {
                 name,
                 length,
@@ -163,7 +163,7 @@ fn run() -> Result<()> {
                 ..
             }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     length,
                     no_symbols,
@@ -182,7 +182,7 @@ fn run() -> Result<()> {
                 description,
             }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     value: Some(ops::read_value(multiline, echo)?),
                     force,
@@ -202,7 +202,7 @@ fn run() -> Result<()> {
                 exposed: None,
             }) if hosts.is_empty() && reach.is_empty() => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     keywords,
                     description,
@@ -211,10 +211,10 @@ fn run() -> Result<()> {
             ),
             Some(Cmd::Rm {
                 name, recursive: false, ..
-            }) => broker::client(&sock, broker::Req { name, ..req("rm") }),
+            }) => broker::client(&sock, pazz_core::Req { name, ..req("rm") }),
             Some(Cmd::RequestAccess { grants, why }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     argv: grants,
                     description: why,
                     ..req("access")
@@ -227,7 +227,7 @@ fn run() -> Result<()> {
                 description,
             }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     force,
                     keywords: keyword,
@@ -383,7 +383,7 @@ fn run() -> Result<()> {
                 .filter(|s| !guard::agent_session() || store::is_visible(s))
                 .filter(|s| store::matches(cx(), s, &pattern))
             {
-                println!("{}{}", guard::clean(&s), describe(cx(), &s));
+                println!("{}{}", pazz_core::clean(&s), describe(cx(), &s));
             }
             Ok(())
         }
@@ -417,7 +417,7 @@ fn run() -> Result<()> {
         ),
         Some(Cmd::Info { name }) => {
             let p = scoped(cx(), store::resolve_any(cx(), &name)?)?;
-            println!("{}{}", guard::clean(&p), describe(cx(), &p));
+            println!("{}{}", pazz_core::clean(&p), describe(cx(), &p));
             // the same name in other environments, so an agent can see what exists without guessing
             let leaf = p.rsplit('/').next().unwrap_or(&p);
             let base = p
@@ -434,7 +434,7 @@ fn run() -> Result<()> {
                         .join("/")
                         == base
             }) {
-                println!("  also: {}", guard::clean(&other));
+                println!("  also: {}", pazz_core::clean(&other));
             }
             Ok(())
         }

@@ -332,7 +332,7 @@ fn check_project_code(project: &Path, home: &Path) -> Result<()> {
                 found.extend(
                     env.keys()
                         .filter(|k| !guard::env_allowed(k))
-                        .map(|k| format!("env {}", guard::clean(k))),
+                        .map(|k| format!("env {}", pazz_core::clean(k))),
                 );
             }
             if !found.is_empty()
@@ -521,7 +521,7 @@ fn start_broker(
     let _ = child.kill();
     let last = std::fs::read_to_string(log)
         .ok()
-        .and_then(|l| l.lines().last().map(guard::clean))
+        .and_then(|l| l.lines().last().map(pazz_core::clean))
         .unwrap_or_default();
     bail!("the pazz broker did not start: {last} (log: {})", log.display())
 }
@@ -735,7 +735,7 @@ fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str
 pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
     crate::broker::call(
         sock,
-        &crate::broker::Req {
+        &pazz_core::Req {
             op: "ls".into(),
             cwd: std::env::current_dir()?,
             ..Default::default()
@@ -1080,7 +1080,7 @@ pub fn run(
         } else {
             format!("worktree of {}, ", home_relative(&main))
         },
-        guard::clean(&scope),
+        pazz_core::clean(&scope),
         cx.vault.name
     );
     eprintln!("  agent can     find, use, create, store, tag and remove this project's secrets; never shown a value");

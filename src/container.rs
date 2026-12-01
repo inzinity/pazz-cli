@@ -109,7 +109,7 @@ pub(crate) fn output(engine: &str, args: &[&str]) -> Result<String> {
         bail!(
             "{engine} {}: {}",
             args.first().unwrap_or(&""),
-            guard::clean(String::from_utf8_lossy(&o.stderr).trim())
+            pazz_core::clean(String::from_utf8_lossy(&o.stderr).trim())
         );
     }
     Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -119,7 +119,7 @@ pub(crate) fn output(engine: &str, args: &[&str]) -> Result<String> {
 fn find(engine: &str, project: &Path, name: Option<&str>, wait: bool) -> Result<String> {
     if let Some(n) = name {
         if output(engine, &["inspect", "--format", "{{.State.Running}}", n])? != "true" {
-            bail!("container {} is not running", guard::clean(n));
+            bail!("container {} is not running", pazz_core::clean(n));
         }
         return Ok(n.to_string());
     }
@@ -357,12 +357,12 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
     let what = output(&engine, &["inspect", "--format", "{{.Name}} ({{.Config.Image}})", &id]).unwrap_or_default();
     eprintln!(
         "[pazz] serving container {short} {} ({engine})",
-        guard::clean(what.trim().trim_start_matches('/'))
+        pazz_core::clean(what.trim().trim_start_matches('/'))
     );
     eprintln!(
         "  project       {}  (scope {}, vault {})",
         session::home_relative(&project),
-        guard::clean(&scope),
+        pazz_core::clean(&scope),
         cx.vault.name
     );
     for (inside, host) in &map {
@@ -406,7 +406,7 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
     let mut to_relay = relay.stdin.take().context("relay stdin")?;
     let mut from_relay = BufReader::new(relay.stdout.take().context("relay stdout")?);
     let who = format!("container {short}");
-    let failed = |err: String| broker::Resp {
+    let failed = |err: String| pazz_core::Resp {
         ok: false,
         err,
         ..Default::default()
@@ -423,7 +423,7 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
         let (id, resp) = match serde_json::from_slice::<Ask<serde::de::IgnoredAny>>(&line) {
             Ok(ask) => (
                 ask.id,
-                serde_json::from_slice::<Ask<broker::Req>>(&line)
+                serde_json::from_slice::<Ask<pazz_core::Req>>(&line)
                     .context("bad request")
                     .and_then(|ask| broker::answer(&who, ask.req, &policy))
                     .unwrap_or_else(|e| failed(format!("{e:#}"))),
@@ -459,7 +459,7 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
         output(&engine, &["inspect", "--format", "{{.State.Running}}", &id]).is_ok_and(|r| r.trim() == "true");
     if running {
         for l in err.lines().filter(|l| !l.trim().is_empty()) {
-            eprintln!("{}", guard::clean(l));
+            eprintln!("{}", pazz_core::clean(l));
         }
     }
     eprintln!(
@@ -549,7 +549,7 @@ pub fn relay(socket: Option<PathBuf>) -> Result<()> {
         // typed, not a generic JSON value: an `insert` value and the reply's values stay in buffers
         // that are wiped. The relay is the same binary as the client beside it, so it knows every field
         let req = broker::read_request(&mut conn, Instant::now() + Duration::from_secs(5), broker::MAX_REQUEST)
-            .and_then(|l| Ok(serde_json::from_str::<broker::Req>(&l)?));
+            .and_then(|l| Ok(serde_json::from_str::<pazz_core::Req>(&l)?));
         let answer = match req {
             Ok(req) => {
                 let mut ask = zeroize::Zeroizing::new(serde_json::to_string(&Ask { id, req })?);
@@ -563,7 +563,7 @@ pub fn relay(socket: Option<PathBuf>) -> Result<()> {
                     if (&mut host_out).take(MAX_FRAME).read_until(b'\n', &mut line)? == 0 {
                         break None;
                     }
-                    match serde_json::from_slice::<Reply<broker::Resp>>(&line) {
+                    match serde_json::from_slice::<Reply<pazz_core::Resp>>(&line) {
                         Ok(r) if r.id == id => break Some(r),
                         _ => continue,
                     }

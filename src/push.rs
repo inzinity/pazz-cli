@@ -19,7 +19,7 @@ fn secret_name_ok(name: &str) -> bool {
 /// A repository or environment name goes to `gh` as an argument, so it must not look like a flag.
 fn plain(s: &str, what: &str) -> Result<()> {
     if s.is_empty() || s.starts_with('-') || !s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) {
-        bail!("{what} {:?} is not a plain name", guard::clean(s));
+        bail!("{what} {:?} is not a plain name", pazz_core::clean(s));
     }
     Ok(())
 }
@@ -27,7 +27,7 @@ fn plain(s: &str, what: &str) -> Result<()> {
 fn repo_name(s: &str) -> Result<()> {
     plain(s, "repository")?;
     if s.matches('/').count() != 1 || s.starts_with('/') || s.ends_with('/') {
-        bail!("repository {:?} is not OWNER/REPO", guard::clean(s));
+        bail!("repository {:?} is not OWNER/REPO", pazz_core::clean(s));
     }
     Ok(())
 }
@@ -81,7 +81,7 @@ pub fn github(
     if let Some(e) = environment {
         plain(e, "GitHub environment")?;
         if e.contains('/') {
-            bail!("GitHub environment {:?} is not a plain name", guard::clean(e));
+            bail!("GitHub environment {:?} is not a plain name", pazz_core::clean(e));
         }
     }
     let entries = runner::select(runner::scope_entries(cx, &store::scope_prefix(), "")?, only)?;
@@ -91,7 +91,7 @@ pub fn github(
     if let Some((k, _)) = entries.iter().find(|(k, _)| !secret_name_ok(k)) {
         bail!(
             "{} is not a name GitHub accepts for a secret (letters, digits and _, no leading digit, no GITHUB_ prefix); push the others by name",
-            guard::clean(k)
+            pazz_core::clean(k)
         );
     }
     let repo = match repo {

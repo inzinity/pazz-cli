@@ -95,7 +95,7 @@ pub fn env_of(file: &Path) -> Result<Option<String>> {
         }
         Some(e) => {
             let e = e.strip_suffix(".local").unwrap_or(e);
-            envs::validate(e)?;
+            pazz_core::check_env(e)?;
             Ok(Some(e.to_string()))
         }
     }
@@ -116,7 +116,7 @@ fn read(file: &Path) -> Result<(Option<String>, Pairs)> {
     for (k, _) in refused {
         eprintln!(
             "[pazz] skipping {}: that variable name can change how programs run",
-            guard::clean(&k)
+            pazz_core::clean(&k)
         );
     }
     Ok((env, ok))
@@ -131,10 +131,10 @@ fn report(file: &Path, env: &Option<String>, done: &[String], skipped: &[String]
         env.as_ref().map(|e| format!(" into @{e}")).unwrap_or_default()
     );
     for n in done {
-        eprintln!("  {}", guard::clean(n));
+        eprintln!("  {}", pazz_core::clean(n));
     }
     for n in skipped {
-        eprintln!("  {} exists; kept (use -f to replace)", guard::clean(n));
+        eprintln!("  {} exists; kept (use -f to replace)", pazz_core::clean(n));
     }
 }
 
@@ -215,7 +215,7 @@ pub fn import_via(sock: &Path, files: &[std::path::PathBuf], force: bool, dry: b
         for (k, v) in pairs {
             let r = crate::broker::call(
                 sock,
-                &crate::broker::Req {
+                &pazz_core::Req {
                     op: "insert".into(),
                     cwd: std::env::current_dir()?,
                     name: secret_name(&k),

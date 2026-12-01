@@ -148,20 +148,7 @@ pub fn expand(p: &str) -> PathBuf {
 }
 
 pub fn validate_name(n: &str) -> Result<()> {
-    check_name(n, "vault", 32)
-}
-
-/// Names of vaults, environments and deployments: lowercase letters, digits, - and _.
-pub fn check_name(n: &str, what: &str, max: usize) -> Result<()> {
-    if n.is_empty()
-        || n.len() > max
-        || !n
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-    {
-        bail!("{what} names are lowercase letters, digits, - and _ (max {max})");
-    }
-    Ok(())
+    pazz_core::check_word(n, "vault", 32)
 }
 
 pub fn load() -> Result<Config> {

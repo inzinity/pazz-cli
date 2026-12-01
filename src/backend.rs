@@ -14,8 +14,8 @@
 //!
 //! A helper fails with a non-zero exit and a message on stderr.
 use crate::ctx::Ctx;
-use crate::store::Meta;
 use anyhow::{Context, Result, bail};
+use pazz_core::Meta;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -254,7 +254,7 @@ fn call_with(b: &Backend, req: Value) -> Result<Value> {
         eprintln!(
             "[pazz] backend helper {}: {}",
             b.command,
-            crate::guard::clean(err.trim().lines().last().unwrap_or("failed"))
+            pazz_core::clean(err.trim().lines().last().unwrap_or("failed"))
         );
         bail!("the vault's backend helper failed (its message is in pazz's output or the broker log)");
     }
@@ -306,7 +306,7 @@ pub fn paths(cx: &Ctx) -> Result<Vec<String>> {
         .context("backend list: no paths")?
         .iter()
         .filter_map(Value::as_str)
-        .filter(|p| crate::store::check_name(p).is_ok())
+        .filter(|p| pazz_core::check_name(p).is_ok())
         .map(String::from)
         .collect();
     out.sort();
@@ -338,8 +338,8 @@ pub fn prefetch_meta(cx: &Ctx, paths: &[String]) -> Result<()> {
         // no entry means no metadata; anything else must parse, or a tagged secret reads as untagged
         if !m.is_null() {
             let meta = serde_json::from_value::<Meta>(m.clone())
-                .with_context(|| format!("the store's metadata for {} is malformed", crate::guard::clean(p)))?;
-            crate::store::check_hosts(&meta)?;
+                .with_context(|| format!("the store's metadata for {} is malformed", pazz_core::clean(p)))?;
+            pazz_core::check_hosts(&meta)?;
         }
         got.push((p.clone(), m.clone()));
     }
@@ -375,7 +375,7 @@ pub fn readable(cx: &Ctx, path: &str) -> Result<bool> {
 
 pub fn get(cx: &Ctx, path: &str) -> Result<Zeroizing<String>> {
     prefetch_values(cx, &[path.to_string()])?;
-    with_cache(cx, |c| c.values.get(path).cloned()).with_context(|| format!("{} not found", crate::guard::clean(path)))
+    with_cache(cx, |c| c.values.get(path).cloned()).with_context(|| format!("{} not found", pazz_core::clean(path)))
 }
 
 fn writable(cx: &Ctx) -> Result<()> {
@@ -571,7 +571,7 @@ mod vault_kv {
                 bail!(
                     "{} answered {status}: {}",
                     self.addr,
-                    crate::guard::clean(&why.unwrap_or_default())
+                    pazz_core::clean(&why.unwrap_or_default())
                 );
             }
             Ok((status, v))

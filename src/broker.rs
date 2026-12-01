@@ -357,29 +357,39 @@ fn outside_answer<T>(f: impl FnOnce() -> T) -> T {
 
 /// Reads one request line within an overall deadline, so a slow client cannot hold the broker.
 #[cfg(unix)]
-pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<String> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
+pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<Zeroizing<String>> {
+    // an `insert` carries a value: sized up front so no reallocation leaves a copy behind
+    let mut buf = Zeroizing::new(Vec::with_capacity(MAX_REQUEST + 4096));
+    let mut chunk = Zeroizing::new([0u8; 4096]);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             bail!("request timed out");
         }
         conn.set_read_timeout(Some(left))?;
-        let n = conn.read(&mut chunk)?;
+        let n = conn.read(&mut *chunk)?;
         if n == 0 {
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.contains(&b'\n') {
+        if chunk[..n].contains(&b'\n') {
             break;
         }
-        if buf.len() > 64 << 10 {
+        if buf.len() > MAX_REQUEST {
             bail!("request too large");
         }
     }
-    Ok(String::from_utf8(buf)?)
+    match String::from_utf8(std::mem::take(&mut *buf)) {
+        Ok(s) => Ok(Zeroizing::new(s)),
+        Err(e) => {
+            drop(Zeroizing::new(e.into_bytes()));
+            bail!("request is not UTF-8")
+        }
+    }
 }
+
+#[cfg(unix)]
+const MAX_REQUEST: usize = 64 << 10;
 
 #[cfg(unix)]
 pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {

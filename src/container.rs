@@ -408,19 +408,20 @@ pub fn connect(o: Options) -> Result<()> {
         ..Default::default()
     };
     loop {
-        let mut line = Vec::new();
+        let mut line = zeroize::Zeroizing::new(Vec::new());
         // any read failure ends the session the same way, so the vault is still locked again
         if !matches!((&mut from_relay).take(MAX_FRAME).read_until(b'\n', &mut line), Ok(n) if n > 0) {
             break;
         }
         // any process in the container can send anything: a bad request gets an error, never ends
-        // serving; one without an id gets id 0, which the relay never waits for
-        let (id, resp) = match serde_json::from_slice::<Ask<serde_json::Value>>(&line) {
+        // serving; one without an id gets id 0, which the relay never waits for. The id is read on
+        // its own so a malformed request still gets its answer
+        let (id, resp) = match serde_json::from_slice::<Ask<serde::de::IgnoredAny>>(&line) {
             Ok(ask) => (
                 ask.id,
-                serde_json::from_value::<broker::Req>(ask.req)
+                serde_json::from_slice::<Ask<broker::Req>>(&line)
                     .context("bad request")
-                    .and_then(|req| broker::answer(&who, req, &policy))
+                    .and_then(|ask| broker::answer(&who, ask.req, &policy))
                     .unwrap_or_else(|e| failed(format!("{e:#}"))),
             ),
             Err(_) => (0, failed("bad request".into())),
@@ -541,11 +542,13 @@ pub fn relay(socket: Option<PathBuf>) -> Result<()> {
     for conn in listener.incoming() {
         let Ok(mut conn) = conn else { continue };
         id += 1;
+        // typed, not a generic JSON value: an `insert` value and the reply's values stay in buffers
+        // that are wiped. The relay is the same binary as the client beside it, so it knows every field
         let req = broker::read_request(&mut conn, Instant::now() + Duration::from_secs(5))
-            .and_then(|l| Ok(serde_json::from_str::<serde_json::Value>(&l)?));
+            .and_then(|l| Ok(serde_json::from_str::<broker::Req>(&l)?));
         let answer = match req {
             Ok(req) => {
-                let mut ask = serde_json::to_string(&Ask { id, req })?;
+                let mut ask = zeroize::Zeroizing::new(serde_json::to_string(&Ask { id, req })?);
                 ask.push('\n');
                 host_in.write_all(ask.as_bytes())?;
                 host_in.flush()?;
@@ -556,7 +559,7 @@ pub fn relay(socket: Option<PathBuf>) -> Result<()> {
                     if (&mut host_out).take(MAX_FRAME).read_until(b'\n', &mut line)? == 0 {
                         break None;
                     }
-                    match serde_json::from_slice::<Reply<serde_json::Value>>(&line) {
+                    match serde_json::from_slice::<Reply<broker::Resp>>(&line) {
                         Ok(r) if r.id == id => break Some(r),
                         _ => continue,
                     }

@@ -613,6 +613,11 @@ fn flags_and_settings_that_would_open_the_sandbox_are_refused() {
         &["codex", "--", "-ppermissive"],
         &["codex", "--", "-csandbox_mode=\"danger-full-access\""],
         &["codex", "--", "--sandbox=danger-full-access"],
+        &["claude", "--", "--add-dir", "/"],
+        &["codex", "--", "--add-dir=/"],
+        &["codex", "--", "exec", "-C", "/", "hi"],
+        &["codex", "--", "-c", "profile=\"open\""],
+        &["codex", "--", "-c", "profiles.open.sandbox_mode=\"danger-full-access\""],
     ] {
         let r = launch(&e, &bin, args);
         assert!(!r.ok && r.err.contains("sandbox"), "{args:?}: {}", r.err);

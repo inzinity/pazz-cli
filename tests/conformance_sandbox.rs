@@ -27,7 +27,7 @@ fn fake(e: &Env, name: &str, script: &str) -> (PathBuf, PathBuf) {
     fs::write(
         &p,
         format!(
-            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo '2.1.322 (Claude Code)'; exit 0; }}\nOUT={}\nprintf '%s\\n' \"$@\" > $OUT/args\nenv > $OUT/env\n{script}\n",
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo '2.1.322 (Claude Code)'; exit 0; }}\nOUT={}\n[ \"$1\" = sandbox ] && {{ printf '%s\\n' \"$@\" > $OUT/probe; exit ${{PROBE_EXIT:-0}}; }}\nprintf '%s\\n' \"$@\" > $OUT/args\nenv > $OUT/env\n{script}\n",
             out.display()
         ),
     )
@@ -151,6 +151,51 @@ fn x8_claude_s_sandbox_must_fail_rather_than_run_unsandboxed() {
     assert_eq!(s["sandbox"]["failIfUnavailable"], true);
     assert_eq!(s["sandbox"]["allowUnsandboxedCommands"], false);
     assert!(codex_args(&e).contains("default_permissions=\"pazz\""));
+}
+
+#[test]
+fn x8_codex_starts_only_after_its_sandbox_kept_a_test_command_out() {
+    let e = seeded();
+    let (bin, out) = fake(&e, "codex", "");
+    let r = launch(&e, &bin, &["codex"]);
+    assert!(r.ok, "{}", r.err);
+    let probe = read(out.join("probe"));
+    let args = read(out.join("args"));
+    // the same profile as the session, and a denied path that exists
+    for line in args.lines().filter(|l| l.starts_with("permissions.pazz.")) {
+        assert!(probe.lines().any(|p| p == line), "probe lacks {line}");
+    }
+    let denied = probe.lines().last().unwrap();
+    assert!(
+        Path::new(denied).exists() && args.contains(&format!("\"{denied}\"=\"deny\"")),
+        "{probe}"
+    );
+
+    // a sandbox that doesn't start, or lets the test command read the path
+    for (name, script) in [
+        ("fails", "exit 1"),
+        (
+            "lets it read",
+            r#"while [ "$1" != -- ]; do shift; done; shift; exec "$@""#,
+        ),
+    ] {
+        let (bin, out) = fake(&e, "codex", "");
+        fs::write(
+            bin.join("codex"),
+            format!(
+                "#!/bin/sh\n[ \"$1\" = sandbox ] && {{ {script}; }}\ntouch {}/started\n",
+                out.display()
+            ),
+        )
+        .unwrap();
+        let r = launch(&e, &bin, &["codex"]);
+        assert!(
+            !r.ok && r.err.contains("won't start a session it can't keep sandboxed"),
+            "{name}: {}",
+            r.err
+        );
+        assert!(!out.join("started").exists(), "{name}: codex started");
+    }
 }
 
 #[test]

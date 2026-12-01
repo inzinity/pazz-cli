@@ -78,6 +78,8 @@ No release yet. What exists now:
 - A store failing or garbling `meta-get` stops a tag, copy or exposure note instead of writing back empty metadata that strips a secret's hosts; an agent can't create a name differing only in case from a stored one, and the Himitsu helper refuses `@<base env>` names, so neither can overwrite an existing value.
 
 ### Containers and deployments
+- `pazz deploy serve` without `--for` answered any uid that could reach its socket, and created the socket's directory without checking who owns it. It now answers only its own uid unless `--for` names others (pass the agent container's uid), and refuses a socket directory it doesn't own or that others can write, as `pazz broker` does.
+- A deployment's rollback protection reset on restart: any signed state since the token was made was accepted again, including one from before a later rotation. It now records the newest state it has used in its config directory and refuses older ones. A refreshing sidecar also checks the fetched manifest's size before reading it.
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.
 - `pazz deploy add|ls|rm|serve|run`: machine keys that read one folder, read-only, trusting only the signers pinned in their token, expiring after 90 days by default, revoked by re-encryption.
 - `examples/chatbot`: a runnable demo of a deployed app that never holds its API key, with a script that plays a compromised bot.

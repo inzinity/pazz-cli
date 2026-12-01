@@ -42,7 +42,7 @@ sidecar() {
   "$ENGINE" rm -f "$SIDE" >/dev/null 2>&1
   "$ENGINE" run -d --name "$SIDE" -v "$WORK/bin":/opt/pazz:ro -v "$HOME/.pazz-store":/vault:ro \
     -v "$WORK/secret":/secrets:ro -v "$VOL":/run/pazz -e PAZZ_DIR=/vault -e PAZZ_DEPLOY_FILE=/secrets/token \
-    "$IMAGE" /opt/pazz/pazz deploy serve --socket /run/pazz/broker.sock >/dev/null
+    "$IMAGE" /opt/pazz/pazz deploy serve --socket /run/pazz/broker.sock --for 1000 >/dev/null
   for _ in $(seq 1 50); do agent 'test -S /run/pazz/broker.sock' && break; sleep 0.2; done
 }
 
@@ -110,13 +110,13 @@ spec:
     - name: pazz
       image: $IMAGE
       command: ["/opt/pazz/pazz"]
-      args: ["deploy", "serve", "--socket", "/run/pazz/broker.sock"]
+      args: ["deploy", "serve", "--socket", "/run/shared/pazz/broker.sock", "--for", "1000"]
       env:
         - { name: PAZZ_DIR, value: /vault }
         - { name: PAZZ_DEPLOY_FILE, value: /secrets/token }
       volumeMounts:
         - { name: vault, mountPath: /vault, readOnly: true }
-        - { name: pazz-socket, mountPath: /run/pazz }
+        - { name: pazz-socket, mountPath: /run/shared }
         - { name: pazz-token, mountPath: /secrets, readOnly: true }
         - { name: pazz-bin, mountPath: /opt/pazz, readOnly: true }
     - name: agent
@@ -124,15 +124,15 @@ spec:
       command: ["sleep", "infinity"]
       securityContext: { runAsUser: 1000, runAsGroup: 1000 }
       env:
-        - { name: PAZZ_BROKER, value: /run/pazz/broker.sock }
+        - { name: PAZZ_BROKER, value: /run/shared/pazz/broker.sock }
         - { name: PATH, value: "/opt/pazz:/usr/bin:/bin" }
       volumeMounts:
-        - { name: pazz-socket, mountPath: /run/pazz }
+        - { name: pazz-socket, mountPath: /run/shared }
         - { name: pazz-bin, mountPath: /opt/pazz, readOnly: true }
 YAML
   "$ENGINE" kube play "$WORK/kube.yaml" >/dev/null 2>"$WORK/kube.err" || { echo "  FAIL kube play: $(tail -2 "$WORK/kube.err")"; FAILS=$((FAILS+1)); }
   kagent() { "$ENGINE" exec "$KPOD-agent" sh -c "$1"; }
-  for _ in $(seq 1 50); do kagent 'test -S /run/pazz/broker.sock' 2>/dev/null && break; sleep 0.2; done
+  for _ in $(seq 1 50); do kagent 'test -S /run/shared/pazz/broker.sock' 2>/dev/null && break; sleep 0.2; done
   D="kube: agent runs with the folder's values"; ok kagent 'pazz run -- sh -c "[ \"\$DB_URL\" = e2e-prod-SECRET-1 ]"'
   D="kube: agent has no token or vault";        no kagent 'test -e /vault || test -e /secrets'
   D="kube: writes refused";                     no kagent 'pazz generate -q x'

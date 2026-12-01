@@ -302,7 +302,7 @@ Inside, `pazz run`, `pazz claude` and `pazz codex` work as usual, for this proje
 
 ```sh
 pazz deploy add myapp-prod --path @prod --out myapp-prod.token   # a key that reads @prod only, for 90 days
-pazz deploy serve --socket /run/pazz/broker.sock --refresh 5m   # in the deployment: a sidecar that follows rotations; the agent sets PAZZ_BROKER
+pazz deploy serve --for 1000 --refresh 5m           # in the deployment: a sidecar for the agent's uid that follows rotations; the agent sets PAZZ_BROKER
 pazz deploy run -- ./deploy.sh                      # or a CI step
 ```
 

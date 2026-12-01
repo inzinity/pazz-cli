@@ -89,7 +89,7 @@ Guards inside an agent session that isn't sandboxed (reveal gate, scope confinem
 | Document | What's in it |
 |---|---|
 | [threat-model.md](docs/spec/threat-model.md) | Assets, actors, trust boundaries, every control in detail, invariants, and the new boundary between core and plugins |
-| [core-policy.md](docs/spec/core-policy.md) | Who may do what, per operation and caller, with the inconsistencies found in the code |
+| [core-policy.md](docs/spec/core-policy.md) | Who may do what, per operation and caller, and the rules still open |
 | [age-git-format.md](docs/spec/age-git-format.md), [broker-protocol.md](docs/spec/broker-protocol.md) | The vault format and the broker's wire protocol, exactly |
 | [AUDIT.md](docs/AUDIT.md) | The package for an external review: scope, modules, questions |
 | [security-reviews.md](docs/security-reviews.md) | The maintainer's own review rounds and what they fixed |

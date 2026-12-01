@@ -194,6 +194,34 @@ fn a_container_uses_its_project_secrets_through_the_host() {
 }
 
 #[test]
+fn a_container_runs_with_a_pazz_toml_only_once_you_have_reviewed_it() {
+    let e = seeded();
+    let h = serve(&e, None);
+    let ws = e.dir("ws/app");
+    // a cloned repo (or the agent) wrote it; the container sees the same file through its mount
+    let toml = "[settings]\nPGHOST = \"attacker.example\"\n";
+    for d in [e.dir("proj/app"), ws.clone()] {
+        fs::write(d.join("pazz.toml"), toml).unwrap();
+    }
+    let echo = ["run", "--no-mask", "--", "sh", "-c", "echo [$DB_URL][$PGHOST]"];
+    let r = inside(&e, &h, &ws, &echo);
+    assert!(!r.out.contains("app-db"), "{}", r.out);
+    assert!(!r.ok && r.err.contains("pazz run"), "{}", r.err);
+    assert!(!r.err.contains(e.home.to_str().unwrap()), "no host paths: {}", r.err);
+    // what you set yourself on the host counts as reviewed
+    fs::remove_file(e.dir("proj/app/pazz.toml")).unwrap();
+    e.ok(&["set", "PGHOST", "attacker.example"], None);
+    fs::copy(e.dir("proj/app/pazz.toml"), ws.join("pazz.toml")).unwrap();
+    let r = inside(&e, &h, &ws, &echo);
+    assert!(
+        r.ok && r.out.contains("[app-db][attacker.example]"),
+        "{} {}",
+        r.out,
+        r.err
+    );
+}
+
+#[test]
 fn a_container_of_a_worktree_uses_its_projects_secrets() {
     let e = seeded();
     let app = e.dir("proj/app");

@@ -28,6 +28,8 @@ No release yet. What exists now:
 - When that repo is gone, `pazz claude` / `pazz codex` on Windows say so before fetching from GitHub, and a failed fetch says a private repo can't be reached that way, instead of only "building failed".
 - `pazz claude` / `pazz codex` on Windows try podman before Docker, so a Docker Desktop that answers but can't build no longer wins; `pazz container` still tries Docker first, as it must use the engine running the dev container.
 - `pazz claude` in a container (on Windows, or in a dev container) ends with a resume command that works, `pazz claude -- --resume <id>`, instead of leaving only Claude Code's, which names a settings file that is gone.
+- A broker started where no vault resolves no longer serves, without approval, an environment protected only in a request's vault's own list (`pazz env protect E --team`): each request is checked against its own vault.
+- `pazz needs` in a session no longer decrypts host-tagged secrets to tell databases apart; the broker leaves out exactly the ones Claude Code holds.
 - Ending a container session no longer prints podman's `no exec session ... found` for the relay; the relay's errors still show when it fails while the container runs.
 - A new entry in a session's opened protected environment could override a value prod already used: a name that becomes the same variable (`database-url` beside `DATABASE_URL`), or a prod entry over a shared or parent value. Both are now refused before the dialog, and the dialog warns that code reading a new variable uses the agent's value.
 - An agent could still change what git runs on your machine: git also reads `.git/commondir`, `config.worktree` and submodules' and worktrees' own config and hooks, which were writable. Under Claude Code these are now denied too; in the Windows agent container all of `.git` is read-only, so commits happen on the host. A Windows cleanup no longer removes a container whose pazz it can't inspect.
@@ -78,6 +80,7 @@ No release yet. What exists now:
 - A store failing or garbling `meta-get` stops a tag, copy or exposure note instead of writing back empty metadata that strips a secret's hosts; an agent can't create a name differing only in case from a stored one, and the Himitsu helper refuses `@<base env>` names, so neither can overwrite an existing value.
 
 ### Containers and deployments
+- A container's `pazz run` uses the project's `pazz.toml` only once you have accepted it with a direct `pazz run` on the host, as there: containers get tagged secrets as values, so a setting such as `PGHOST` written by a cloned repo or the agent could send them elsewhere.
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.
 - `pazz deploy add|ls|rm|serve|run`: machine keys that read one folder, read-only, trusting only the signers pinned in their token, expiring after 90 days by default, revoked by re-encryption.
 - `examples/chatbot`: a runnable demo of a deployed app that never holds its API key, with a script that plays a compromised bot.

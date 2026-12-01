@@ -319,7 +319,7 @@ pub fn serve(o: Options) -> Result<()> {
 }
 
 /// Each connection on its own thread, so a slow client, an open dialog or a long upstream request
-/// doesn't hold up the rest; answers themselves still run one at a time (see `ANSWER`).
+/// doesn't hold up the rest. Each answer works in its own context (`Ctx`), so answers may overlap.
 #[cfg(unix)]
 pub(crate) fn serve_connections(listener: &UnixListener, policy: &Policy, who: &str) {
     std::thread::scope(|s| {
@@ -333,23 +333,10 @@ pub(crate) fn serve_connections(listener: &UnixListener, policy: &Policy, who: &
     });
 }
 
-/// Answers never overlap, except while one waits for the person (`dialog`).
-static ANSWER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-thread_local! {
-    static HELD: std::cell::RefCell<Option<std::sync::MutexGuard<'static, ()>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Runs `f`, a dialog that may take minutes, without holding up other answers, then takes the
-/// answer lock back. The vault may change meanwhile (a sync, another answer's write), so what
-/// this answer read before is read again afterwards.
+/// Runs `f`, a dialog that may take minutes. The vault may change meanwhile (a sync, another
+/// answer's write), so what this answer read before is read again afterwards.
 fn dialog<T>(cx: &Ctx, f: impl FnOnce() -> T) -> T {
-    let held = HELD.with(|h| h.borrow_mut().take()).is_some();
     let out = f();
-    if held {
-        let g = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
-        HELD.with(|h| *h.borrow_mut() = Some(g));
-    }
     cx.forget();
     out
 }
@@ -419,13 +406,7 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
         {
             Ok(req) if req.op == "proxy" || req.op == "pg" => return proxy(conn, policy, &req.op, owner),
-            Ok(req) => {
-                let g = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
-                HELD.with(|h| *h.borrow_mut() = Some(g));
-                let r = answer(&format!("uid {uid}"), req, policy);
-                HELD.with(|h| h.borrow_mut().take());
-                r
-            }
+            Ok(req) => answer(&format!("uid {uid}"), req, policy),
             Err(e) => Err(e),
         }
     } else {

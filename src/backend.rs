@@ -13,6 +13,7 @@
 //! - `{"op":"meta-put","path":"...","meta":{...}}` → `{}`
 //!
 //! A helper fails with a non-zero exit and a message on stderr.
+use crate::ctx::Ctx;
 use crate::store::Meta;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 /// `command` is `vault` for the built-in Vault/OpenBao client, otherwise a helper program.
@@ -46,38 +46,23 @@ pub struct Caps {
     pub private_env: Vec<String>,
 }
 
-/// What this process has learnt from the store, per vault: its names, values and metadata. A broker
-/// clears it for each request, so a rotated or newly tagged secret is never answered from memory.
+/// What one command or request has learnt from its vault's store (`Ctx`): its names, values and
+/// metadata. A broker builds a new context for each request, so a rotated or newly tagged secret
+/// is never answered from memory.
 #[derive(Default)]
-struct Cache {
-    vault: String,
+pub(crate) struct Cache {
     caps: Option<Caps>,
     paths: Option<Vec<String>>,
     values: BTreeMap<String, Zeroizing<String>>,
     meta: BTreeMap<String, Value>,
 }
 
-static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
-
-fn with_cache<T>(f: impl FnOnce(&mut Cache) -> T) -> T {
-    let name = crate::vault::current().name;
-    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if g.as_ref().is_none_or(|c| c.vault != name) {
-        *g = Some(Cache {
-            vault: name,
-            ..Default::default()
-        });
-    }
-    f(g.as_mut().unwrap())
+fn with_cache<T>(cx: &Ctx, f: impl FnOnce(&mut Cache) -> T) -> T {
+    f(&mut cx.backend.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// Forget everything read from any store.
-pub fn invalidate() {
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-}
-
-fn backend() -> Result<Backend> {
-    crate::vault::current().backend.context("not a backend vault")
+fn backend(cx: &Ctx) -> Result<&Backend> {
+    cx.vault.backend.as_ref().context("not a backend vault")
 }
 
 /// A helper program, by absolute path: never looked up on a PATH an agent may have written to.
@@ -103,8 +88,8 @@ pub fn resolve_command(cmd: &str) -> Result<String> {
         .to_string())
 }
 
-fn call(req: Value) -> Result<Value> {
-    call_with(&backend()?, req)
+fn call(cx: &Ctx, req: Value) -> Result<Value> {
+    call_with(backend(cx)?, req)
 }
 
 /// The helper and everything it starts, so all of it can be stopped together.
@@ -284,12 +269,12 @@ fn hello(b: &Backend) -> Result<Caps> {
     Ok(serde_json::from_value(v)?)
 }
 
-pub fn caps() -> Result<Caps> {
-    if let Some(c) = with_cache(|c| c.caps.clone()) {
+pub fn caps(cx: &Ctx) -> Result<Caps> {
+    if let Some(c) = with_cache(cx, |c| c.caps.clone()) {
         return Ok(c);
     }
-    let c = hello(&backend()?)?;
-    with_cache(|cache| cache.caps = Some(c.clone()));
+    let c = hello(backend(cx)?)?;
+    with_cache(cx, |cache| cache.caps = Some(c.clone()));
     Ok(c)
 }
 
@@ -311,11 +296,11 @@ pub fn private(b: &Backend) -> Result<(Vec<std::path::PathBuf>, Vec<String>)> {
 }
 
 /// Every name in the store, validated as pazz names so a store can't hand pazz a path to misuse.
-pub fn paths() -> Result<Vec<String>> {
-    if let Some(p) = with_cache(|c| c.paths.clone()) {
+pub fn paths(cx: &Ctx) -> Result<Vec<String>> {
+    if let Some(p) = with_cache(cx, |c| c.paths.clone()) {
         return Ok(p);
     }
-    let v = call(json!({"op": "list"}))?;
+    let v = call(cx, json!({"op": "list"}))?;
     let mut out: Vec<String> = v["paths"]
         .as_array()
         .context("backend list: no paths")?
@@ -326,27 +311,27 @@ pub fn paths() -> Result<Vec<String>> {
         .collect();
     out.sort();
     out.dedup();
-    with_cache(|c| c.paths = Some(out.clone()));
+    with_cache(cx, |c| c.paths = Some(out.clone()));
     Ok(out)
 }
 
 /// Fetches these values, and their metadata, in one request each; later reads come from memory.
-pub fn prefetch(paths: &[String]) -> Result<()> {
-    prefetch_meta(paths)?;
-    prefetch_values(paths)
+pub fn prefetch(cx: &Ctx, paths: &[String]) -> Result<()> {
+    prefetch_meta(cx, paths)?;
+    prefetch_values(cx, paths)
 }
 
 /// Metadata decides whether a secret is a placeholder: failing to read it must stop a release,
 /// never make a host-tagged secret look untagged.
-pub fn prefetch_meta(paths: &[String]) -> Result<()> {
-    if !caps()?.meta {
+pub fn prefetch_meta(cx: &Ctx, paths: &[String]) -> Result<()> {
+    if !caps(cx)?.meta {
         return Ok(());
     }
-    let missing: Vec<&String> = with_cache(|c| paths.iter().filter(|p| !c.meta.contains_key(*p)).collect());
+    let missing: Vec<&String> = with_cache(cx, |c| paths.iter().filter(|p| !c.meta.contains_key(*p)).collect());
     if missing.is_empty() {
         return Ok(());
     }
-    let v = call(json!({"op": "meta-get", "paths": missing}))?;
+    let v = call(cx, json!({"op": "meta-get", "paths": missing}))?;
     let mut got = Vec::new();
     for p in missing {
         let m = &v["meta"][p.as_str()];
@@ -358,18 +343,20 @@ pub fn prefetch_meta(paths: &[String]) -> Result<()> {
         }
         got.push((p.clone(), m.clone()));
     }
-    with_cache(|c| c.meta.extend(got));
+    with_cache(cx, |c| c.meta.extend(got));
     Ok(())
 }
 
-fn prefetch_values(paths: &[String]) -> Result<()> {
-    let missing: Vec<String> = with_cache(|c| paths.iter().filter(|p| !c.values.contains_key(*p)).cloned().collect());
+fn prefetch_values(cx: &Ctx, paths: &[String]) -> Result<()> {
+    let missing: Vec<String> = with_cache(cx, |c| {
+        paths.iter().filter(|p| !c.values.contains_key(*p)).cloned().collect()
+    });
     if missing.is_empty() {
         return Ok(());
     }
-    let v = call(json!({"op": "get", "paths": missing}))?;
+    let v = call(cx, json!({"op": "get", "paths": missing}))?;
     let values = v["values"].as_object().context("backend get: no values")?;
-    with_cache(|c| {
+    with_cache(cx, |c| {
         // only what was asked for
         for p in &missing {
             if let Some(s) = values.get(p).and_then(Value::as_str) {
@@ -381,35 +368,35 @@ fn prefetch_values(paths: &[String]) -> Result<()> {
 }
 
 /// Whether the store gave a value for this listed entry.
-pub fn readable(path: &str) -> Result<bool> {
-    prefetch_values(&[path.to_string()])?;
-    Ok(with_cache(|c| c.values.contains_key(path)))
+pub fn readable(cx: &Ctx, path: &str) -> Result<bool> {
+    prefetch_values(cx, &[path.to_string()])?;
+    Ok(with_cache(cx, |c| c.values.contains_key(path)))
 }
 
-pub fn get(path: &str) -> Result<Zeroizing<String>> {
-    prefetch_values(&[path.to_string()])?;
-    with_cache(|c| c.values.get(path).cloned()).with_context(|| format!("{} not found", crate::guard::clean(path)))
+pub fn get(cx: &Ctx, path: &str) -> Result<Zeroizing<String>> {
+    prefetch_values(cx, &[path.to_string()])?;
+    with_cache(cx, |c| c.values.get(path).cloned()).with_context(|| format!("{} not found", crate::guard::clean(path)))
 }
 
-fn writable() -> Result<()> {
-    if !caps()?.write {
+fn writable(cx: &Ctx) -> Result<()> {
+    if !caps(cx)?.write {
         bail!("this vault's backend is read-only; change values in the store itself");
     }
     Ok(())
 }
 
-pub fn put(path: &str, value: &[u8]) -> Result<()> {
-    writable()?;
+pub fn put(cx: &Ctx, path: &str, value: &[u8]) -> Result<()> {
+    writable(cx)?;
     // the store may keep no earlier version to go back to
-    if crate::guard::agent_session() && taken(path)? {
+    if crate::guard::agent_session() && taken(cx, path)? {
         bail!(
             "replacing a value in {}'s store is for you, not an agent",
-            crate::vault::current().name
+            cx.vault.name
         );
     }
     let value = Zeroizing::new(String::from_utf8(value.to_vec()).context("backend values must be text")?);
-    call(json!({"op": "put", "path": path, "value": value.as_str()}))?;
-    with_cache(|c| {
+    call(cx, json!({"op": "put", "path": path, "value": value.as_str()}))?;
+    with_cache(cx, |c| {
         c.values.insert(path.to_string(), value.clone());
         if let Some(p) = c.paths.as_mut()
             && !p.iter().any(|x| x == path)
@@ -422,16 +409,13 @@ pub fn put(path: &str, value: &[u8]) -> Result<()> {
 }
 
 /// Removes an entry from the store. Agents never can: the store may keep no history to undo it.
-pub fn delete(path: &str) -> Result<()> {
+pub fn delete(cx: &Ctx, path: &str) -> Result<()> {
     if crate::guard::agent_session() {
-        bail!(
-            "removing from {}'s store is for you, not an agent",
-            crate::vault::current().name
-        );
+        bail!("removing from {}'s store is for you, not an agent", cx.vault.name);
     }
-    writable()?;
-    call(json!({"op": "delete", "path": path}))?;
-    with_cache(|c| {
+    writable(cx)?;
+    call(cx, json!({"op": "delete", "path": path}))?;
+    with_cache(cx, |c| {
         c.values.remove(path);
         c.meta.remove(path);
         if let Some(p) = c.paths.as_mut() {
@@ -443,34 +427,34 @@ pub fn delete(path: &str) -> Result<()> {
 
 /// Whether writing `path` could replace something already stored. Case-insensitive: a store (a
 /// directory on macOS, a server matching names loosely) may treat `DB-URL` and `db-url` as one.
-pub fn taken(path: &str) -> Result<bool> {
-    Ok(paths()?.iter().any(|p| p.eq_ignore_ascii_case(path)))
+pub fn taken(cx: &Ctx, path: &str) -> Result<bool> {
+    Ok(paths(cx)?.iter().any(|p| p.eq_ignore_ascii_case(path)))
 }
 
-pub fn meta_get(path: &str) -> Result<Meta> {
-    prefetch_meta(&[path.to_string()])?;
-    Ok(match with_cache(|c| c.meta.get(path).cloned()) {
+pub fn meta_get(cx: &Ctx, path: &str) -> Result<Meta> {
+    prefetch_meta(cx, &[path.to_string()])?;
+    Ok(match with_cache(cx, |c| c.meta.get(path).cloned()) {
         Some(v) if !v.is_null() => serde_json::from_value(v)?,
         _ => Meta::default(),
     })
 }
 
-pub fn meta_put(path: &str, meta: &Meta) -> Result<()> {
-    writable()?;
-    if !caps()?.meta {
+pub fn meta_put(cx: &Ctx, path: &str, meta: &Meta) -> Result<()> {
+    writable(cx)?;
+    if !caps(cx)?.meta {
         bail!("this vault's backend keeps no keywords, descriptions or hosts");
     }
-    call(json!({"op": "meta-put", "path": path, "meta": meta}))?;
-    with_cache(|c| c.meta.insert(path.to_string(), json!(meta)));
+    call(cx, json!({"op": "meta-put", "path": path, "meta": meta}))?;
+    with_cache(cx, |c| c.meta.insert(path.to_string(), json!(meta)));
     Ok(())
 }
 
 /// Commands that work on the git repo itself have nothing to do in a backend vault.
-pub fn refuse(what: &str) -> Result<()> {
-    if crate::vault::current().backend.is_some() {
+pub fn refuse(cx: &Ctx, what: &str) -> Result<()> {
+    if cx.vault.backend.is_some() {
         bail!(
             "`pazz {what}` works on pazz's own git vault; {} keeps its values in another store, which owns versions, access and sync",
-            crate::vault::current().name
+            cx.vault.name
         );
     }
     Ok(())

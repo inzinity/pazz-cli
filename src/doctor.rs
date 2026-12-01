@@ -1,4 +1,5 @@
 //! `pazz doctor`: checks, in one place, what the other commands would only discover one at a time.
+use crate::ctx::Ctx;
 use crate::{agent, envs, guard, manifest, store, vault};
 use anyhow::Result;
 use std::path::Path;
@@ -37,13 +38,13 @@ fn on_path(cmd: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
 }
 
-pub fn doctor() -> Result<()> {
+pub fn doctor(cx: &Ctx) -> Result<()> {
     let mut r = Report { problems: 0 };
-    let v = vault::current();
+    let v = cx.vault.clone();
     println!("vault {}", v.name);
     if let Some(b) = &v.backend {
         // another store: reaching it is the check; its own tools cover versions and access
-        match crate::backend::paths() {
+        match crate::backend::paths(cx) {
             Ok(p) => r.ok(&format!("backend {} reachable, {} secrets", b.command, p.len())),
             Err(e) => {
                 r.fail(&format!("backend {}: {e:#}", b.command));
@@ -51,29 +52,29 @@ pub fn doctor() -> Result<()> {
             }
         }
     } else {
-        if !store::store_dir().exists() {
+        if !store::store_dir(cx).exists() {
             r.fail("no store; run `pazz init` (or `pazz init --remote <url>` on another machine)");
             return finish(r);
         }
-        r.ok(&format!("store at {}", store::store_dir().display()));
-        match agent::remaining() {
+        r.ok(&format!("store at {}", store::store_dir(cx).display()));
+        match agent::remaining(cx) {
             Some(d) => r.ok(&format!("unlocked, {} min left", d.as_secs() / 60)),
             None => r.warn("locked: commands will ask for the passphrase (`pazz unlock`)"),
         }
-        if store::pin_matches() {
+        if store::pin_matches(cx) {
             r.ok("who can read and sign the vault is as you last trusted it");
         } else {
             r.fail("recipients or signers changed since you last trusted them; review with `pazz trust`");
         }
-        match manifest::load() {
+        match manifest::load(cx) {
             Ok(m) => {
-                match manifest::audit(&m).len() {
+                match manifest::audit(cx, &m).len() {
                     0 => r.ok(&format!("{} entries, all match the signed manifest", m.entries.len())),
                     n => r.fail(&format!(
                         "{n} entries differ from the signed manifest; see `pazz trust verify`"
                     )),
                 }
-                match (&m.expires, manifest::expiry_warning(&m)) {
+                match (&m.expires, manifest::expiry_warning(cx, &m)) {
                     (_, Some(w)) => r.warn(&w),
                     (Some(e), None) => r.ok(&format!("signed state valid until {e}; sync renews it")),
                     (None, None) => r.warn(
@@ -83,11 +84,11 @@ pub fn doctor() -> Result<()> {
             }
             Err(e) => r.fail(&format!("{e:#}")),
         }
-        audit_protected(&r);
+        audit_protected(cx, &r);
     }
     let today = store::today();
-    for s in store::all_secrets("") {
-        let m = store::read_meta(&s);
+    for s in store::all_secrets(cx, "") {
+        let m = store::read_meta(cx, &s);
         if !m.exposed.is_empty() {
             r.warn(&format!(
                 "{} was exposed ({}): rotate it",
@@ -111,7 +112,7 @@ pub fn doctor() -> Result<()> {
     }
     // a store keeps every machine in step by itself; only a git vault has a remote to check
     if v.backend.is_none() {
-        let remote = crate::admin::git_out(&["remote"]).unwrap_or_default();
+        let remote = crate::admin::git_out(cx, &["remote"]).unwrap_or_default();
         if remote.trim().is_empty() {
             r.warn("no remote: the vault lives only on this machine (`pazz git remote add origin <url>`)");
         } else {
@@ -135,7 +136,7 @@ pub fn doctor() -> Result<()> {
     } else {
         r.ok(&format!("scope {}", guard::clean(&scope)));
     }
-    let protected = envs::protected(&vault::load()?);
+    let protected = envs::protected(&vault::load()?, Some(cx));
     r.ok(&format!("protected environments: {}", protected.join(", ")));
     for f in [
         ".env",
@@ -245,15 +246,15 @@ const STALE_DAYS: i64 = 180;
 
 /// What an auditor asks of production: who besides its operators can decrypt it, and when its
 /// values were last rotated.
-fn audit_protected(r: &Report) {
-    let protected = envs::protected(&vault::load().unwrap_or_default());
+fn audit_protected(cx: &Ctx, r: &Report) {
+    let protected = envs::protected(&vault::load().unwrap_or_default(), Some(cx));
     let in_protected = |s: &str| {
         envs::of_path(s)
             .filter(|e| protected.iter().any(|p| p == e))
             .map(String::from)
     };
     let mut folders: Vec<String> = Vec::new();
-    for s in store::all_secrets("") {
+    for s in store::all_secrets(cx, "") {
         if in_protected(&s).is_some()
             && let Some((dir, _)) = s.rsplit_once('/')
             && !folders.iter().any(|f| f == dir)
@@ -262,7 +263,7 @@ fn audit_protected(r: &Report) {
         }
     }
     for f in &folders {
-        if let Ok((from, n)) = store::readers_of(f)
+        if let Ok((from, n)) = store::readers_of(cx, f)
             && from != *f
             && n > 1
         {
@@ -275,7 +276,7 @@ fn audit_protected(r: &Report) {
         }
     }
     // newest change per entry, from one pass over history
-    let log = crate::admin::git_out(&["log", "--format=%x00%ct", "--name-only"]).unwrap_or_default();
+    let log = crate::admin::git_out(cx, &["log", "--format=%x00%ct", "--name-only"]).unwrap_or_default();
     let mut changed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let mut when = 0;
     for l in log.lines() {
@@ -286,9 +287,9 @@ fn audit_protected(r: &Report) {
         }
     }
     let today = store::today();
-    for s in store::all_secrets("") {
+    for s in store::all_secrets(cx, "") {
         let Some(e) = in_protected(&s) else { continue };
-        if !store::read_meta(&s).expires.is_empty() {
+        if !store::read_meta(cx, &s).expires.is_empty() {
             continue;
         }
         if let Some(days) = changed.get(&s).map(|d| today - d)

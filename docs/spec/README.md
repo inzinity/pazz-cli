@@ -32,7 +32,7 @@ Next:
 
 4. Split the core into a Rust workspace, one pull request per step, with no behaviour change unless a step says so. The remaining steps, in short ([full table with gates](plugin-protocol.md#83-step-order)):
    3. workspace skeleton;
-   4. replace ambient globals on the store path with an explicit context;
+   4. replace ambient globals on the store path with an explicit context (done: `ctx::Ctx`);
    5. `Store` trait and its implementations;
    6. extract `pazz-core`;
    7. extract the proxy and Postgres relays;

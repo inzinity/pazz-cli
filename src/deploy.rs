@@ -7,6 +7,7 @@
 //! `pazz deploy run` (a CI step) reads a checkout of the vault with that key. It is read-only: it has
 //! no signing key, and it trusts the signers pinned in its token rather than whatever the checked-out
 //! repo lists, so a compromised repo cannot change what it believes.
+use crate::ctx::Ctx;
 use crate::{broker, crypto, guard, runner, store, vault};
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, bail};
@@ -46,8 +47,8 @@ fn check_name(n: &str) -> Result<()> {
 }
 
 /// Every deployment in this vault: (name, folder, public key), once per folder it can read.
-fn list() -> Vec<(String, String, String)> {
-    let root = store::store_dir();
+fn list(cx: &Ctx) -> Vec<(String, String, String)> {
+    let root = store::store_dir(cx);
     let mut out = Vec::new();
     for e in walkdir::WalkDir::new(&root)
         .into_iter()
@@ -61,7 +62,7 @@ fn list() -> Vec<(String, String, String)> {
             .and_then(|p| p.strip_prefix(&root).ok())
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
-        let text = store::read_capped(e.path(), store::TRUST_CAP)
+        let text = store::read_capped(cx, e.path(), store::TRUST_CAP)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
         let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -76,8 +77,8 @@ fn list() -> Vec<(String, String, String)> {
     out
 }
 
-pub fn ls() -> Result<()> {
-    for (name, folder, key) in list() {
+pub fn ls(cx: &Ctx) -> Result<()> {
+    for (name, folder, key) in list(cx) {
         println!(
             "{}  {}  {}…",
             guard::clean(&name),
@@ -88,10 +89,10 @@ pub fn ls() -> Result<()> {
     Ok(())
 }
 
-pub fn add(name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()> {
+pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()> {
     guard::require_human("deploy add")?;
     check_name(name)?;
-    if list().iter().any(|(n, _, _)| n == name) {
+    if list(cx).iter().any(|(n, _, _)| n == name) {
         bail!("deployment {name} exists; remove it first with `pazz deploy rm {name}`");
     }
     if path.trim_matches('/').is_empty() {
@@ -121,22 +122,22 @@ pub fn add(name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()
         let id = age::x25519::Identity::generate();
         // its own file, if it has one; otherwise a file with just this key, so the folder keeps
         // following its parent's members (see store::recipient_lines)
-        let (file, text) = store::folder_recipients(&folder)?;
-        let text = if file == store::store_dir().join(&folder).join(store::RECIPIENTS) {
+        let (file, text) = store::folder_recipients(cx, &folder)?;
+        let text = if file == store::store_dir(cx).join(&folder).join(store::RECIPIENTS) {
             text.trim_end().to_string() + "\n"
         } else {
             String::new()
         };
         let text = format!("{text}{MARK}{name}\n{}\n", id.to_public());
-        store::set_folder_recipients(&folder, &text)?;
-        store::commit(&format!("deploy {name}: may read {folder}"));
-        let signers = std::fs::read_to_string(store::store_dir().join(store::SIGNERS))?
+        store::set_folder_recipients(cx, &folder, &text)?;
+        store::commit(cx, &format!("deploy {name}: may read {folder}"));
+        let signers = std::fs::read_to_string(store::store_dir(cx).join(store::SIGNERS))?
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(String::from)
             .collect();
-        let m = crate::manifest::load()?;
+        let m = crate::manifest::load(cx)?;
         Ok(Zeroizing::new(format!(
             "{TOKEN_PREFIX}{}",
             B64.encode(serde_json::to_vec(&Token {
@@ -186,9 +187,9 @@ pub fn add(name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()
     Ok(())
 }
 
-pub fn rm(name: &str) -> Result<()> {
+pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
     guard::require_human("deploy rm")?;
-    let folders: Vec<String> = list()
+    let folders: Vec<String> = list(cx)
         .into_iter()
         .filter(|(n, _, _)| n == name)
         .map(|(_, f, _)| f)
@@ -196,7 +197,7 @@ pub fn rm(name: &str) -> Result<()> {
     if folders.is_empty() {
         bail!("no deployment named {}", guard::clean(name));
     }
-    let root = store::store_dir();
+    let root = store::store_dir(cx);
     let mut readable = Vec::new();
     for folder in &folders {
         let text = std::fs::read_to_string(root.join(folder).join(store::RECIPIENTS))?;
@@ -210,13 +211,13 @@ pub fn rm(name: &str) -> Result<()> {
             }
         }
         readable.extend(
-            store::all_secrets(folder)
+            store::all_secrets(cx, folder)
                 .into_iter()
                 .filter(|s| !s[folder.len() + 1..].contains('/')),
         );
-        store::set_folder_recipients(folder, &(kept.join("\n") + "\n"))?;
+        store::set_folder_recipients(cx, folder, &(kept.join("\n") + "\n"))?;
     }
-    store::commit(&format!("deploy {name}: revoked"));
+    store::commit(cx, &format!("deploy {name}: revoked"));
     eprintln!("[pazz] revoked {name}; run `pazz sync`. It could read, so rotate:");
     for s in readable {
         eprintln!("  {}", guard::clean(&s));
@@ -256,9 +257,10 @@ fn token() -> Result<Token> {
 
 /// Sets this process up as the deployment: the vault checkout in PAZZ_DIR, the machine key, and
 /// only the signers pinned in the token.
-fn machine(allow_expired: bool) -> Result<Token> {
+fn machine(allow_expired: bool) -> Result<(Token, Ctx)> {
     let t = token()?;
-    vault::use_vault(vault::resolve(None, false)?);
+    let ctx = Ctx::new(vault::resolve(None, false)?, None);
+    let cx = &ctx;
     store::forbid_prompts();
     store::pin_signers(
         t.signers
@@ -267,7 +269,7 @@ fn machine(allow_expired: bool) -> Result<Token> {
             .collect::<Result<_>>()?,
     );
     let id = age::x25519::Identity::from_str(&t.key).map_err(|e| anyhow::anyhow!("deployment key: {e}"))?;
-    store::cache_identity(&id);
+    store::cache_identity(cx, &id);
     check_name(&t.name)?;
     if t.folder.is_empty() {
         bail!("damaged deployment token");
@@ -275,14 +277,14 @@ fn machine(allow_expired: bool) -> Result<Token> {
     store::check_name(&t.folder)?;
     // verify the checkout against the pinned signers now: a vault it can't trust, or a checkout
     // with its manifest deleted, must stop the deployment, not look like an empty folder
-    if !store::store_dir().join(crate::manifest::FILE).exists() {
+    if !store::store_dir(cx).join(crate::manifest::FILE).exists() {
         bail!(
             "{} has no signed manifest; is PAZZ_DIR a checkout of the vault?",
-            store::store_dir().display()
+            store::store_dir(cx).display()
         );
     }
-    still_valid(&t)?;
-    let m = crate::manifest::load()?;
+    still_valid(cx, &t)?;
+    let m = crate::manifest::load(cx)?;
     // a fresh container remembers no newer state: only a signature that expires says this one isn't
     // an old one served again
     if crate::manifest::expired(&m) {
@@ -294,8 +296,8 @@ fn machine(allow_expired: bool) -> Result<Token> {
         }
         eprintln!("[pazz deploy] WARNING: serving a vault state that expired at {when} (--allow-expired)");
     }
-    warn_expiry(&m);
-    Ok(t)
+    warn_expiry(cx, &m);
+    Ok((t, ctx))
 }
 
 /// Not about time, so checked on every request too: the vault the token is for, and no state from
@@ -315,9 +317,9 @@ fn check_state(t: &Token, m: &crate::manifest::Manifest) -> Result<()> {
 }
 
 /// At most once an hour, so a sidecar refreshing every minute doesn't flood its log.
-fn warn_expiry(m: &crate::manifest::Manifest) {
+fn warn_expiry(cx: &Ctx, m: &crate::manifest::Manifest) {
     static LAST: std::sync::Mutex<i64> = std::sync::Mutex::new(i64::MIN);
-    let Some(w) = crate::manifest::expiry_warning(m) else {
+    let Some(w) = crate::manifest::expiry_warning(cx, m) else {
         return;
     };
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -332,11 +334,11 @@ fn warn_expiry(m: &crate::manifest::Manifest) {
 /// again on every request a long-running sidecar answers, since the pod and the checkout outlive
 /// the moment it started. The newest state used is remembered, as on a developer's machine, so a
 /// restart can't be served an older one: `manifest::load` refuses anything below it.
-fn still_valid(t: &Token) -> Result<()> {
-    let m = crate::manifest::load()?;
+fn still_valid(cx: &Ctx, t: &Token) -> Result<()> {
+    let m = crate::manifest::load(cx)?;
     check_state(t, &m)?;
-    if !crate::manifest::covers(&crate::manifest::acked(), &m.clock) {
-        crate::manifest::ack(&m.clock).context("recording the vault state this deployment uses")?;
+    if !crate::manifest::covers(&crate::manifest::acked(cx), &m.clock) {
+        crate::manifest::ack(cx, &m.clock).context("recording the vault state this deployment uses")?;
     }
     // the checkout must be at least as new as the vault was when the token was made: someone who
     // can push can't serve the deployment a state from before it existed (e.g. a value since rotated)
@@ -359,14 +361,14 @@ fn still_valid(t: &Token) -> Result<()> {
 static SERVING: std::sync::OnceLock<Token> = std::sync::OnceLock::new();
 
 /// For the sidecar's broker, before each release.
-pub fn serving_still_valid() -> Result<()> {
-    SERVING.get().map_or(Ok(()), still_valid)
+pub fn serving_still_valid(cx: &Ctx) -> Result<()> {
+    SERVING.get().map_or(Ok(()), |t| still_valid(cx, t))
 }
 
 /// CI and scripts: run one command with the folder's secrets, masked in its output.
 pub fn run(cmd: &[String]) -> Result<()> {
-    let t = machine(false)?;
-    let secrets = runner::folder_secrets(&t.folder)?;
+    let (t, cx) = machine(false)?;
+    let secrets = runner::folder_secrets(&cx, &t.folder)?;
     std::process::exit(runner::exec(cmd, &secrets, &[], true)?)
 }
 
@@ -377,8 +379,8 @@ pub static CHECKOUT: std::sync::RwLock<()> = std::sync::RwLock::new(());
 /// Fetches the vault repo and moves the checkout to it, but only to a state whose manifest the
 /// token's signers signed and that is no older than the one served now: whoever can push can't
 /// serve a running deployment an earlier state (a value since rotated).
-fn refresh_checkout() -> Result<()> {
-    let dir = store::store_dir();
+fn refresh_checkout(cx: &Ctx) -> Result<()> {
+    let dir = store::store_dir(cx);
     let git = |args: &[&str]| -> Result<Vec<u8>> {
         let o = std::process::Command::new("git")
             .arg("-C")
@@ -403,10 +405,10 @@ fn refresh_checkout() -> Result<()> {
     }
     let json = git(&["show", "FETCH_HEAD:.pazz-manifest"])?;
     let sig = git(&["show", "FETCH_HEAD:.pazz-manifest.sig"])?;
-    let new = crate::manifest::parse_verified(&json, &sig)?;
-    let current = crate::manifest::load()?;
+    let new = crate::manifest::parse_verified(cx, &json, &sig)?;
+    let current = crate::manifest::load(cx)?;
     if new.clock == current.clock && new.entries == current.entries {
-        warn_expiry(&current);
+        warn_expiry(cx, &current);
         return Ok(());
     }
     // equal clocks with different entries are concurrent states, neither newer
@@ -420,10 +422,10 @@ fn refresh_checkout() -> Result<()> {
             new.expires.unwrap_or_default()
         );
     }
-    warn_expiry(&new);
+    warn_expiry(cx, &new);
     let _moving = CHECKOUT.write().unwrap_or_else(|e| e.into_inner());
     git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
-    crate::manifest::invalidate();
+    crate::manifest::invalidate(cx);
     eprintln!("[pazz deploy] serving the vault repo as it is now");
     Ok(())
 }
@@ -436,16 +438,19 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
     if allow_expired {
         guard::require_human("deploy serve --allow-expired")?;
     }
-    let _ = SERVING.set(machine(allow_expired)?);
+    let (t, cx) = machine(allow_expired)?;
+    let _ = SERVING.set(t);
     let t = SERVING.get().context("deployment token")?;
     if let Some(every) = refresh {
-        if !store::store_dir().join(".git").exists() {
+        if !store::store_dir(&cx).join(".git").exists() {
             bail!("--refresh needs the checkout to be a git clone of the vault repo");
         }
+        // its own context: what it caches is the state it last moved the checkout to
+        let refresher = Ctx::new(cx.vault.clone(), None);
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(every);
-                if let Err(e) = refresh_checkout() {
+                if let Err(e) = refresh_checkout(&refresher) {
                     eprintln!("[pazz deploy] refresh: {e:#}; still serving the checkout as it was");
                 }
             }
@@ -468,7 +473,7 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
         held: None,
         session: None,
         map: Vec::new(),
-        fixed: Some(t.folder.clone()),
+        fixed: Some((t.folder.clone(), cx.vault.clone())),
         homes: Vec::new(),
         vault: None,
         placeholders: Some(Default::default()),

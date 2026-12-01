@@ -1,3 +1,4 @@
+use crate::ctx::Ctx;
 use crate::{guard, store, vault};
 use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
@@ -31,20 +32,20 @@ pub fn select<T>(items: Vec<(String, T)>, only: &[String]) -> Result<Vec<(String
 
 /// A value, or none for an entry another store lists but holds nothing pazz can read (a soft-deleted
 /// secret, one with several fields): that one is skipped with a warning, the rest still run.
-pub fn value_if_readable(path: &str) -> Result<Option<Zeroizing<String>>> {
-    if crate::vault::current().backend.is_some() && !crate::backend::readable(path)? {
+pub fn value_if_readable(cx: &Ctx, path: &str) -> Result<Option<Zeroizing<String>>> {
+    if cx.vault.backend.is_some() && !crate::backend::readable(cx, path)? {
         eprintln!(
             "[pazz] {} is listed in the store but has no value pazz can read (it reads the field `value`, or the only field); skipped",
             guard::clean(path)
         );
         return Ok(None);
     }
-    value(path).map(Some)
+    value(cx, path).map(Some)
 }
 
-pub fn value(path: &str) -> Result<Zeroizing<String>> {
+pub fn value(cx: &Ctx, path: &str) -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(
-        String::from_utf8_lossy(&store::read(path)?)
+        String::from_utf8_lossy(&store::read(cx, path)?)
             .trim_end_matches('\n')
             .to_string(),
     ))
@@ -52,22 +53,22 @@ pub fn value(path: &str) -> Result<Zeroizing<String>> {
 
 /// Exactly the secrets directly in `folder`, as a deployment sees them: no parents, no environment
 /// overlay, nothing below. Decrypted with whatever identity is in use.
-pub fn folder_secrets(folder: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
-    folder_entries(folder)?
+pub fn folder_secrets(cx: &Ctx, folder: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
+    folder_entries(cx, folder)?
         .into_iter()
-        .map(|(k, p)| Ok((k, value(&p)?)))
+        .map(|(k, p)| Ok((k, value(cx, &p)?)))
         .collect()
 }
 
 /// (variable, store path) for each secret directly in `folder`; nothing decrypted yet.
-pub fn folder_entries(folder: &str) -> Result<Vec<(String, String)>> {
+pub fn folder_entries(cx: &Ctx, folder: &str) -> Result<Vec<(String, String)>> {
     // an untrusted or tampered manifest must be an error, never an empty set of secrets; so must a
     // signed entry missing from the checkout, which could otherwise drop a setting the app needs
-    let m = crate::manifest::load()?;
+    let m = crate::manifest::load(cx)?;
     if let Some(gone) = m
         .entries
         .keys()
-        .find(|p| p.starts_with(&format!("{folder}/")) && !store::exists(p))
+        .find(|p| p.starts_with(&format!("{folder}/")) && !store::exists(cx, p))
     {
         bail!(
             "{} is signed into the vault but missing here; the checkout is incomplete or was tampered with",
@@ -75,7 +76,7 @@ pub fn folder_entries(folder: &str) -> Result<Vec<(String, String)>> {
         );
     }
     let mut out = Vec::new();
-    for s in store::all_secrets(folder) {
+    for s in store::all_secrets(cx, folder) {
         let rest = &s[folder.len() + 1..];
         if rest.contains('/') {
             continue;
@@ -95,8 +96,8 @@ pub fn folder_entries(folder: &str) -> Result<Vec<(String, String)>> {
 
 /// (env var name, store path) for each secret directly in `scope` and each parent down to `floor`;
 /// deeper wins. Nothing is decrypted.
-pub fn scope_entries(scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
-    crate::manifest::load()?;
+pub fn scope_entries(cx: &Ctx, scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
+    crate::manifest::load(cx)?;
     // a directory named `@prod` would otherwise make its environment level the scope, selecting a
     // (possibly protected) environment without --env and past the broker's --allow-env
     if crate::envs::of_path(scope).is_some() {
@@ -117,7 +118,7 @@ pub fn scope_entries(scope: &str, floor: &str) -> Result<Vec<(String, String)>> 
     }
     prefixes.retain(|p| floor.is_empty() || p == floor || p.starts_with(&format!("{floor}/")));
     // at each level the selected environment overrides the shared values
-    if let Some(e) = crate::envs::current() {
+    if let Some(e) = &cx.env {
         prefixes = prefixes
             .into_iter()
             .flat_map(|p| {
@@ -132,7 +133,7 @@ pub fn scope_entries(scope: &str, floor: &str) -> Result<Vec<(String, String)>> 
     }
     let mut out: Vec<(String, String)> = Vec::new();
     for p in prefixes {
-        for s in store::all_secrets(&p) {
+        for s in store::all_secrets(cx, &p) {
             let rest = if p.is_empty() { &s[..] } else { &s[p.len() + 1..] };
             if rest.contains('/') {
                 continue;
@@ -152,37 +153,37 @@ pub fn scope_entries(scope: &str, floor: &str) -> Result<Vec<(String, String)>> 
     Ok(out)
 }
 
-pub fn run_with_secrets(cmd: &[String], mask: bool, only: &[String]) -> Result<()> {
+pub fn run_with_secrets(cx: &Ctx, cmd: &[String], mask: bool, only: &[String]) -> Result<()> {
     // an unreadable store would otherwise look empty and run the command with no secrets
-    if let Err(e) = std::fs::read_dir(store::store_dir())
+    if let Err(e) = std::fs::read_dir(store::store_dir(cx))
         && e.kind() == std::io::ErrorKind::PermissionDenied
     {
         bail!(
             "cannot read the vault ({e}); inside an agent sandbox pazz works through the session's broker (PAZZ_BROKER)"
         );
     }
-    let all = scope_entries(&store::scope_prefix(), "")?;
+    let all = scope_entries(cx, &store::scope_prefix(), "")?;
     if only.is_empty() {
         crate::needs::warn(&all.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
     }
     let entries = select(all, only)?;
-    store::prefetch(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
+    store::prefetch(cx, &entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     for (k, p) in &entries {
-        for w in store::warnings(p, k) {
+        for w in store::warnings(cx, p, k) {
             eprintln!("[pazz] {w}");
         }
     }
     let secrets: Vec<(String, Zeroizing<String>)> = entries
         .into_iter()
-        .filter_map(|(k, p)| value_if_readable(&p).transpose().map(|v| v.map(|v| (k, v))))
+        .filter_map(|(k, p)| value_if_readable(cx, &p).transpose().map(|v| v.map(|v| (k, v))))
         .collect::<Result<_>>()?;
-    let settings = crate::settings::current(crate::envs::current().as_deref())?;
+    let settings = crate::settings::current(cx.env.as_deref())?;
     crate::settings::check_against(&settings.vars, secrets.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
     crate::settings::reviewed(&settings)?;
     let plain: Vec<(String, Zeroizing<String>)> =
         settings.vars.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect();
     if vault::is_multi() {
-        eprintln!("[pazz] vault: {}", vault::current().name);
+        eprintln!("[pazz] vault: {}", cx.vault.name);
     }
     std::process::exit(exec(cmd, &secrets, &plain, mask)?)
 }

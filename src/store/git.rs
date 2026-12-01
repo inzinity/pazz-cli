@@ -3,29 +3,29 @@ use super::*;
 
 /// Concurrent edits on two machines both change the manifest; let git keep either side, because
 /// `pazz sync` rebuilds and re-signs it from what both sides signed.
-pub fn git_setup() -> Result<()> {
-    let attrs = store_dir().join(".gitattributes");
-    reject_symlinks(&attrs)?;
+pub fn git_setup(cx: &Ctx) -> Result<()> {
+    let attrs = store_dir(cx).join(".gitattributes");
+    reject_symlinks(cx, &attrs)?;
     let cur = fs::read_to_string(&attrs).unwrap_or_default();
     if !cur.contains(".pazz-manifest merge=pazz-manifest") {
-        let trusted = pin_matches();
+        let trusted = pin_matches(cx);
         let line = ".pazz-manifest merge=pazz-manifest\n.pazz-manifest.sig merge=pazz-manifest\n";
         write_private(&attrs, (cur + line).as_bytes())?;
         if trusted {
-            set_pin()?;
+            set_pin(cx)?;
         }
     }
-    if store_dir().join(".git").exists() {
+    if store_dir(cx).join(".git").exists() {
         let set = |k: &str, v: &str| {
             Command::new("git")
                 .arg("-C")
-                .arg(store_dir())
+                .arg(store_dir(cx))
                 .args(["config", k, v])
                 .status()
         };
-        keep_bytes_exact()?;
+        keep_bytes_exact(cx)?;
         set("merge.pazz-manifest.name", "pazz manifest (rebuilt by pazz sync)")?;
-        ensure_git_identity();
+        ensure_git_identity(cx);
         set("merge.pazz-manifest.driver", "true")?;
     }
     Ok(())
@@ -35,13 +35,13 @@ pub fn git_setup() -> Result<()> {
 /// exact bytes. Line-end conversion comes from `core.autocrlf` (the Windows default) or a `text`
 /// attribute in the user's own attributes files; `* -text` in the repo's info/attributes overrides
 /// every attributes file, isn't committed, and so leaves the trust pin alone.
-pub fn keep_bytes_exact() -> Result<()> {
-    let info = store_dir().join(".git").join("info");
+pub fn keep_bytes_exact(cx: &Ctx) -> Result<()> {
+    let info = store_dir(cx).join(".git").join("info");
     fs::create_dir_all(&info)?;
     write_private(&info.join("attributes"), b"* -text\n")?;
     let ok = Command::new("git")
         .arg("-C")
-        .arg(store_dir())
+        .arg(store_dir(cx))
         .args(["config", "core.autocrlf", "false"])
         .status()?
         .success();
@@ -51,10 +51,10 @@ pub fn keep_bytes_exact() -> Result<()> {
     Ok(())
 }
 
-pub fn git(args: &[&str]) -> Result<bool> {
+pub fn git(cx: &Ctx, args: &[&str]) -> Result<bool> {
     Ok(Command::new("git")
         .arg("-C")
-        .arg(store_dir())
+        .arg(store_dir(cx))
         .args(args)
         .status()?
         .success())
@@ -62,15 +62,15 @@ pub fn git(args: &[&str]) -> Result<bool> {
 
 /// Commits whatever changed. The change itself is already on disk and signed; a failed commit
 /// (e.g. a git hook or commit signing that can't run) is reported, and `sync` commits it later.
-pub fn commit(msg: &str) {
-    if !store_dir().join(".git").exists() {
+pub fn commit(cx: &Ctx, msg: &str) {
+    if !store_dir(cx).join(".git").exists() {
         return;
     }
-    let _lock = vault_lock();
-    let git = |a: &[&str]| Command::new("git").arg("-C").arg(store_dir()).args(a).output();
+    let _lock = vault_lock(cx);
+    let git = |a: &[&str]| Command::new("git").arg("-C").arg(store_dir(cx)).args(a).output();
     let _ = git(&["add", "-A"]);
-    if pending_changes() {
-        ensure_git_identity();
+    if pending_changes(cx) {
+        ensure_git_identity(cx);
         match git(&["commit", "-q", "-m", msg]) {
             Ok(o) if o.status.success() => {}
             Ok(o) => eprintln!(
@@ -84,8 +84,8 @@ pub fn commit(msg: &str) {
 
 /// A machine with no git identity (a fresh server or container) commits and rebases as "pazz":
 /// set in the vault repository only, and only for what isn't set already.
-pub fn ensure_git_identity() {
-    let git = |a: &[&str]| Command::new("git").arg("-C").arg(store_dir()).args(a).output();
+pub fn ensure_git_identity(cx: &Ctx) {
+    let git = |a: &[&str]| Command::new("git").arg("-C").arg(store_dir(cx)).args(a).output();
     for (key, fallback) in [("user.name", "pazz"), ("user.email", "pazz@localhost")] {
         if git(&["config", key]).is_ok_and(|o| o.stdout.is_empty()) {
             let _ = git(&["config", key, fallback]);
@@ -94,10 +94,10 @@ pub fn ensure_git_identity() {
 }
 
 /// Changes in the vault's working tree that aren't committed yet.
-pub fn pending_changes() -> bool {
+pub fn pending_changes(cx: &Ctx) -> bool {
     Command::new("git")
         .arg("-C")
-        .arg(store_dir())
+        .arg(store_dir(cx))
         .args(["status", "--porcelain"])
         .output()
         .is_ok_and(|o| !o.stdout.is_empty())

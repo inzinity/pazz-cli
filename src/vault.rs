@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 pub const DEFAULT: &str = "default";
 
@@ -77,9 +76,8 @@ pub struct Bind {
     pub vault: String,
 }
 
-static CURRENT: Mutex<Option<Vault>> = Mutex::new(None);
-
-pub fn use_vault(v: Vault) {
+/// Run whenever a vault is selected for a command or request (`Ctx::new`).
+pub(crate) fn prepare(v: &Vault) {
     // a vault in another store still keeps its sessions' settings and logs here, as a git vault does
     #[cfg(unix)]
     if v.backend.is_some()
@@ -89,8 +87,7 @@ pub fn use_vault(v: Vault) {
         let _ = create_private_dir(d);
     }
     #[cfg(unix)]
-    private_dirs(&v);
-    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    private_dirs(v);
 }
 
 /// `create_dir_all`, with every directory it creates 0700 from the start.
@@ -127,15 +124,6 @@ fn private_dirs(v: &Vault) {
             let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
         }
     }
-}
-
-/// The selected vault, if a command has selected one yet.
-pub fn selected() -> Option<Vault> {
-    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-pub fn current() -> Vault {
-    CURRENT.lock().unwrap().clone().expect("vault not selected")
 }
 
 pub(crate) fn config_root() -> PathBuf {

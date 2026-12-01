@@ -1,6 +1,7 @@
 //! `pazz scan`: finds your stored values where they shouldn't be: in project files, in what you're
 //! about to commit, or in coding agents' transcripts. Pattern scanners guess what looks like a
 //! secret; pazz knows the actual values, so a hit is real. Reports names and places, never values.
+use crate::ctx::Ctx;
 use crate::{guard, runner, store};
 use anyhow::{Result, bail};
 use memchr::memmem::Finder;
@@ -68,14 +69,14 @@ fn walk(p: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn scan(o: Opts) -> Result<()> {
+pub fn scan(cx: &Ctx, o: Opts) -> Result<()> {
     if guard::agent_session() {
         bail!("`pazz scan` decrypts every secret, so only you can run it, outside agent sessions");
     }
     let mut secrets: Vec<(String, Vec<Finder<'static>>)> = Vec::new();
-    for s in store::all_secrets("") {
+    for s in store::all_secrets(cx, "") {
         // one damaged entry must not switch off the scan for all the others
-        let v = match runner::value(&s) {
+        let v = match runner::value(cx, &s) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("[pazz] not scanning for {}: {e:#}", guard::clean(&s));
@@ -91,7 +92,9 @@ pub fn scan(o: Opts) -> Result<()> {
             secrets.push((s, finders));
         }
     }
-    let store = store::store_dir().canonicalize().unwrap_or_else(|_| store::store_dir());
+    let store = store::store_dir(cx)
+        .canonicalize()
+        .unwrap_or_else(|_| store::store_dir(cx));
     // (label, reader, an agent transcript?): what's in a transcript was sent to a model
     let mut sources: Vec<(String, Source, bool)> = Vec::new();
     if o.staged {
@@ -165,14 +168,14 @@ pub fn scan(o: Opts) -> Result<()> {
     sent.sort();
     sent.dedup();
     for n in &sent {
-        let mut m = store::try_read_meta(n)?;
+        let mut m = store::try_read_meta(cx, n)?;
         if m.exposed.is_empty() {
             m.exposed = format!("{}: found in an agent transcript", store::date_string(store::today()));
-            store::write_meta(n, &m)?;
+            store::write_meta(cx, n, &m)?;
         }
     }
     if !sent.is_empty() {
-        store::commit("mark secrets found in agent transcripts as exposed");
+        store::commit(cx, "mark secrets found in agent transcripts as exposed");
         eprintln!(
             "  marked {} as exposed: `pazz run` warns until you store a new value",
             sent.join(", ")

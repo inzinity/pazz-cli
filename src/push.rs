@@ -1,5 +1,6 @@
 //! `pazz push github`: copy this scope's secrets into a repository's GitHub Actions secrets. The
 //! vault stays the place a value is changed; this carries it to CI so a rotation is one command.
+use crate::ctx::Ctx;
 use crate::{envs, guard, ops, runner, store};
 use anyhow::{Context, Result, bail};
 use std::io::Write;
@@ -68,7 +69,14 @@ fn set_secret(name: &str, value: &str, repo: &str, environment: Option<&str>) ->
     Ok(())
 }
 
-pub fn github(only: &[String], repo: Option<&str>, environment: Option<&str>, dry_run: bool, yes: bool) -> Result<()> {
+pub fn github(
+    cx: &Ctx,
+    only: &[String],
+    repo: Option<&str>,
+    environment: Option<&str>,
+    dry_run: bool,
+    yes: bool,
+) -> Result<()> {
     guard::require_human("push github")?;
     if let Some(e) = environment {
         plain(e, "GitHub environment")?;
@@ -76,7 +84,7 @@ pub fn github(only: &[String], repo: Option<&str>, environment: Option<&str>, dr
             bail!("GitHub environment {:?} is not a plain name", guard::clean(e));
         }
     }
-    let entries = runner::select(runner::scope_entries(&store::scope_prefix(), "")?, only)?;
+    let entries = runner::select(runner::scope_entries(cx, &store::scope_prefix(), "")?, only)?;
     if entries.is_empty() {
         bail!("no secrets in this scope to push");
     }
@@ -98,7 +106,7 @@ pub fn github(only: &[String], repo: Option<&str>, environment: Option<&str>, dr
         None => format!("{repo} (all environments)"),
     };
     // a repository-level secret feeds every GitHub environment that lacks its own
-    if environment.is_none() && envs::current().is_some_and(|e| envs::is_protected(&e)) {
+    if environment.is_none() && cx.env.as_deref().is_some_and(|e| envs::is_protected(Some(cx), e)) {
         eprintln!(
             "[pazz] these are protected-environment values going to a repository-level secret, which every GitHub environment can read; --github-env keeps them to one"
         );
@@ -113,10 +121,10 @@ pub fn github(only: &[String], repo: Option<&str>, environment: Option<&str>, dr
     if !yes && !ops::confirm(&format!("set {} secrets on {target}?", entries.len()))? {
         bail!("nothing pushed (confirm on a terminal, or pass --yes)");
     }
-    store::prefetch(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
+    store::prefetch(cx, &entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     let mut done = 0;
     for (k, p) in &entries {
-        let Some(v) = runner::value_if_readable(p)? else {
+        let Some(v) = runner::value_if_readable(cx, p)? else {
             continue;
         };
         if let Err(e) = set_secret(k, &v, &repo, environment) {

@@ -7,6 +7,7 @@
 //! allowed environments, no values back except to `run`. The pipe works wherever the container
 //! engine's CLI does, so no socket has to cross a VM boundary (Docker Desktop, podman machine, WSL2).
 //! The container is the boundary: any process inside it may ask, nothing outside it can.
+use crate::ctx::Ctx;
 use crate::{agent, broker, guard, session, store, vault};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -228,17 +229,20 @@ fn project_mounts(engine: &str, id: &str, project: &Path) -> Result<Vec<(PathBuf
 
 /// Locks the vault again however serving ends, including an error before it starts.
 /// Locks the vault again when dropped, if this command unlocked it.
-pub(crate) struct Relock(pub(crate) bool);
+pub(crate) struct Relock<'a>(pub(crate) Option<&'a Ctx>);
 
-impl Drop for Relock {
+impl Drop for Relock<'_> {
     fn drop(&mut self) {
+        let Some(cx) = self.0 else {
+            return;
+        };
         // Windows has no `pazz claude` sessions to leave the vault unlocked for
         #[cfg(unix)]
-        let others = agent::other_sessions(std::process::id());
+        let others = agent::other_sessions(cx, std::process::id());
         #[cfg(not(unix))]
         let others = false;
-        if self.0 && !others {
-            let _ = agent::lock();
+        if !others {
+            let _ = agent::lock(cx);
         }
     }
 }
@@ -253,38 +257,38 @@ pub struct Options {
     pub lock_on_exit: bool,
 }
 
-pub fn connect(o: Options) -> Result<()> {
+pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
     guard::require_human("container")?;
     let project = std::env::current_dir()?.canonicalize()?;
     let scope = session::project_scope(&project)?;
-    session::check_protected(&o.allow_protected)?;
-    let mut envs = session::allowed_envs(&o.allow_env)?;
+    session::check_protected(cx, &o.allow_protected)?;
+    let mut envs = session::allowed_envs(cx, &o.allow_env)?;
     envs.extend(o.allow_protected.iter().cloned());
     // On Windows anything running as you can use an unlock agent, an agent started outside the
     // container included, so serving in the foreground keeps the key in this process instead
     #[cfg(windows)]
-    let in_process = !o.background && !agent::is_unlocked();
+    let in_process = !o.background && !agent::is_unlocked(cx);
     #[cfg(not(windows))]
     let in_process = false;
     #[cfg(windows)]
-    if vault::current().backend.is_none() && agent::is_unlocked() {
+    if cx.vault.backend.is_none() && agent::is_unlocked(cx) {
         eprintln!(
             "[pazz] warning: the vault is unlocked, so any program running as you can use it while this serves; `pazz lock` first to keep the key in this command only"
         );
     }
     // unlocking needs the terminal, so it happens before going to the background
-    let lock = !in_process && (o.lock_on_exit || !agent::is_unlocked());
+    let lock = !in_process && (o.lock_on_exit || !agent::is_unlocked(cx));
     if in_process {
-        store::cache_identity(&store::load_identity()?);
-    } else if !agent::is_unlocked() {
-        let id = store::load_identity()?;
-        agent::unlock(&id, Duration::from_secs(12 * 3600))?;
+        store::cache_identity(cx, &store::load_identity(cx)?);
+    } else if !agent::is_unlocked(cx) {
+        let id = store::load_identity(cx)?;
+        agent::unlock(cx, &id, Duration::from_secs(12 * 3600))?;
     }
-    let log = vault::current().identity.with_file_name("container.log");
+    let log = cx.vault.identity.with_file_name("container.log");
     if o.background {
         return detach(&o, lock, &log);
     }
-    let _relock = Relock(lock);
+    let _relock = Relock(lock.then_some(cx));
     let engine = engine()?;
     let id = find(&engine, &project, o.name.as_deref(), o.wait)?;
     let short: String = id.chars().take(12).collect();
@@ -318,7 +322,7 @@ pub fn connect(o: Options) -> Result<()> {
         #[cfg(unix)]
         session: None,
         map: map.clone(),
-        vault: Some(vault::current().name),
+        vault: Some(cx.vault.name.clone()),
         #[cfg(unix)]
         fixed: None,
         homes: broker::worktree_homes(std::slice::from_ref(&project)),
@@ -348,7 +352,7 @@ pub fn connect(o: Options) -> Result<()> {
     #[cfg(windows)]
     ignore_ctrl_c();
 
-    let mut protected = crate::envs::protected(&vault::load()?);
+    let mut protected = crate::envs::protected(&vault::load()?, Some(cx));
     protected.retain(|e| !o.allow_protected.contains(e));
     let what = output(&engine, &["inspect", "--format", "{{.Name}} ({{.Config.Image}})", &id]).unwrap_or_default();
     eprintln!(
@@ -359,7 +363,7 @@ pub fn connect(o: Options) -> Result<()> {
         "  project       {}  (scope {}, vault {})",
         session::home_relative(&project),
         guard::clean(&scope),
-        vault::current().name
+        cx.vault.name
     );
     for (inside, host) in &map {
         eprintln!(

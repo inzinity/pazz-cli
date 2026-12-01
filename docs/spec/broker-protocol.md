@@ -29,7 +29,7 @@ There is **no native Windows broker**: `pazz broker` bails on non-unix (`src/mai
 
 | Transport | Endpoint | Perms / checks | Concurrency |
 |---|---|---|---|
-| Unix socket, session broker | `/tmp/pazz-broker-<uid>/agent-<launcher pid>.sock` (`src/launch.rs:971`) | dir 0711, owned by user, not group/world-writable (`src/broker.rs:190-203`); socket 0666 (`src/broker.rs:300`); kernel peer uid + session ancestry | thread per connection (`src/broker.rs:320-330`); answers serialised by `ANSWER` mutex (`src/broker.rs:334`) except while a dialog is open (`src/broker.rs:342-356`) |
+| Unix socket, session broker | `/tmp/pazz-broker-<uid>/agent-<launcher pid>.sock` (`src/launch.rs:971`) | dir 0711, owned by user, not group/world-writable (`src/broker.rs:190-203`); socket 0666 (`src/broker.rs:300`); kernel peer uid + session ancestry | thread per connection (`src/broker.rs:320-330`); each answer in its own `ctx::Ctx`, so answers run concurrently; writes to one vault take turns on its file lock (`store::vault_lock`) |
 | Unix socket, account broker | default `/tmp/pazz-broker-<uid>/broker.sock` (`src/broker.rs:71-73`) or `--socket` | same as above, minus session ancestry | same |
 | Unix socket, deploy sidecar | `--socket` path (`src/deploy.rs:387-399`) | dir created with `create_dir_all`, **not** checked; existing non-socket at path refused; socket 0666; peer uid only if `--for` given. *Fixed (PR #41): the directory must pass `broker::secure_dir`, and without `--for` only the sidecar's own uid is answered (`deploy::serve`)* | same |
 | Unix socket, relay | `/tmp/pazz-relay/broker.sock` in container (`src/container.rs:19`) | dir created, not checked; socket 0666 (`src/container.rs:522`); **no peer check** (container is the boundary) | **one connection at a time**, sequential (`src/container.rs:526-553`) |
@@ -158,7 +158,7 @@ Modes (`src/broker.rs:118-126`): `Off`, `Terminal` (account broker `--confirm`),
 
 Writes to a protected environment (`approved_write`, `src/broker.rs:1112-1142`): asked every time, never remembered; `still_free` checked before and after the dialog (`src/broker.rs:1148-1168`).
 
-While a dialog is open the `ANSWER` lock is released and vault/env restored afterwards (`outside_answer`, `src/broker.rs:342-356`). The relay host is single-threaded, so a dialog blocks every other container request.
+After a dialog the request's context forgets what it read from the store, so it reads the vault again as it is then (`dialog`, `src/broker.rs:336-342`). The relay host is single-threaded, so a dialog blocks every other container request.
 
 Denial is reported as `err: "the user declined"`; there is no structured code.
 
@@ -197,7 +197,7 @@ B → C  {"ok":true}\n                      # or Resp{ok:false,err}
        … raw bytes both ways, broker owns the protocol from here …
 ```
 
-Broker refuses with a `Resp` if it has no registry, the deployment is no longer valid, or the pool is full (HTTP 64, DATABASE 32, `src/proxy/mod.rs:57-58`). Accepted tunnels run on their own thread **outside** the `ANSWER` lock. `cwd` is not checked: a tunnel is authorised solely by the token it carries.
+Broker refuses with a `Resp` if it has no registry, the deployment is no longer valid, or the pool is full (HTTP 64, DATABASE 32, `src/proxy/mod.rs:57-58`). Accepted tunnels run on their own thread. `cwd` is not checked: a tunnel is authorised solely by the token it carries.
 
 **HTTP tunnel** (`src/proxy/gateway.rs`): one request per connection.
 

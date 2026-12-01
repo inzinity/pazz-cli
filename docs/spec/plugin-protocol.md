@@ -515,7 +515,7 @@ Claude/Codex sandbox and agent stay in one crate each: both render into one conf
 | `agent.rs` (unlock agent) | store-age | — | age-specific key holder |
 | `autosync.rs` | store-age | — | git sync |
 | `backend.rs` | store-helper; `:400-446` agent write rules → core | Store | |
-| `vault.rs` | core (config types, bind, scope), bin (load/save) | — | remove `CURRENT` global |
+| `vault.rs` | core (config types, bind, scope), bin (load/save) | — | `CURRENT` global removed (step 4) |
 | `envs.rs`, `session.rs`, `grants.rs` | core | — | |
 | `guard.rs` | core (rules, `clean`, `check_text`, `hook`), agent crates (`AGENT_ENV` entries) | Agent | `AGENT_DOC` stays core: one text |
 | `runner.rs` | core (masking, scope entries), bin (`exec`) | — | env injection is not a seam |
@@ -539,7 +539,7 @@ Each step is one PR; `scripts/ci.sh` and the e2e scripts touching that area stay
 | 1 | *Done (PR #39).* **fix** vault-kv drops `reach` (S9); **fix** re-validate store hosts/reach on read (S19) | new tests |
 | 2 | *Done (PR #46).* Add conformance suites as parametrised tests over today's code (dir helper, op/himitsu stubs, vault-kv via `e2e-backend.sh`, age-git) | all pass except known gaps |
 | 3 | Workspace skeleton: root `[workspace]`, move crate to `crates/pazz` unchanged | CI green; coordinate with concurrent branches (large move) |
-| 4 | Replace ambient globals on the store path (`vault::current()`, backend `CACHE`, `envs::set`) with an explicit context | full suite |
+| 4 | *Done.* Replace ambient globals on the store path (`vault::current()`, backend `CACHE`, `envs::set`) with an explicit context: `ctx::Ctx` (vault, environment, backend and manifest cache, vault lock), built per command in `main` and per request in `broker::answer`; the broker's `ANSWER` lock is gone | full suite |
 | 5 | `Store` trait in-tree; `AgeGit`, `Helper`, `VaultKv` impls; `Guarded` takes agent write rules from `backend.rs:400-446` | S*, `tests/backend.rs`, `tests/vaults.rs`, `tests/rollback.rs` |
 | 6 | Extract `pazz-core` (names, meta, envs, session, grants, guard rules, masking, `Registry`, wire types, traits) | full suite |
 | 7 | Extract `pazz-proxy`, then `pazz-pg`; introduce `Relay`; broker dispatch by `op()` | R*, `e2e-postgres.sh` |
@@ -580,5 +580,5 @@ Steps 7–9 are independent of 10 once 6 lands.
 6. **Where does `AGENT_DOC` live** once `Agent` exists — one core text (current) or per-agent? Today the text is identical for both.
 7. **`Caps.history`**: agents may overwrite in a git vault but not in a store. Is "has history" the right predicate, or should overwrite be refused for agents everywhere for uniformity?
 8. **Crate count.** `pazz-proxy` + `pazz-pg` could be one `pazz-relay` crate; `pazz-store-helper` pulls `pazz-proxy` only for the HTTP client used by vault-kv. Split HTTP client into core-free `pazz-http`, or accept the edge?
-9. **Global state (step 4)** is the riskiest step: `vault::current()` is read from ~all modules. Do it before or after the workspace move to minimise conflicts with concurrent branches?
+9. ~~**Global state (step 4)**: before or after the workspace move?~~ Done before it: `ctx::Ctx`.
 10. **Deployments and backend vaults.** Deployments are age-only (`#35`). Should the `Store` trait be usable by the sidecar, or does deploy stay explicitly `AgeGit`?

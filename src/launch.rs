@@ -7,6 +7,7 @@
 //! environments, and only to processes of this session. For Claude Code, secrets tagged with `--host`
 //! never enter the sandbox at all: commands see a placeholder that the sandbox proxy replaces on
 //! requests to those hosts.
+use crate::ctx::Ctx;
 use crate::grants::{self, Grants};
 use crate::session::{allowed_envs, check_protected, home_relative, project_scope};
 use crate::{agent, envs, guard, ops, runner, store, vault};
@@ -47,15 +48,15 @@ struct Hosted {
 /// What a session leaves behind is removed when it ends, however it ends: the broker, its socket,
 /// the generated settings, and the unlocked key if this session unlocked it. If this process is
 /// killed instead, the broker notices (`--session`) and does the same.
-struct Session {
+struct Session<'a> {
     broker: Child,
     sock: PathBuf,
     settings: Option<PathBuf>,
     // dropped after the broker is gone
-    relock: crate::container::Relock,
+    relock: crate::container::Relock<'a>,
 }
 
-impl Drop for Session {
+impl Drop for Session<'_> {
     fn drop(&mut self) {
         let _ = self.broker.kill();
         let _ = self.broker.wait();
@@ -63,7 +64,9 @@ impl Drop for Session {
         if let Some(s) = &self.settings {
             let _ = std::fs::remove_file(s);
         }
-        if self.relock.0 && !agent::other_sessions(std::process::id()) {
+        if let Some(cx) = self.relock.0
+            && !agent::other_sessions(cx, std::process::id())
+        {
             eprintln!("[pazz] session ended; vault locked again");
         }
     }
@@ -71,7 +74,7 @@ impl Drop for Session {
 
 /// Paths the agent's commands must never read: every vault's store, pazz's config and sockets, and
 /// whatever a backend names as holding its store's credentials or data (a token file).
-fn private_paths() -> Result<Vec<PathBuf>> {
+fn private_paths(cx: &Ctx) -> Result<Vec<PathBuf>> {
     let mut v: Vec<PathBuf> = Vec::new();
     for vt in vault::all()? {
         let mut ps = vec![
@@ -93,7 +96,7 @@ fn private_paths() -> Result<Vec<PathBuf>> {
         }
     }
     // also covers the config when no vault is named `default` (its identity lives elsewhere)
-    for p in [vault::config_root(), agent::sock_dir()] {
+    for p in [vault::config_root(), agent::sock_dir(cx)] {
         let p = p.canonicalize().unwrap_or(p);
         if !v.contains(&p) {
             v.push(p);
@@ -134,18 +137,18 @@ fn readable_credentials() -> Vec<String> {
 
 /// Tagged API keys for Claude Code's proxy, and whether any tagged database URL will need a local
 /// port inside the sandbox for its placeholder.
-fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
+fn hosted_secrets(cx: &Ctx, scope: &str) -> Result<(Vec<Hosted>, bool)> {
     let mut out = Vec::new();
     let mut db = false;
-    let entries = runner::scope_entries(scope, scope)?;
-    store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
+    let entries = runner::scope_entries(cx, scope, scope)?;
+    store::prefetch_meta(cx, &entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     for (var, path) in entries {
-        let meta = store::try_read_meta(&path)?;
+        let meta = store::try_read_meta(cx, &path)?;
         let (hosts, reach) = (meta.hosts, meta.reach);
         if hosts.is_empty() {
             continue;
         }
-        let value = runner::value(&path)?;
+        let value = runner::value(cx, &path)?;
         // Claude Code's proxy speaks HTTP; a database goes through pazz's broker instead
         if crate::pg::is_url(&value) {
             db = true;
@@ -455,6 +458,7 @@ pub(crate) fn claude_version_ok() -> Result<bool> {
 
 #[allow(clippy::too_many_arguments)]
 fn start_broker(
+    cx: &Ctx,
     project: &Path,
     envs: &[String],
     protected: &[String],
@@ -467,7 +471,7 @@ fn start_broker(
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(std::env::current_exe()?);
-    c.args(["--vault", &vault::current().name])
+    c.args(["--vault", &cx.vault.name])
         .args(["broker", "--for", &unsafe { libc::getuid() }.to_string(), "--allow"])
         .arg(project)
         .arg("--socket")
@@ -914,7 +918,14 @@ fn resume_with(what: &[String]) -> bool {
     std::io::stdin().read_line(&mut answer).is_ok() && !answer.trim().to_ascii_lowercase().starts_with('n')
 }
 
-pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm: bool, args: &[String]) -> Result<()> {
+pub fn run(
+    cx: &Ctx,
+    kind: Kind,
+    allow_env: &[String],
+    allow_protected: &[String],
+    confirm: bool,
+    args: &[String],
+) -> Result<()> {
     guard::require_human(kind.name())?;
     check_args(kind, args)?;
     if let Some(p) = windows_program(kind.name()) {
@@ -931,31 +942,34 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     }
     let project = std::env::current_dir()?.canonicalize()?;
     let scope = project_scope(&project)?;
-    let private = private_paths()?;
+    let private = private_paths(cx)?;
     match kind {
         Kind::Claude => check_claude_settings(&project, &private)?,
         Kind::Codex => check_codex_config(&project)?,
     }
     // no standing access: if the vault was locked, it is locked again when the session ends
-    let lock = !agent::is_unlocked();
+    let lock = !agent::is_unlocked(cx);
     if lock {
-        let id = store::load_identity()?;
-        agent::unlock(&id, Duration::from_secs(12 * 3600))?;
+        let id = store::load_identity(cx)?;
+        agent::unlock(cx, &id, Duration::from_secs(12 * 3600))?;
     }
-    let _mark = agent::SessionMark::new()?;
+    let _mark = agent::SessionMark::new(cx)?;
     // any failure before the session starts must not leave the vault unlocked
-    let relock = crate::container::Relock(lock);
-    check_protected(allow_protected)?;
+    let relock = crate::container::Relock(lock.then_some(cx));
+    check_protected(cx, allow_protected)?;
     let confirm = confirm || !allow_protected.is_empty();
-    let mut envs_ok = allowed_envs(allow_env)?;
+    let mut envs_ok = allowed_envs(cx, allow_env)?;
     envs_ok.extend(allow_protected.iter().cloned());
     // the directory's default environment carries over when the agent may use it
-    let env = envs::current().filter(|e| envs_ok.contains(e));
+    let env = cx.env.clone().filter(|e| envs_ok.contains(e));
     // host-tagged tokens follow the same rules as the broker: this environment only if allowed,
     // this project's scope only; a protected one's would reach Claude Code without an approval
-    envs::set(env.clone().filter(|e| !envs::is_protected(e)));
+    let cx = &Ctx::new(
+        cx.vault.clone(),
+        env.clone().filter(|e| !envs::is_protected(Some(cx), e)),
+    );
     let (hosted, local_db) = if kind == Kind::Claude {
-        hosted_secrets(&scope)?
+        hosted_secrets(cx, &scope)?
     } else {
         (Vec::new(), false)
     };
@@ -975,10 +989,11 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     let pid = std::process::id();
     let sock = crate::broker::default_socket().with_file_name(format!("agent-{pid}.sock"));
     crate::broker::secure_dir(sock.parent().context("bad socket path")?)?;
-    let state = vault::current().identity.with_file_name("");
+    let state = cx.vault.identity.with_file_name("");
     let log = state.join("broker.log");
     let held = (kind == Kind::Claude).then(|| hosted.iter().map(|h| h.path.clone()).collect::<Vec<_>>());
     let broker = start_broker(
+        cx,
         &project,
         &envs_ok,
         allow_protected,
@@ -1053,7 +1068,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         Ok(c)
     };
 
-    let mut protected = envs::protected(&vault::load()?);
+    let mut protected = envs::protected(&vault::load()?, Some(cx));
     protected.retain(|e| !allow_protected.contains(e));
     eprintln!("[pazz] starting {} in its sandbox", kind.name());
     let main = vault::project_of(&project);
@@ -1066,7 +1081,7 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             format!("worktree of {}, ", home_relative(&main))
         },
         guard::clean(&scope),
-        vault::current().name
+        cx.vault.name
     );
     eprintln!("  agent can     find, use, create, store, tag and remove this project's secrets; never shown a value");
     if confirm {

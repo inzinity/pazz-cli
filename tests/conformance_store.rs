@@ -806,8 +806,8 @@ fn s20_a_helper_that_changed_since_it_was_pinned_is_refused_until_re_pinned() {
     let text = fs::read_to_string(config(&s)).unwrap();
     assert!(text.contains(&format!("sha256 = \"{hash}\"")), "{text}");
 
-    let mut f = fs::OpenOptions::new().append(true).open(&wrapper).unwrap();
-    writeln!(f, "# changed").unwrap();
+    // closed at once: Linux refuses to exec a file still open for writing
+    writeln!(fs::OpenOptions::new().append(true).open(&wrapper).unwrap(), "# changed").unwrap();
     let before = s.requests("hello").len();
     let r = s.human(&["run", "--", "echo", "ran"], None);
     assert!(

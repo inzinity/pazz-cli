@@ -177,19 +177,15 @@ pub fn tag(
     exposed: Option<String>,
 ) -> Result<()> {
     let p = scoped(store::resolve_any(name)?)?;
-    if expires.is_some() || exposed.is_some() {
-        let mut m = store::try_read_meta(&p)?;
-        if let Some(d) = expires {
-            if d != "none" && store::parse_date(&d).is_none() {
-                bail!("{} is not a date (YYYY-MM-DD)", guard::clean(&d));
-            }
-            m.expires = if d == "none" { String::new() } else { d };
-        }
-        if let Some(w) = exposed {
-            check_meta(&[], Some(&w), None)?;
-            m.exposed = format!("{}: {}", store::date_string(store::today()), w);
-        }
-        store::write_meta(&p, &m)?;
+    // validate everything before writing, so a refused tag changes nothing
+    if let Some(d) = &expires
+        && d != "none"
+        && store::parse_date(d).is_none()
+    {
+        bail!("{} is not a date (YYYY-MM-DD)", guard::clean(d));
+    }
+    if let Some(w) = &exposed {
+        check_meta(&[], Some(w), None)?;
     }
     if !hosts.is_empty() {
         // where a masked secret may be sent is an access decision
@@ -198,6 +194,7 @@ pub fn tag(
             check_host(h)?;
         }
     }
+    let mut m = store::try_read_meta(&p)?;
     if !reach.is_empty() {
         // letting the sandbox connect somewhere new is an access decision too
         guard::require_human("tag --reach")?;
@@ -208,12 +205,27 @@ pub fn tag(
             check_host(h)?;
         }
         // reach extends a host-tagged secret's network; on its own it would do nothing, silently
-        if !remove && hosts.is_empty() && store::try_read_meta(&p)?.hosts.is_empty() {
+        if !remove && hosts.is_empty() && m.hosts.is_empty() {
             bail!("--reach needs a host: tag {name} with --host first");
         }
     }
+    if !remove {
+        check_meta(keywords, description.as_deref(), None)?;
+    }
+    let changed = remove
+        || expires.is_some()
+        || exposed.is_some()
+        || !hosts.is_empty()
+        || !reach.is_empty()
+        || !keywords.is_empty()
+        || description.is_some();
+    if let Some(d) = expires {
+        m.expires = if d == "none" { String::new() } else { d };
+    }
+    if let Some(w) = exposed {
+        m.exposed = format!("{}: {}", store::date_string(store::today()), w);
+    }
     if remove {
-        let mut m = store::try_read_meta(&p)?;
         let drop = store::split_keywords(keywords);
         m.keywords.retain(|k| !drop.contains(k));
         m.hosts.retain(|h| !hosts.contains(h));
@@ -221,23 +233,28 @@ pub fn tag(
         if m.hosts.is_empty() {
             m.reach.clear();
         }
-        store::write_meta(&p, &m)?;
     } else {
-        apply_meta(&p, keywords, description, None)?;
-        if !hosts.is_empty() || !reach.is_empty() {
-            let mut m = store::try_read_meta(&p)?;
-            for h in hosts {
-                if !m.hosts.contains(h) {
-                    m.hosts.push(h.clone());
-                }
+        for k in store::split_keywords(keywords) {
+            if !m.keywords.contains(&k) {
+                m.keywords.push(k);
             }
-            for h in reach {
-                if !m.reach.contains(h) {
-                    m.reach.push(h.clone());
-                }
-            }
-            store::write_meta(&p, &m)?;
         }
+        if let Some(d) = description {
+            m.description = d;
+        }
+        for h in hosts {
+            if !m.hosts.contains(h) {
+                m.hosts.push(h.clone());
+            }
+        }
+        for h in reach {
+            if !m.reach.contains(h) {
+                m.reach.push(h.clone());
+            }
+        }
+    }
+    if changed {
+        store::write_meta(&p, &m)?;
     }
     store::commit(&format!("tag {p}"));
     Ok(())

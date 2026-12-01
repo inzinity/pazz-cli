@@ -442,7 +442,6 @@ fn s9_every_metadata_field_round_trips(s: &Store) {
 }
 
 #[test]
-#[ignore = "bug: a refused pazz tag has already stored --expires/--exposed (src/ops.rs tag)"]
 fn s9_a_refused_tag_changes_no_metadata() {
     for kind in [Kind::AgeGit, Kind::Dir] {
         let s = Store::open(kind);

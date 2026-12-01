@@ -263,7 +263,7 @@ There is **no native Windows broker**: `pazz broker` bails on non-unix (`src/mai
 | `find` | search | `cwd, env, name`=pattern | `names` = `path + describe()` text | |
 | `info` | one entry + same-leaf siblings | `cwd, env, name` | `names` = text lines | |
 | `request` | ask the human to type a value | `cwd, env, name, keywords, description, force` | `names = ["stored <path>"]` | dialog via `ops::ask_human` (`src/ops.rs:371`); quiet period applies |
-| `access` | ask the human to widen the sandbox | `cwd, argv`=grant words, `description` | `names = [msg]` | **only** if `held` set, session-bound and not a container (`crates/pazz-broker/src/lib.rs:641-650`); `Host::check_grants`, in the CLI `grants::parse_all` (`src/grants.rs:104`) |
+| `access` | ask the human to widen the sandbox | `cwd, argv`=grant words, `description` | `names = [msg]` | **only** if `held` set, session-bound and not a container (`crates/pazz-broker/src/lib.rs:641-650`); malformed words refused by `pazz_core::grants::parse_all` |
 | `generate` | store a random value | `cwd, env, name, length, no_symbols, keywords, description, force` | `names = ["stored <path>"]` | |
 | `insert` | store an agent-supplied value | `cwd, env, name, value, keywords, description, force` | `names = ["stored <path>"]` | |
 | `tag` | keywords/description only | `cwd, env, name, keywords, description` | `{ok:true}` | hosts/reach/expiry not settable (`src/main.rs:186-203`) |
@@ -522,7 +522,7 @@ Out of scope for v1 (no change): one request per connection, JSON-lines, unix so
 | `map_path` + canonicalise + allow check | container `cwd` | `crates/pazz-broker/src/lib.rs:875-916`, `:431-445` |
 | Name validation `target`/`existing`/`store::check_name` | any client | `crates/pazz-broker/src/lib.rs:932-960` |
 | `runner::select` (`only`) and `env_name` | any client | `src/runner.rs:7-31` |
-| `grants::parse_all` | `access.argv` | `src/grants.rs:100` |
+| `grants::parse_all` | `access.argv` | `crates/pazz-core/src/grants.rs` (`parse_all`) |
 | Dialog/log sanitisers `ops::dialog_text`, `guard::clean` (property tests: no control/bidi chars, length bound) | any client | `src/ops.rs:438`, `src/guard.rs:350` |
 | HTTP head parse, `rewrite`, `copy_body`, `chunk_size`, `read_line` | `pazz run` tunnel (agent) | `crates/pazz-proxy/src/gateway.rs:27-85`, `:277-388`, `crates/pazz-proxy/src/lib.rs:256-266` |
 | Upstream response `respond` + `EchoMask` (differential: no needle survives any split) | remote API host | `crates/pazz-proxy/src/gateway.rs:133-231`, `:403-459` |

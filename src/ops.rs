@@ -230,7 +230,8 @@ pub fn insert(
         bail!("not overwritten (use -f)");
     }
     let v = read_value(multiline, echo)?;
-    store_value(cx, &t, &v, keywords, description, "add")?;
+    pazz_core::check_meta(keywords, description.as_deref(), Some(&v))?;
+    write_value(cx, &t, &v, keywords, description, "add")?;
     if let Some(h) = host_hint(cx, &t, &v) {
         eprintln!("[pazz] {h}");
     }
@@ -549,16 +550,23 @@ $script:answer
 fn request_into(cx: &Ctx, t: &str, keywords: &[String], description: Option<String>) -> Result<()> {
     pazz_core::check_meta(keywords, description.as_deref(), None)?;
     let v = ask_human(t, description.as_deref())?;
-    store_requested(cx, t, &v, keywords, description)
+    write_value(cx, t, &v, keywords, description, "add")
 }
 
-/// Stores what the person typed. The agent's keywords are never compared with it: an answer would
-/// tell the agent whether it guessed the value.
-pub fn store_requested(cx: &Ctx, t: &str, v: &str, keywords: &[String], description: Option<String>) -> Result<()> {
+/// Writes a new value with its metadata and commits as `verb`; the caller has checked the path, the
+/// overwrite and, for a value the agent knows, the metadata against it.
+pub fn write_value(
+    cx: &Ctx,
+    t: &str,
+    v: &str,
+    keywords: &[String],
+    description: Option<String>,
+    verb: &str,
+) -> Result<()> {
     store::write(cx, t, v.as_bytes())?;
     store::rotated(cx, t)?;
     apply_meta(cx, t, keywords, description, None)?;
-    store::commit(&cx.age, &format!("add {t}"));
+    store::commit(&cx.age, &format!("{verb} {t}"));
     Ok(())
 }
 
@@ -575,23 +583,6 @@ pub fn request(cx: &Ctx, name: &str, force: bool, keywords: &[String], descripti
     }
     request_into(cx, &t, keywords, description)?;
     eprintln!("stored {t}");
-    Ok(())
-}
-
-/// Writes a new value with its metadata and commits; the caller has checked the path and overwrite.
-pub fn store_value(
-    cx: &Ctx,
-    t: &str,
-    value: &str,
-    keywords: &[String],
-    description: Option<String>,
-    verb: &str,
-) -> Result<()> {
-    pazz_core::check_meta(keywords, description.as_deref(), Some(value))?;
-    store::write(cx, t, value.as_bytes())?;
-    store::rotated(cx, t)?;
-    apply_meta(cx, t, keywords, description, Some(value))?;
-    store::commit(&cx.age, &format!("{verb} {t}"));
     Ok(())
 }
 

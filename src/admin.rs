@@ -65,7 +65,7 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             for d in &cfg.envdefault {
                 println!("default {} -> {}", d.path, d.env);
             }
-            println!("protected on this machine: {}", envs::local_protected(&cfg).join(", "));
+            println!("protected on this machine: {}", envs::protected(&cfg, None).join(", "));
             if let Ok(v) = vault::resolve(None, false) {
                 let cx = &Ctx::new(v, None);
                 if !store::on_backend(cx) {
@@ -450,7 +450,7 @@ pub fn init(
     // production is kept from agents for everyone who will use this vault, not only on this machine
     store::write_private(
         &dir.join(store::PROTECTED),
-        (envs::defaults().join("\n") + "\n").as_bytes(),
+        (pazz_core::envs::defaults().join("\n") + "\n").as_bytes(),
     )?;
     if !dir.join(".git").exists() {
         store::git(&cx.age, &["init", "-q", "-b", "main"])?;

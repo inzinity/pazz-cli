@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use pazz_core::grants::Grant;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
@@ -32,21 +33,6 @@ pub struct Config {
     /// What a project's sandboxed sessions may do beyond the defaults (`pazz allow`).
     #[serde(default)]
     pub grant: Vec<Grant>,
-}
-
-/// One widening of the sandbox for a directory tree. Lives in the user's config, never in project
-/// files: a cloned repo must not be able to grant itself anything.
-#[derive(Serialize, Deserialize, Clone, PartialEq)]
-pub struct Grant {
-    pub path: String,
-    /// `host`, `tls-compat` or `local-ports`
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub value: String,
-    /// Last day it applies (`YYYY-MM-DD`), or `never`. Empty only in grants made before expiry
-    /// existed, until the first run that sees them dates them.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub expires: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

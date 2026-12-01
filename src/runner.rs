@@ -8,14 +8,14 @@ use zeroize::Zeroizing;
 /// A value, or none for an entry another store lists but holds nothing pazz can read (a soft-deleted
 /// secret, one with several fields): that one is skipped with a warning, the rest still run.
 pub fn value_if_readable(cx: &Ctx, path: &str) -> Result<Option<Zeroizing<String>>> {
-    if !crate::store::guarded(cx).readable(path)? {
+    let v = store::guarded(cx).text(path)?;
+    if v.is_none() {
         eprintln!(
             "[pazz] {} is listed in the store but has no value pazz can read (it reads the field `value`, or the only field); skipped",
             pazz_core::clean(path)
         );
-        return Ok(None);
     }
-    value(cx, path).map(Some)
+    Ok(v)
 }
 
 pub fn value(cx: &Ctx, path: &str) -> Result<Zeroizing<String>> {

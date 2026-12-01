@@ -21,8 +21,6 @@ pub trait Host: Sync {
     fn ask_value(&self, path: &str, description: Option<&str>) -> Result<Zeroizing<String>>;
     /// Asks the person to approve, in a dialog; `session_ok` also offers "for this session".
     fn ask_approval(&self, msg: &str, session_ok: bool) -> Approval;
-    /// Whether `request-access` words are well-formed grants.
-    fn check_grants(&self, words: &[String]) -> Result<()>;
     /// Asks the person to grant `project` what the words name; what was granted, for the agent.
     fn request_grants(&self, project: &Path, words: &[String], why: Option<&str>) -> Result<String>;
 }
@@ -35,20 +33,17 @@ pub trait Vault {
     /// Forgets what was read, so what follows reads the store as it is now.
     fn forget(&self);
     fn guarded(&self) -> Guarded<'_, Box<dyn Store + '_>>;
-    fn is_protected(&self, env: &str) -> bool;
-    /// Refuses a shared entry a protected environment would inherit.
-    fn check_shared_write(&self, path: &str) -> Result<()>;
+    /// Protected environment names: the user's and the vault's own.
+    fn protected(&self) -> Result<Vec<String>>;
     /// (variable, path) for each secret directly in `scope` and each parent down to `floor`.
     fn scope_entries(&self, scope: &str, floor: &str) -> Result<Vec<(String, String)>>;
     /// (variable, path) for each secret directly in `folder`.
     fn folder_entries(&self, folder: &str) -> Result<Vec<(String, String)>>;
-    /// Entries under `prefix`.
-    fn names(&self, prefix: &str) -> Vec<String>;
+    /// Whether an entry is there, even one the store doesn't list (an unsigned file in a git vault).
     fn exists(&self, path: &str) -> bool;
-    /// A value, or none for an entry the store lists but holds nothing readable.
-    fn value(&self, path: &str) -> Result<Option<Zeroizing<String>>>;
-    /// Stores a value the agent gave or generated, with its metadata, as `verb`.
-    fn store_value(
+    /// Stores a value with its metadata, as `verb`. The keywords and description are not compared
+    /// with the value here: a value the person typed must not be probed by the agent's keywords.
+    fn write(
         &self,
         path: &str,
         value: &str,
@@ -56,8 +51,6 @@ pub trait Vault {
         description: Option<String>,
         verb: &str,
     ) -> Result<()>;
-    /// Stores what the person typed; the agent's keywords are never compared with it.
-    fn store_requested(&self, path: &str, value: &str, keywords: &[String], description: Option<String>) -> Result<()>;
     fn tag(&self, path: &str, keywords: &[String], description: Option<String>) -> Result<()>;
     fn remove(&self, path: &str) -> Result<()>;
 }

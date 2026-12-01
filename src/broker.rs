@@ -881,15 +881,10 @@ fn answer_fixed(who: &str, req: &Req, folder: &str, policy: &Policy) -> Result<R
                 ..Default::default()
             })
         }
+        // exactly what `env` would release
         "names" => Ok(Resp {
             ok: true,
-            names: store::all_secrets(folder)
-                .into_iter()
-                .filter_map(|s| {
-                    let rest = &s[folder.len() + 1..];
-                    (!rest.contains('/')).then(|| runner::env_name(rest))
-                })
-                .collect(),
+            names: runner::folder_entries(folder)?.into_iter().map(|(k, _)| k).collect(),
             ..Default::default()
         }),
         "ls" => Ok(Resp {

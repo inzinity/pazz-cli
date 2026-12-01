@@ -84,6 +84,8 @@ No release yet. What exists now:
 - Hosts and reach hosts a store gives are checked as `pazz tag` checks them, so whoever can write its metadata can't send a key to `*`. The built-in Vault/OpenBao client keeps reach hosts (`pazz_reach`), which a tag used to drop.
 
 ### Containers and deployments
+- `pazz needs` beside a deployment sidecar listed every secret in the folder as available, including ones `run` never exports because their variable name is denied (`LD_PRELOAD`); it now lists exactly what `run` gets.
+- A container's `pazz run` uses the project's `pazz.toml` only once you have accepted it with a direct `pazz run` on the host, as there: containers get tagged secrets as values, so a setting such as `PGHOST` written by a cloned repo or the agent could send them elsewhere.
 - `pazz deploy serve` without `--for` answered any uid that could reach its socket, and created the socket's directory without checking who owns it. It now answers only its own uid unless `--for` names others (pass the agent container's uid), and refuses a socket directory it doesn't own or that others can write, as `pazz broker` does.
 - A deployment's rollback protection reset on restart: any signed state since the token was made was accepted again, including one from before a later rotation. It now records the newest state it has used in its config directory and refuses older ones. A refreshing sidecar also checks the fetched manifest's size before reading it.
 - A container's `pazz run` uses the project's `pazz.toml` only once you have accepted it with a direct `pazz run` on the host, as there: containers get tagged secrets as values, so a setting such as `PGHOST` written by a cloned repo or the agent could send them elsewhere.

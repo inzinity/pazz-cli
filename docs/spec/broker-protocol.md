@@ -34,14 +34,14 @@ There is **no native Windows broker**: `pazz broker` bails on non-unix (`src/mai
 | Unix socket, deploy sidecar | `--socket` path (`src/deploy.rs:387-399`) | dir created with `create_dir_all`, **not** checked; existing non-socket at path refused; socket 0666; peer uid only if `--for` given. *Fixed (PR #41): the directory must pass `broker::secure_dir`, and without `--for` only the sidecar's own uid is answered (`deploy::serve`)* | same |
 | Unix socket, relay | `/tmp/pazz-relay/broker.sock` in container (`src/container.rs:19`) | dir created, not checked; socket 0666 (`src/container.rs:522`); **no peer check** (container is the boundary) | **one connection at a time**, sequential (`src/container.rs:526-553`) |
 | Exec pipe, relay ↔ host | stdin/stdout of `<engine> exec -i <id> pazz relay` (`src/container.rs:328-334`) | trust = container engine CLI | sequential, one outstanding request |
-| Loopback TCP, `pazz run` | `127.0.0.1:<ephemeral>` (`src/proxy/local.rs:19`) | Linux: peer must be same uid via `/proc/net/tcp` (`src/proxy/local.rs:132-148`); elsewhere token/secret only | thread per connection, pool 256 (`src/proxy/mod.rs:60`) |
+| Loopback TCP, `pazz run` | `127.0.0.1:<ephemeral>` (`crates/pazz-proxy/src/local.rs:61`) | Linux: peer must be same uid via `/proc/net/tcp` (`crates/pazz-proxy/src/local.rs:176-192`); elsewhere token/secret only | thread per connection, pool 256 (`crates/pazz-proxy/src/lib.rs:59`) |
 
 ### 1.3 Framing and encoding (control channel)
 
 - One request per connection. Client writes **one** UTF-8 JSON object terminated by `\n`; server writes **one** JSON object terminated by `\n` (`src/broker.rs:421-423`, `src/broker.rs:1222-1228`).
 - Server read: chunks of 4096 B until a `\n` is seen or EOF, overall deadline 5 s (`src/broker.rs:360-382`, deadline at `:398`). Size check happens after the newline check, so the effective cap is 64 KiB + up to 4 KiB.
   - A request terminated by EOF instead of `\n` is accepted.
-  - Bytes after the `\n` in the same read are kept in the buffer and make `serde_json::from_str` fail ("trailing characters"). Clients MUST NOT send anything after the request line until they have read the answer (`src/proxy/local.rs:159`).
+  - Bytes after the `\n` in the same read are kept in the buffer and make `serde_json::from_str` fail ("trailing characters"). Clients MUST NOT send anything after the request line until they have read the answer (`crates/pazz-proxy/src/local.rs:203`).
 - Server write timeout 5 s (`src/broker.rs:386`).
 - Encoding: serde_json. Unknown fields are **ignored** (no `deny_unknown_fields` anywhere). `PathBuf` is a JSON string. `Vec<(String, String)>` is an array of 2-element arrays.
 - After the response the connection is either closed, kept as a **placeholder lease** (§1.8), or switched to a **raw byte tunnel** (`proxy`/`pg`, §1.9).
@@ -77,7 +77,7 @@ There is **no native Windows broker**: `pazz broker` bails on non-unix (`src/mai
 | `notes` | string[] | exposure/expiry warnings, names and dates only (`src/broker.rs:598`) |
 | `placeholders` | `Placeholder[]` | host-tagged secrets as tokens (§1.8) |
 
-`Placeholder` (`src/proxy/mod.rs:86-94`): `{var, token, host, pg_database?}`; `pg_database` omitted when null. Token = `"pazz_" + 64 hex` (32 random bytes) (`src/proxy/mod.rs:103-108`).
+`Placeholder` (`crates/pazz-core/src/wire.rs:52-61`): `{var, token, host, pg_database?}`; `pg_database` omitted when null. Token = `"pazz_" + 64 hex` (32 random bytes) (`crates/pazz-proxy/src/lib.rs:173-178`).
 
 #### Operations
 
@@ -174,22 +174,22 @@ Denial is reported as `err: "the user declined"`; there is no structured code.
 | registry present, var starts with `AWS_` | error (only Claude Code re-signs) |
 | registry present, only wildcard hosts | error |
 | registry present, Postgres URL host ≠ tag host | error |
-| registry present | `Registry::issue` → `Placeholder` (`src/proxy/mod.rs:102-126`), max 10 000 live tokens |
+| registry present | `Registry::issue` → `Placeholder` (`crates/pazz-proxy/src/lib.rs:172-193`), max 10 000 live tokens |
 | no registry (container) | released as plain value |
 
-All checks run before any token is issued; a failure part-way revokes what was issued (`src/broker.rs:941-952`).
+All checks run before any token is issued; a failure part-way revokes what was issued (`Registry::issue_all`, `crates/pazz-proxy/src/lib.rs:197-209`).
 
-*Since PR #44 a token is bound to the `pazz run` it was issued to: the broker records the requesting connection's uid and, where the kernel reports it, pid, and a tunnel accepts the token only from that owner (uid alone across pid namespaces, as for a sidecar) (`proxy::Registry::bind`, `Registry::lookup`).*
+*Since PR #44 a token is bound to the `pazz run` it was issued to: the broker records the requesting connection's uid and, where the kernel reports it, pid, and a tunnel accepts the token only from that owner (uid alone across pid namespaces, as for a sidecar) (`pazz_proxy::Registry::bind`, `Registry::lookup`).*
 
 **Lease.** A response carrying placeholders makes the connection a lease: the client keeps it open for the life of the run (`src/broker.rs:1290-1294`); the broker revokes the tokens when it reads EOF or a write fails (`src/broker.rs:424-437`). Bytes the client sends on a lease are discarded.
 
-**Client side** (`pazz run`, `src/broker.rs:1269-1290`, `src/proxy/local.rs`, `src/proxy/mod.rs:171-220`):
+**Client side** (`pazz run`, `src/broker.rs:1269-1290`, `crates/pazz-proxy/src/local.rs`; each placeholder's variables from its relay's `command_env`, `crates/pazz-proxy/src/lib.rs:148-160`, `crates/pazz-pg/src/lib.rs:133-136`; the proxy and CA variables from `Local::env`, `crates/pazz-proxy/src/local.rs:21-56`):
 
-- Loopback listener; env: `VAR=<token>`, `VAR_BASE_URL=http://127.0.0.1:<port>/VAR`, `OPENAI_BASE_URL`/`ANTHROPIC_BASE_URL` for known hosts; Postgres: `VAR=postgres://pazz:<token>@127.0.0.1:<port>/<db>?sslmode=disable` (`src/pg.rs:96-98`).
-- Unless the user has `HTTPS_PROXY`: per-run CA (path constraint 0) and `HTTPS_PROXY=http://pazz:<32-byte hex secret>@127.0.0.1:<port>` plus CA trust vars (`src/proxy/local.rs:27-37`, `:77-112`).
-- Per TCP connection (`tunnel`, `src/proxy/local.rs:211-265`): first byte `0x00` → `pg`; `CONNECT` with valid proxy auth → MITM for tagged host:443 (`intercept`, `:268-303`) else blind pass-through; otherwise HTTP → `proxy`.
+- Loopback listener; env: `VAR=<token>`, `VAR_BASE_URL=http://127.0.0.1:<port>/VAR`, `OPENAI_BASE_URL`/`ANTHROPIC_BASE_URL` for known hosts; Postgres: `VAR=postgres://pazz:<token>@127.0.0.1:<port>/<db>?sslmode=disable` (`crates/pazz-pg/src/lib.rs:97-99`).
+- Unless the user has `HTTPS_PROXY`: per-run CA (path constraint 0) and `HTTPS_PROXY=http://pazz:<32-byte hex secret>@127.0.0.1:<port>` plus CA trust vars (`crates/pazz-proxy/src/local.rs:69-79`, `:119-156`).
+- Per TCP connection (`tunnel`, `crates/pazz-proxy/src/local.rs:256-309`): first byte `0x00` → `pg`; `CONNECT` with valid proxy auth → MITM for tagged host:443 (`intercept`, `:312-347`) else blind pass-through; otherwise HTTP → `proxy`.
 
-**Upgrade handshake** (`open_broker`, `src/proxy/local.rs:151-173`; server `src/broker.rs:445-484`):
+**Upgrade handshake** (`open_broker`, `crates/pazz-proxy/src/local.rs:195-217`; server `src/broker.rs:463-493`, which finds the relay by the request's `op` and serves it with `Relay::serve`):
 
 ```
 C → B  {"op":"proxy"|"pg","cwd":"…",…}\n
@@ -197,24 +197,24 @@ B → C  {"ok":true}\n                      # or Resp{ok:false,err}
        … raw bytes both ways, broker owns the protocol from here …
 ```
 
-Broker refuses with a `Resp` if it has no registry, the deployment is no longer valid, or the pool is full (HTTP 64, DATABASE 32, `src/proxy/mod.rs:57-58`). Accepted tunnels run on their own thread. `cwd` is not checked: a tunnel is authorised solely by the token it carries.
+Broker refuses with a `Resp` if it has no registry, the deployment is no longer valid, or the relay's pool is full (HTTP 64, `crates/pazz-proxy/src/lib.rs:57`; DATABASE 32, `crates/pazz-pg/src/lib.rs:102`). Accepted tunnels run on their own thread. `cwd` is not checked: a tunnel is authorised solely by the token it carries.
 
-**HTTP tunnel** (`src/proxy/gateway.rs`): one request per connection.
+**HTTP tunnel** (`crates/pazz-proxy/src/gateway.rs`): one request per connection.
 
 1. Head ≤64 KiB within 30 s (`:250-272`); strict parse (`parse_head`, `:27-85`): ASCII, CRLF only, origin-form target, no `CONNECT`, HTTP/1.0/1.1, token-char header names, single CL xor `TE: chunked`.
-2. Token search in target, every header value, and Basic-decoded `Authorization` (`src/proxy/mod.rs:143-159`); Postgres tokens excluded. None → `401` (`:98-105`).
+2. Token search in target, every header value, and Basic-decoded `Authorization` (`crates/pazz-proxy/src/lib.rs:236-253`); only tokens issued for the HTTP relay. None → `401` (`:98-105`).
 3. `rewrite` (`:277-336`): refuse if any other `Authorization` without the token; drop first path segment (`/VAR`); token → value (percent-encoded in path); `Host:` = tagged host; hop-by-hop, `Accept-Encoding`, `Expect`, `Upgrade`, `TE`, `Trailer`, `Proxy-Authorization` dropped; `Accept-Encoding: identity`, `Connection: close`. Value with control chars refused.
-4. TLS to `host:443`, webpki roots (`src/proxy/http.rs:147-171`); body copied by CL or re-framed chunks, ≤64 MiB (`copy_body`, `:340-379`).
+4. TLS to `host:443`, webpki roots (`crates/pazz-proxy/src/http.rs:147-171`); body copied by CL or re-framed chunks, ≤64 MiB (`copy_body`, `:340-379`).
 5. Response: interim 1xx passed; TE other than `chunked` → 502; `Content-Encoding` ≠ identity → 502; de-chunked; every byte through `EchoMask` (`:403-459`); `Connection: close`.
 
-**Postgres tunnel** (`src/pg.rs:445-513`):
+**Postgres tunnel** (`crates/pazz-pg/src/lib.rs:484-552`):
 
-1. Client startup within 30 s: SSL/GSS requests answered `N`; startup length 8..=10 000; cancel requests refused (`:156-178`).
-2. Broker sends `AuthenticationCleartextPassword`; the client's password message is the token (`:449-452`). Token must exist, be a Postgres URL, and URL host = tag host (`:453-465`).
-3. Upstream per `sslmode` (`:263-293`); login: SCRAM-SHA-256 with server-signature check and 4096..=1 000 000 iterations, cleartext password only with `verify-*`, MD5 refused (`:359-441`). Client's `user`, `database`, `replication` params dropped; others forwarded (`:370-375`).
-4. Relay both ways on one thread; every 1 s the token must still be live, else session ends (`:481-513`).
+1. Client startup within 30 s: SSL/GSS requests answered `N`; startup length 8..=10 000; cancel requests refused (`:195-217`).
+2. Broker sends `AuthenticationCleartextPassword`; the client's password message is the token (`:488-491`). Token must exist, be a Postgres URL, and URL host = tag host (`:492-504`).
+3. Upstream per `sslmode` (`:302-332`); login: SCRAM-SHA-256 with server-signature check and 4096..=1 000 000 iterations, cleartext password only with `verify-*`, MD5 refused (`:398-480`). Client's `user`, `database`, `replication` params dropped; others forwarded (`:409-414`).
+4. Relay both ways on one thread; every 1 s the token must still be live, else session ends (`:520-552`).
 
-Upstream messages ≤1 MiB each (`src/pg.rs:100-107`).
+Upstream messages ≤1 MiB each (`crates/pazz-pg/src/lib.rs:139-146`).
 
 ### 1.10 Container relay (exec pipe)
 
@@ -265,14 +265,14 @@ None. No version field, no handshake, no capability list. Compatibility rests on
 | Response write | 5 s timeout | `src/broker.rs:386` |
 | Response | *1 MiB both ends since PR #44: the broker answers a larger reply with an error and revokes its placeholders; the client reads at most 1 MiB (`broker::MAX_RESPONSE`)* | |
 | Client reading response | **unbounded** (`read_line`) | `src/broker.rs:1228` |
-| Client reading upgrade ack | 64 KiB | `src/proxy/local.rs:164` |
+| Client reading upgrade ack | 64 KiB | `crates/pazz-proxy/src/local.rs:209` |
 | Relay ↔ host frame | 1 MiB | `src/container.rs:22` |
 | `generate` length | 1..=1024 | `src/broker.rs:771` |
 | Logged argv | first 20 args, each cleaned ≤300 chars | `src/broker.rs:1000-1002` |
-| Live placeholder tokens | 10 000 | `src/proxy/mod.rs:111` |
-| HTTP head / body | 64 KiB / 64 MiB, head 30 s | `src/proxy/mod.rs:38-39` |
-| Concurrent tunnels | HTTP 64, DB 32, local 256 | `src/proxy/mod.rs:57-60` |
-| PG startup / message | 10 000 B / 1 MiB, 30 s | `src/pg.rs:160`, `:101` |
+| Live placeholder tokens | 10 000 | `crates/pazz-proxy/src/lib.rs:181` |
+| HTTP head / body | 64 KiB / 64 MiB, head 30 s | `crates/pazz-proxy/src/lib.rs:38-39` |
+| Concurrent tunnels | HTTP 64, DB 32, local 256 | `crates/pazz-proxy/src/lib.rs:57-59`, `crates/pazz-pg/src/lib.rs:102` |
+| PG startup / message | 10 000 B / 1 MiB, 30 s | `crates/pazz-pg/src/lib.rs:199`, `:140` |
 | Dialog | 300 s; quiet 60 s after "no" | `src/ops.rs:464`, `src/broker.rs:1061` |
 
 ---
@@ -347,12 +347,12 @@ Out of scope for v1 (no change): one request per connection, JSON-lines, unix so
 | `runner::select` (`only`) and `env_name` | any client | `src/runner.rs:7-31` |
 | `grants::parse_all` | `access.argv` | `src/grants.rs:100` |
 | Dialog/log sanitisers `ops::dialog_text`, `guard::clean` (property tests: no control/bidi chars, length bound) | any client | `src/ops.rs:438`, `src/guard.rs:350` |
-| HTTP head parse, `rewrite`, `copy_body`, `chunk_size`, `read_line` | `pazz run` tunnel (agent) | `src/proxy/gateway.rs:27-85`, `:277-388`, `src/proxy/mod.rs:222-232` |
-| Upstream response `respond` + `EchoMask` (differential: no needle survives any split) | remote API host | `src/proxy/gateway.rs:133-231`, `:403-459` |
-| Local proxy `read_head_from`, `proxy_auth`, CONNECT target | local TCP peer | `src/proxy/local.rs:222-225`, `:306-340` |
-| PG `client_startup`, `read_msg`, `cstrings` | agent | `src/pg.rs:100-178` |
-| PG `login`, `scram_final` | remote DB server | `src/pg.rs:327-441` |
-| PG URL `parse`, `pct_decode` | vault value (semi-trusted) | `src/pg.rs:37-93` |
+| HTTP head parse, `rewrite`, `copy_body`, `chunk_size`, `read_line` | `pazz run` tunnel (agent) | `crates/pazz-proxy/src/gateway.rs:27-85`, `:277-388`, `crates/pazz-proxy/src/lib.rs:256-266` |
+| Upstream response `respond` + `EchoMask` (differential: no needle survives any split) | remote API host | `crates/pazz-proxy/src/gateway.rs:133-231`, `:403-459` |
+| Local proxy `read_head_from`, `proxy_auth`, CONNECT target | local TCP peer | `crates/pazz-proxy/src/local.rs:266-269`, `:350-385` |
+| PG `client_startup`, `read_msg`, `cstrings` | agent | `crates/pazz-pg/src/lib.rs:139-217` |
+| PG `login`, `scram_final` | remote DB server | `crates/pazz-pg/src/lib.rs:366-480` |
+| PG URL `parse`, `pct_decode` | vault value (semi-trusted) | `crates/pazz-pg/src/lib.rs:38-94` |
 | Container mounts JSON, `host_path` | engine output (semi-trusted) | `src/container.rs:185-227` |
 | Deploy token decode | sidecar env/file | `src/deploy.rs:216-235` |
 | Unlock agent `Req` decode, base64, `crypto::decrypt` | same-user process | `src/agent.rs:360-426` |

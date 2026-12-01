@@ -34,8 +34,8 @@ Next:
    3. workspace skeleton (done in part: the root package stays where it is, with `crates/pazz-core` beside it);
    4. replace ambient globals on the store path with an explicit context (done: `ctx::Ctx`);
    5. `Store` trait and its implementations (done: `pazz_core::Store`, `Guarded`);
-   6. extract `pazz-core` (done for the caller, the command table, the protected-environment check, reach, names, metadata, masking, wire types and the store seam; envs, session, grants and the placeholder registry still to move);
-   7. extract the proxy and Postgres relays;
+   6. extract `pazz-core` (done for the caller, the command table, the protected-environment check, reach, names, metadata, masking, wire types and the store seam; envs, session and grants still to move; the placeholder registry went to `pazz-proxy` in step 7);
+   7. extract the proxy and Postgres relays (done: `pazz-proxy`, `pazz-pg` and the `Relay` trait);
    8. extract the store crates;
    9. extract the broker;
    10. `Agent` and `Sandbox` traits, then the agent and container crates;

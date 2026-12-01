@@ -671,6 +671,23 @@ fn trust_changes_pazz_makes_are_signed_and_a_hand_edit_is_signed_once_reviewed()
 }
 
 #[test]
+fn restoring_the_merge_driver_lines_keeps_the_vault_signed() {
+    let (a, _bare) = machine_a();
+    let attrs = a.store().join(".gitattributes");
+    let stripped: String = fs::read_to_string(&attrs)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.contains("merge=pazz-manifest"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&attrs, stripped).unwrap();
+    a.ok(&["trust", "--yes"], None);
+    a.ok(&["sync"], None);
+    assert!(fs::read_to_string(&attrs).unwrap().contains("merge=pazz-manifest"));
+    a.ok(&["trust", "verify"], None);
+}
+
+#[test]
 fn a_manifest_naming_another_vault_is_refused() {
     let (a, _bare) = machine_a();
     a.ok(&["insert", "/x"], Some("v"));

@@ -554,7 +554,7 @@ pub enum DeployCmd {
     Serve {
         #[arg(long, default_value = "/run/pazz/broker.sock")]
         socket: std::path::PathBuf,
-        /// Only answer these uids (default: anyone who can reach the socket)
+        /// Only answer these users or uids, e.g. the agent container's (default: the sidecar's own uid)
         #[arg(long = "for")]
         users: Vec<String>,
         /// Pull the vault repo this often (`90s`, `5m`; a bare number is minutes) and serve the new

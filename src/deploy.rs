@@ -267,9 +267,13 @@ fn machine() -> Result<Token> {
 
 /// The token's expiry and rollback floor, against the checkout as it is now: checked at start and
 /// again on every request a long-running sidecar answers, since the pod and the checkout outlive
-/// the moment it started.
+/// the moment it started. The newest state used is remembered, as on a developer's machine, so a
+/// restart can't be served an older one: `manifest::load` refuses anything below it.
 fn still_valid(t: &Token) -> Result<()> {
     let m = crate::manifest::load()?;
+    if !crate::manifest::covers(&crate::manifest::acked(), &m.clock) {
+        crate::manifest::ack(&m.clock).context("recording the vault state this deployment uses")?;
+    }
     // the checkout must be at least as new as the vault was when the token was made: someone who
     // can push can't serve the deployment a state from before it existed (e.g. a value since rotated)
     if t.floor
@@ -327,11 +331,14 @@ fn refresh_checkout() -> Result<()> {
         Ok(o.stdout)
     };
     git(&["fetch", "-q", "origin", "HEAD"])?;
+    for (f, cap) in [(".pazz-manifest", 16 << 20), (".pazz-manifest.sig", 1024)] {
+        let size = git(&["cat-file", "-s", &format!("FETCH_HEAD:{f}")])?;
+        if String::from_utf8_lossy(&size).trim().parse::<u64>()? > cap {
+            bail!("the fetched manifest is too large");
+        }
+    }
     let json = git(&["show", "FETCH_HEAD:.pazz-manifest"])?;
     let sig = git(&["show", "FETCH_HEAD:.pazz-manifest.sig"])?;
-    if json.len() > 16 << 20 || sig.len() > 1024 {
-        bail!("the fetched manifest is too large");
-    }
     let new = crate::manifest::parse_verified(&json, &sig)?;
     let current = crate::manifest::load()?;
     if new.clock == current.clock {
@@ -367,8 +374,13 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
             }
         });
     }
+    let uids = if users.is_empty() {
+        vec![unsafe { libc::getuid() }]
+    } else {
+        users.iter().map(|u| broker::uid_of(u)).collect::<Result<_>>()?
+    };
     let policy = broker::Policy {
-        uids: users.iter().map(|u| broker::uid_of(u)).collect::<Result<_>>()?,
+        uids,
         allow: Vec::new(),
         confirm: broker::Confirm::Off,
         approved: Default::default(),
@@ -385,7 +397,7 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
         placeholders: Some(Default::default()),
     };
     let dir = socket.parent().context("bad socket path")?;
-    std::fs::create_dir_all(dir)?;
+    broker::secure_dir(dir)?;
     // replace a stale socket, never anything else someone put at that path
     if let Ok(m) = std::fs::symlink_metadata(socket) {
         use std::os::unix::fs::FileTypeExt;
@@ -395,18 +407,15 @@ pub fn serve(socket: &Path, users: &[String], refresh: Option<std::time::Duratio
         std::fs::remove_file(socket)?;
     }
     let listener = UnixListener::bind(socket).with_context(|| format!("listening on {}", socket.display()))?;
-    // the agent's container often runs as another user; --for narrows it to given uids
+    // the agent's container often runs as another user (named with --for), so anyone may connect;
+    // the kernel-reported uid decides who gets an answer
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
     eprintln!(
-        "[pazz deploy] {} serving {} (read-only) on {}{}",
+        "[pazz deploy] {} serving {} (read-only) on {} for uid {:?}",
         guard::clean(&t.name),
         guard::clean(&t.folder),
         socket.display(),
-        if policy.uids.is_empty() {
-            String::new()
-        } else {
-            format!(" for uid {:?}", policy.uids)
-        }
+        policy.uids
     );
     broker::serve_connections(&listener, &policy, "deploy");
     Ok(())

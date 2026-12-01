@@ -324,12 +324,18 @@ srv.serve_forever()
             .spawn()
             .unwrap(),
     );
+    (stub, stub_port(&port))
+}
+
+/// The port a stub bound itself (port 0) and wrote to `file`. A port picked by the test and bound
+/// later by the stub could be taken in between by another test's server, which would then answer.
+pub fn stub_port(file: &Path) -> String {
     // Python can take well over wait_for's 10 s to start when the conformance suite starts
     // dozens of stubs at once on a loaded CI runner.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
-    while !port.exists() {
-        assert!(std::time::Instant::now() < deadline, "the KV stub did not start");
+    while !file.exists() {
+        assert!(std::time::Instant::now() < deadline, "the stub did not start");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    (stub, fs::read_to_string(port).unwrap())
+    fs::read_to_string(file).unwrap()
 }

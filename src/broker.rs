@@ -357,48 +357,69 @@ fn outside_answer<T>(f: impl FnOnce() -> T) -> T {
 
 /// Reads one request line within an overall deadline, so a slow client cannot hold the broker.
 #[cfg(unix)]
-pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant) -> Result<String> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
+pub(crate) fn read_request(conn: &mut UnixStream, deadline: Instant, max: usize) -> Result<Zeroizing<String>> {
+    // an `insert` carries a value: sized up front so no reallocation leaves a copy behind. The
+    // unlock agent's larger requests carry only ciphertext or a manifest
+    let mut buf = Zeroizing::new(Vec::with_capacity(max.min(MAX_REQUEST) + 4096));
+    let mut chunk = Zeroizing::new([0u8; 4096]);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             bail!("request timed out");
         }
         conn.set_read_timeout(Some(left))?;
-        let n = conn.read(&mut chunk)?;
+        let n = conn.read(&mut *chunk)?;
         if n == 0 {
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.contains(&b'\n') {
+        if chunk[..n].contains(&b'\n') {
             break;
         }
-        if buf.len() > 64 << 10 {
+        if buf.len() > max {
             bail!("request too large");
         }
     }
-    Ok(String::from_utf8(buf)?)
+    match String::from_utf8(std::mem::take(&mut *buf)) {
+        Ok(s) => Ok(Zeroizing::new(s)),
+        Err(e) => {
+            drop(Zeroizing::new(e.into_bytes()));
+            bail!("request is not UTF-8")
+        }
+    }
 }
+
+#[cfg(unix)]
+pub(crate) const MAX_REQUEST: usize = 64 << 10;
+/// What a client reads at most, as through a container's pipe: a broker refuses a larger reply.
+#[cfg(unix)]
+const MAX_RESPONSE: usize = 1 << 20;
 
 #[cfg(unix)]
 pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
     conn.set_write_timeout(Some(Duration::from_secs(5)))?;
     // decide on the kernel-reported uid before reading anything from the peer
     let uid = peer_uid(&conn)?;
+    let peer = crate::peer::peer(&conn);
+    // placeholders go to the `pazz run` that asked, and only its tunnels may use them
+    let owner = (uid, peer.as_ref().map(|p| p.pid));
     let in_session = policy
         .session
-        .is_none_or(|s| crate::peer::pid(&conn).is_some_and(|p| crate::peer::descends_from(p, s)));
+        // the ancestry is walked by pid, so the peer must still be the one that connected afterwards
+        .is_none_or(|s| {
+            peer.as_ref()
+                .is_some_and(|p| crate::peer::descends_from(p.pid, s) && p.still_running())
+        });
     let result = if !in_session {
         eprintln!("[pazz broker] refused uid {uid}: not part of this agent session");
         Err(anyhow::anyhow!(
             "this broker serves another agent session; a process detached from it (`( cmd &)`, `nohup`, `setsid`) is refused too, so start a long-running command with the tool's own background mode"
         ))
     } else if policy.uids.is_empty() || policy.uids.contains(&uid) {
-        match read_request(&mut conn, Instant::now() + Duration::from_secs(5))
+        match read_request(&mut conn, Instant::now() + Duration::from_secs(5), MAX_REQUEST)
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
         {
-            Ok(req) if req.op == "proxy" || req.op == "pg" => return proxy(conn, policy, &req.op),
+            Ok(req) if req.op == "proxy" || req.op == "pg" => return proxy(conn, policy, &req.op, owner),
             Ok(req) => {
                 let g = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
                 HELD.with(|h| *h.borrow_mut() = Some(g));
@@ -417,9 +438,26 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
         err: format!("{e:#}"),
         ..Default::default()
     });
-    let tokens: Vec<String> = resp.placeholders.iter().map(|p| p.token.clone()).collect();
+    let mut tokens: Vec<String> = resp.placeholders.iter().map(|p| p.token.clone()).collect();
     let mut out = Zeroizing::new(serde_json::to_string(&resp)?);
+    if out.len() >= MAX_RESPONSE {
+        if let Some(reg) = &policy.placeholders {
+            reg.revoke(&tokens);
+        }
+        tokens.clear();
+        out = Zeroizing::new(serde_json::to_string(&Resp {
+            ok: false,
+            err: format!(
+                "reply too large ({} bytes, limit {MAX_RESPONSE}); ask for fewer secrets (`pazz run --only`)",
+                out.len()
+            ),
+            ..Default::default()
+        })?);
+    }
     out.push('\n');
+    if let Some(reg) = &policy.placeholders {
+        reg.bind(&tokens, owner);
+    }
     let sent = conn.write_all(out.as_bytes());
     // placeholders live exactly as long as the run they were issued to: it keeps this connection
     // open, and however it ends (exit, Ctrl-C, kill -9) the connection closes and they're revoked
@@ -442,7 +480,7 @@ pub(crate) fn handle(mut conn: UnixStream, policy: &Policy) -> Result<()> {
 /// A connection from `pazz run`'s local port: accepted, then served on its own thread so a slow
 /// upstream never holds up other requests.
 #[cfg(unix)]
-fn proxy(mut conn: UnixStream, policy: &Policy, op: &str) -> Result<()> {
+fn proxy(mut conn: UnixStream, policy: &Policy, op: &str, owner: crate::proxy::Owner) -> Result<()> {
     let refuse = |conn: &mut UnixStream, why: &str| -> Result<()> {
         let r = Resp {
             ok: false,
@@ -472,9 +510,9 @@ fn proxy(mut conn: UnixStream, policy: &Policy, op: &str) -> Result<()> {
     std::thread::spawn(move || {
         let _slot = slot;
         let r = if pg {
-            crate::pg::serve(conn, &reg)
+            crate::pg::serve(conn, &reg, owner)
         } else {
-            crate::proxy::serve(conn, &reg)
+            crate::proxy::serve(conn, &reg, owner)
         };
         if let Err(e) = r {
             eprintln!("[pazz broker] placeholder request: {e:#}");
@@ -854,15 +892,10 @@ fn answer_fixed(who: &str, req: &Req, folder: &str, policy: &Policy) -> Result<R
                 ..Default::default()
             })
         }
+        // exactly what `env` would release
         "names" => Ok(Resp {
             ok: true,
-            names: store::all_secrets(folder)
-                .into_iter()
-                .filter_map(|s| {
-                    let rest = &s[folder.len() + 1..];
-                    (!rest.contains('/')).then(|| runner::env_name(rest))
-                })
-                .collect(),
+            names: runner::folder_entries(folder)?.into_iter().map(|(k, _)| k).collect(),
             ..Default::default()
         }),
         "ls" => Ok(Resp {
@@ -1069,18 +1102,11 @@ fn set_quiet(policy: &Policy) {
 /// `paths` are what would be released (their names shown as `names`).
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&str], paths: &[&str]) -> Result<bool> {
-    match policy.confirm {
-        Confirm::Off => Ok(true),
+    approve(policy, paths, |session_ok| match policy.confirm {
+        Confirm::Off => Ok(ops::Approval::Once),
         #[cfg(unix)]
-        Confirm::Terminal => outside_answer(|| ask(who, scope, argv, names)),
+        Confirm::Terminal => outside_answer(|| ask(who, scope, argv, names, session_ok)),
         Confirm::Dialog => {
-            {
-                let ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
-                if paths.iter().all(|p| ok.iter().any(|a| a == p)) {
-                    return Ok(true);
-                }
-            }
-            check_quiet(policy)?;
             // names first: they're what's at stake; the command is only what the agent says
             let msg = format!(
                 "An agent session asks for these secrets:\n  {}\n\nEnvironment: {}\nScope: {}\n\nIt says they are for (not verified):\n  {}\n\nAllowing releases the values to the agent's process.",
@@ -1092,23 +1118,38 @@ fn approved(policy: &Policy, who: &str, scope: &str, argv: &[String], names: &[&
                     160
                 ),
             );
-            // a protected environment's secrets are approved one release at a time
-            let protected = crate::envs::current().is_some_and(|e| crate::envs::is_protected(&e));
-            Ok(match outside_answer(|| ops::ask_approval(&msg, !protected)) {
-                ops::Approval::Session => {
-                    let mut ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
-                    ok.extend(paths.iter().map(|p| p.to_string()));
-                    true
-                }
-                ops::Approval::Once => true,
-                ops::Approval::Deny => {
-                    set_quiet(policy);
-                    false
-                }
-                ops::Approval::NoAnswer => bail!(ops::NO_ANSWER),
-            })
+            Ok(outside_answer(|| ops::ask_approval(&msg, session_ok)))
+        }
+    })
+}
+
+/// The rules every way of asking shares: entries allowed for the session pass, no asking again
+/// soon after a "no", and never for the session in a protected environment.
+fn approve(policy: &Policy, paths: &[&str], ask: impl FnOnce(bool) -> Result<ops::Approval>) -> Result<bool> {
+    if policy.confirm == Confirm::Off {
+        return Ok(true);
+    }
+    {
+        let ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
+        if paths.iter().all(|p| ok.iter().any(|a| a == p)) {
+            return Ok(true);
         }
     }
+    check_quiet(policy)?;
+    let protected = crate::envs::current().is_some_and(|e| crate::envs::is_protected(&e));
+    Ok(match ask(!protected)? {
+        ops::Approval::Session => {
+            let mut ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
+            ok.extend(paths.iter().map(|p| p.to_string()));
+            true
+        }
+        ops::Approval::Once => true,
+        ops::Approval::Deny => {
+            set_quiet(policy);
+            false
+        }
+        ops::Approval::NoAnswer => bail!(ops::NO_ANSWER),
+    })
 }
 
 /// An agent adding the new entry `path` to protected environment `env`, opened to this session:
@@ -1186,18 +1227,23 @@ fn ask_write(who: &str, env: &str, path: &str) -> Result<bool> {
 }
 
 #[cfg(unix)]
-fn ask(who: &str, scope: &str, argv: &[String], names: &[&str]) -> Result<bool> {
+fn ask(who: &str, scope: &str, argv: &[String], names: &[&str], session_ok: bool) -> Result<ops::Approval> {
     let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     write!(
         tty,
-        "[pazz broker] {who} wants {} for scope {scope:?} env {:?} to run {:?}. Allow? [y/N] ",
+        "[pazz broker] {who} wants {} for scope {scope:?} env {:?} to run {:?}. Allow? [y/N{}] ",
         names.join(", "),
         crate::envs::current().unwrap_or_else(|| "none".into()),
-        argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>()
+        argv.iter().map(|a| guard::clean(a)).collect::<Vec<_>>(),
+        if session_ok { ", a = for this session" } else { "" }
     )?;
     let mut l = String::new();
     BufReader::new(tty).read_line(&mut l)?;
-    Ok(l.trim().eq_ignore_ascii_case("y"))
+    Ok(match l.trim() {
+        a if a.eq_ignore_ascii_case("y") => ops::Approval::Once,
+        a if session_ok && a.eq_ignore_ascii_case("a") => ops::Approval::Session,
+        _ => ops::Approval::Deny,
+    })
 }
 
 /// EPERM, not ENOENT or ECONNREFUSED: the broker is there and the caller's sandbox refuses the socket.
@@ -1230,7 +1276,10 @@ fn call_open(sock: &Path, req: &Req) -> Result<(Resp, UnixStream)> {
     // so a failed write still leaves that reason to read
     let sent = s.write_all(line.as_bytes());
     let mut buf = Zeroizing::new(String::new());
-    let _ = BufReader::new(&s).read_line(&mut buf);
+    let _ = BufReader::new((&s).take(MAX_RESPONSE as u64)).read_line(&mut buf);
+    if buf.len() >= MAX_RESPONSE {
+        bail!("the pazz broker's answer is too large");
+    }
     let r: Resp = match serde_json::from_str(&buf) {
         Ok(r) => r,
         Err(e) => {
@@ -1342,6 +1391,41 @@ mod tests {
         }
         let path = std::env::join_paths([proj.join(".venv/bin"), PathBuf::from("rel"), sys.clone()]).unwrap();
         assert_eq!(trusted_path(&path, &[proj]), vec![sys]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_approvals_keep_the_quiet_period_and_the_session_list() {
+        let p = Policy {
+            uids: Vec::new(),
+            allow: Vec::new(),
+            confirm: Confirm::Terminal,
+            approved: Default::default(),
+            quiet_until: Default::default(),
+            include_parents: false,
+            envs: Vec::new(),
+            no_hosted: false,
+            held: None,
+            session: None,
+            map: Vec::new(),
+            fixed: None,
+            homes: Vec::new(),
+            vault: None,
+            placeholders: None,
+        };
+        let never = |_| -> Result<ops::Approval> { panic!("asked again") };
+        assert!(!approve(&p, &["a"], |_| Ok(ops::Approval::Deny)).unwrap());
+        let e = approve(&p, &["a"], never).unwrap_err();
+        assert!(e.to_string().contains("declined a moment ago"), "{e}");
+        *p.quiet_until.lock().unwrap() = None;
+        assert!(
+            approve(&p, &["a"], |session_ok| {
+                assert!(session_ok);
+                Ok(ops::Approval::Session)
+            })
+            .unwrap()
+        );
+        assert!(approve(&p, &["a"], never).unwrap());
     }
 }
 

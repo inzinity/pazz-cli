@@ -85,7 +85,7 @@ pub(super) fn parse_head(raw: &[u8]) -> Result<Head> {
 }
 
 /// Broker side: one HTTP request from the tunnel, sent on with the real value.
-pub fn serve(mut conn: UnixStream, reg: &Registry) -> Result<()> {
+pub fn serve(mut conn: UnixStream, reg: &Registry, owner: Owner) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let (raw, rest) = read_head(&mut conn, deadline)?;
     let head = match parse_head(&raw) {
@@ -95,7 +95,7 @@ pub fn serve(mut conn: UnixStream, reg: &Registry) -> Result<()> {
             return Err(e);
         }
     };
-    let Some((token, value, host)) = reg.find(&head) else {
+    let Some((token, value, host)) = reg.find(&head, owner) else {
         reply(
             &mut conn,
             "401 Unauthorized",

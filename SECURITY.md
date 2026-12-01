@@ -101,7 +101,8 @@ What the manifest guarantees:
 - Holds the decrypted identity in memory only. The identity reaches the process over stdin, never through argv, environment variables or disk.
 - Core dumps are disabled (`RLIMIT_CORE=0`). Debugger attach is blocked with `PR_SET_DUMPABLE=0` on Linux and `PT_DENY_ATTACH` on macOS.
 - The TTL uses wall-clock time, so sleep doesn't extend it.
-- Each connection gets its own thread, with a 16 MiB request cap.
+- Each connection gets its own thread, with a 16 MiB request cap (a manifest to sign can be that large) and, on macOS and Linux, 5 seconds to send it.
+- On Windows the agent listens on a named pipe that only your user may open and that names your user as its owner; clients refuse a pipe owned by anyone else, since its name is predictable and another user could create it first.
 - **Sandboxed callers are refused.** Agent sandboxes can allow connections to sockets whose paths they cannot read. So the agent checks every caller:
   - on macOS, `sandbox_check_by_audit_token` on the connecting process's audit token, which unlike a pid cannot be reused;
   - on Linux, whether the peer has gained `NoNewPrivs`, or is in other mount, network or user namespaces, compared with the unlock agent itself.
@@ -125,11 +126,12 @@ What the manifest guarantees:
 - **Codex:** pazz passes a permission profile that denies the same paths. It asks at the terminal before starting if a project's `.codex/config.toml` (in the starting directory or its parents below your home) sets MCP servers or hooks, which Codex runs outside the sandbox, or sandbox, permission, environment or profile settings, which can add to pazz's.
 - **The broker** is started per session, for the user's own uid, with `--allow` set to the starting directory. It:
   - releases unprotected environments only, or only those given with `--allow-env` (a protected one is refused);
-  - answers only processes descending from the launcher (`--session`), so a session can't use another session's broker;
+  - answers only processes descending from the launcher (`--session`), so a session can't use another session's broker. The ancestry is walked by pid, then confirmed to have been about the process that connected (macOS: its audit token's pid version; Linux: a pidfd, from the connection itself on Linux 6.5+, else opened when the connection is taken), so a pid given to another process meanwhile doesn't pass;
   - stops, removes its socket and (if the session unlocked the vault) locks it again, as soon as the launcher is gone.
 - **No standing access.** If the vault was locked when the session started, it is locked again when the session ends.
 - **Host-tagged secrets (Claude Code):** the broker withholds them (`--no-hosted`). They are passed to Claude Code itself as `mask` credentials whose `injectHosts` are the tagged hosts. Setting a host requires a human.
 - **Host-tagged secrets (Codex, `pazz broker`, deployment sidecars): placeholders.** The broker releases a random 256-bit token instead of the value, and `pazz run` serves `NAME_BASE_URL` on a loopback port that tunnels each connection to the broker socket. The broker:
+  - accepts a request only from the `pazz run` the token was issued to (the same uid and, where the kernel reports it, the same process; across pid namespaces, as for a sidecar in another container, the uid alone), so a token that leaks from one run is no good on another run's tunnel;
   - accepts a request only if it carries a token it issued, in a header, the target or Authorization's Basic credentials, and no other credentials in `Authorization` (with someone else's credentials the value could be stored under their account on the same host); tokens are revoked when their `pazz run` ends, however it ends: the run holds its request's connection open, and the broker revokes them when it closes;
   - parses the head strictly and refuses anything two HTTP parsers could read differently: bare CR or LF, folded or malformed header names, absolute or authority-form targets, `CONNECT`, duplicate `Content-Length`, `Content-Length` with `Transfer-Encoding`, codings other than `chunked`; a chunked body goes on with its chunk sizes rewritten and without extensions or trailers;
   - drops the `/NAME` prefix, puts the value in place of the token, removes hop-by-hop, proxy and `Accept-Encoding` headers, sets `Host` to the tagged host and `Connection: close` (one request per connection, each one checked), and refuses values with control characters (no header injection);
@@ -199,9 +201,9 @@ What the manifest guarantees:
   - Release happens after manifest verification and the env-name denylist.
 - **Hardening:**
   - The broker never prompts for passphrases.
-  - Requests are capped at 64 KiB, with a 5-second total deadline and a write timeout.
+  - Requests are capped at 64 KiB, with a 5-second total deadline and a write timeout. Replies are capped at 1 MiB, as through a container's pipe: a larger one is refused with an error (and its placeholders revoked), and clients read no more than that.
   - Every release is logged with the secret names and the command line it was for, never a stored value. A value someone types into a command line does appear there, as it would in shell history.
-  - `--confirm` requires approval on the broker's terminal.
+  - `--confirm` requires approval on the broker's terminal, with the dialog's rules: `a` allows those exact entries for the session (never in a protected environment), and after a no nothing is asked for a minute.
 
 ### Leak guards inside agent sessions (best effort)
 - **Reveal gate.** These commands refuse to run inside an agent session: `show`, `edit`, printing from `generate`, and `run --no-mask`. Agent sessions are detected through `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` and `PAZZ_AGENT`. Outside an agent session they also refuse without a terminal, unless `PAZZ_REVEAL=1` is set.

@@ -431,6 +431,17 @@ Ordered by value. Each is minimal. Every migration keeps today's vaults readable
 - Sidecars SHOULD persist their high-water clock to a writable path when one is available. The spec states that `until` and `floor` are advisory to the token holder and that the age key never expires.
 - *Migration*: v1 tokens stay accepted. `deploy add` issues v2.
 
+**P11. Signed freshness window** (W6 on fresh containers, W8). Decided 2026-12-01.
+- Why: a persisted high-water mark (P9, PR #41) only protects sidecars whose config folder survives a restart. A fresh container or CI runner remembers nothing, so it accepts any signed state at or above the token's `floor`, including one from before a rotation. Nothing inside an old checkout can say it is old, so freshness has to come from a signature that expires.
+- Add `"expires": "<UTC RFC 3339>"` to the manifest, set at each seal to now + the vault's window. The window is a per-vault setting with a default of 14 days, signed as part of the manifest (needs P1).
+- **Enforcement.** Deployments (`deploy serve`, `deploy run`) MUST refuse to *start* from an expired state. A running sidecar keeps serving the last state it verified, and refuses a newer fetched state only if that state has itself expired. Developer machines never refuse. They have their acknowledged clock already, so expiry is only a warning there.
+- **Convenience: nobody re-signs by hand.**
+  - Any `sync` that finds the remote manifest past half its window re-seals and pushes it unchanged: same entries, new `expires`, one small commit. The background `autosync` already runs `sync`, so the vault stays fresh on its own.
+  - `pazz status`, `doctor` and `sync` warn when a vault has fewer than 3 days left. A sidecar logs the same warning, so the problem shows up before any outage.
+  - For an emergency, `pazz deploy serve --allow-expired` starts from an expired state. Only a person passes it, it is logged, and it never applies to `deploy run` in CI.
+- Rollback is then limited to states signed within the window, on top of the token floor and any persisted mark.
+- *Migration*: comes with the P1 format bump. Manifests without `expires` stay accepted until the vault's first seal on the new version, after which every manifest carries it. Deploy tokens issued after that set a `requires_expiry` flag, so a sidecar using such a token refuses a manifest without `expires` (a downgrade).
+
 **P10. Deploy marker syntax** (W12).
 - The marker MUST be immediately followed by its key line; a marker followed by anything else is a parse error.
 - All three parsers share one function.
@@ -442,7 +453,7 @@ Ordered by value. Each is minimal. Every migration keeps today's vaults readable
 2. Is a multi-signer vault (different identities per person) intended? If so, the threshold (1-of-n today), signer roles and signer rotation (W13) need specifying.
 3. Is a nested `.pazz-signers` meant to mean anything? It is pinned at any depth but never used.
 4. Should the manifest cover `.pazz-protected` semantics (P3), given that today a remote can add but not remove protected environments?
-5. Must `expires` ever be enforced (refuse use after expiry), or does it stay advisory?
+5. Must a secret's `expires` metadata ever be enforced (refuse use after expiry), or does it stay advisory? (Not the manifest `expires` of P11, which is enforced for deployments.)
 6. Do backend vaults need a format at all? They are out of scope here (`src/manifest.rs:125-130`).
 7. Should `history --restore` verify old manifests against the signers pinned **at that time** (needs P3) instead of the current set?
 

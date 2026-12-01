@@ -59,11 +59,6 @@ pub fn prefetch_meta(cx: &Ctx, paths: &[&str]) -> Result<()> {
     guarded(cx).prefetch_meta(paths)
 }
 
-/// Whether writing `path` could replace something stored, in any case.
-pub fn taken(cx: &Ctx, path: &str) -> Result<bool> {
-    guarded(cx).taken(path)
-}
-
 pub fn on_backend(cx: &Ctx) -> bool {
     cx.vault.backend.is_some()
 }

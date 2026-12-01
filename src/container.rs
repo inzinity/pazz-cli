@@ -292,7 +292,7 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
     let id = find(&engine, &project, o.name.as_deref(), o.wait)?;
     let short: String = id.chars().take(12).collect();
     let map = project_mounts(&engine, &id, &project)?;
-    broker::trust_path_only(std::slice::from_ref(&project));
+    pazz_broker::trust_path_only(std::slice::from_ref(&project));
     // Windows also looks up programs in the current directory, which is the project the container
     // can write to
     #[cfg(windows)]
@@ -301,14 +301,14 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
     unsafe {
         std::env::set_var("NoDefaultCurrentDirectoryInExePath", "1")
     };
-    let policy = broker::Policy {
+    let policy = pazz_broker::Policy {
         #[cfg(unix)]
         uids: Vec::new(),
         allow: vec![project.clone()],
         confirm: if o.confirm || !o.allow_protected.is_empty() {
-            broker::Confirm::Dialog
+            pazz_broker::Confirm::Dialog
         } else {
-            broker::Confirm::Off
+            pazz_broker::Confirm::Off
         },
         approved: Default::default(),
         quiet_until: Default::default(),
@@ -326,6 +326,7 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
         #[cfg(unix)]
         fixed: None,
         homes: broker::worktree_homes(std::slice::from_ref(&project)),
+        host: broker::Cli { deployment: None },
     };
     store::forbid_prompts();
 
@@ -425,7 +426,7 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
                 ask.id,
                 serde_json::from_slice::<Ask<pazz_core::Req>>(&line)
                     .context("bad request")
-                    .and_then(|ask| broker::answer(&who, ask.req, &policy))
+                    .and_then(|ask| pazz_broker::answer(&who, ask.req, &policy))
                     .unwrap_or_else(|e| failed(format!("{e:#}"))),
             ),
             Err(_) => (0, failed("bad request".into())),
@@ -548,8 +549,12 @@ pub fn relay(socket: Option<PathBuf>) -> Result<()> {
         id += 1;
         // typed, not a generic JSON value: an `insert` value and the reply's values stay in buffers
         // that are wiped. The relay is the same binary as the client beside it, so it knows every field
-        let req = broker::read_request(&mut conn, Instant::now() + Duration::from_secs(5), broker::MAX_REQUEST)
-            .and_then(|l| Ok(serde_json::from_str::<pazz_core::Req>(&l)?));
+        let req = pazz_broker::read_request(
+            &mut conn,
+            Instant::now() + Duration::from_secs(5),
+            pazz_broker::MAX_REQUEST,
+        )
+        .and_then(|l| Ok(serde_json::from_str::<pazz_core::Req>(&l)?));
         let answer = match req {
             Ok(req) => {
                 let mut ask = zeroize::Zeroizing::new(serde_json::to_string(&Ask { id, req })?);

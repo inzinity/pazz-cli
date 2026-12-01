@@ -1323,6 +1323,7 @@ dependencies = [
  "interprocess",
  "libc",
  "memchr",
+ "pazz-broker",
  "pazz-core",
  "pazz-pg",
  "pazz-proxy",
@@ -1338,6 +1339,20 @@ dependencies = [
  "toml 1.2.2+spec-1.1.0",
  "toml_edit",
  "walkdir",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-broker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "pazz-core",
+ "pazz-pg",
+ "pazz-proxy",
+ "serde_json",
+ "tempfile",
  "zeroize",
 ]
 

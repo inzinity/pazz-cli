@@ -986,8 +986,8 @@ pub fn run(
         );
     }
     let pid = std::process::id();
-    let sock = crate::broker::default_socket().with_file_name(format!("agent-{pid}.sock"));
-    crate::broker::secure_dir(sock.parent().context("bad socket path")?)?;
+    let sock = pazz_broker::default_socket().with_file_name(format!("agent-{pid}.sock"));
+    pazz_broker::secure_dir(sock.parent().context("bad socket path")?)?;
     let state = cx.vault.identity.with_file_name("");
     let log = state.join("broker.log");
     let held = (kind == Kind::Claude).then(|| hosted.iter().map(|h| h.path.clone()).collect::<Vec<_>>());

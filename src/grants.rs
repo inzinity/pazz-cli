@@ -259,8 +259,8 @@ pub fn request(project: &Path, words: &[String], why: Option<&str>) -> Result<St
         expiry(None),
     );
     match ops::ask_choice(&msg, "Allow for this project", None) {
-        ops::Approval::Deny => bail!("the user declined"),
-        ops::Approval::NoAnswer => bail!(ops::NO_ANSWER),
+        pazz_broker::Approval::Deny => bail!("the user declined"),
+        pazz_broker::Approval::NoAnswer => bail!(pazz_broker::NO_ANSWER),
         _ => {
             // read again: the dialog can stay open for minutes, and the config may have changed
             let mut cfg = load()?;

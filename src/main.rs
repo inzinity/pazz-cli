@@ -19,8 +19,6 @@ mod guard;
 mod launch;
 mod needs;
 mod ops;
-#[cfg(unix)]
-mod peer;
 mod push;
 mod runner;
 mod scan;
@@ -592,9 +590,9 @@ fn run() -> Result<()> {
             users,
             allow,
             confirm: match (confirm, confirm_dialog) {
-                (_, true) => broker::Confirm::Dialog,
-                (true, _) => broker::Confirm::Terminal,
-                _ => broker::Confirm::Off,
+                (_, true) => pazz_broker::Confirm::Dialog,
+                (true, _) => pazz_broker::Confirm::Terminal,
+                _ => pazz_broker::Confirm::Off,
             },
             allow_protected,
             include_parents,

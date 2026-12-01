@@ -1,6 +1,7 @@
 use crate::ctx::Ctx;
 use crate::{store, vault};
 use anyhow::{Result, bail};
+use pazz_broker::Approval;
 use pazz_core::policy;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::process::{Command, Stdio};
@@ -385,19 +386,8 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
     Ok(value)
 }
 
-pub enum Approval {
-    Deny,
-    Once,
-    Session,
-    /// the dialog timed out: the person may be away, which is not a "no"
-    NoAnswer,
-}
-
 /// How long an approval dialog waits; long enough to come back to the desk.
 pub const DIALOG_SECS: u32 = 300;
-
-/// What the agent is told when a dialog times out, so it neither reads it as a "no" nor gives up.
-pub const NO_ANSWER: &str = "no answer: the dialog closed unanswered after 5 minutes; ask again when the user is back";
 
 /// Asks the person to approve a release, in a dialog outside the agent's reach. Anything but a clear
 /// yes (no desktop, closed, timed out) releases nothing.

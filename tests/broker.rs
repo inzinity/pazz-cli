@@ -654,6 +654,51 @@ curl -s -m 10 --cacert "$SSL_CERT_FILE" -H "Authorization: Bearer $B_KEY" https:
 
 /// A Postgres client's login, enough to see what pazz's port answers: the reply's first message
 /// type and text.
+#[test]
+fn listing_what_a_session_needs_decrypts_nothing() {
+    let e = Env::ready();
+    e.ok(&["insert", "api-key"], Some("sk-live-real-value"));
+    e.ok(&["tag", "api-key", "--host", "api.example.com"], None);
+    e.ok(&["insert", "db-url"], Some("postgres://app:pw@db.example.com/app"));
+    e.ok(&["tag", "db-url", "--host", "db.example.com"], None);
+    std::fs::write(
+        e.dir("proj/app/pazz.toml"),
+        "[needs]\napi-key = \"api\"\ndb-url = \"database\"\n",
+    )
+    .unwrap();
+    let b = Broker::start_with(&e, &me(), &[&e.dir("proj/app")], &["--held", "proj/app/api-key"]);
+    // a locked vault still lists names; decrypting anything would fail
+    e.ok(&["lock"], None);
+    wait_for(|| e.ok(&["status"], None).trim() == "locked");
+    let r = agent(&e, &b, &e.dir("proj/app"), &["needs"]);
+    let line = |v: &str| r.out.lines().find(|l| l.contains(v)).unwrap_or_default().to_string();
+    // the database comes from the broker; the API key from Claude Code's own environment
+    assert!(line("DB_URL").contains("ok"), "{}{}", r.out, r.err);
+    assert!(line("API_KEY").contains("MISSING"), "{}{}", r.out, r.err);
+}
+
+#[test]
+fn a_vaults_own_protected_environment_is_refused_when_no_vault_was_chosen_at_start() {
+    let e = Env::new();
+    for v in ["personal", "work"] {
+        e.ok(&["init", "--vault", v], Some(&format!("{PASS}\n{PASS}\n")));
+        e.ok(&["--vault", v, "unlock", "--ttl", "5m"], Some(&format!("{PASS}\n")));
+    }
+    e.ok(&["bind", "work", e.dir("proj").to_str().unwrap()], None);
+    e.ok(&["env", "protect", "staging", "--team"], None);
+    e.ok(&["--env", "staging", "insert", "db-url"], Some("staging-db"));
+    // started in $HOME, bound to neither vault: only this machine's list was known
+    let b = Broker::start_with(&e, &me(), &[&e.dir("proj/app")], &["--allow-env", "staging"]);
+    let r = agent(
+        &e,
+        &b,
+        &e.dir("proj/app"),
+        &["--env", "staging", "run", "--no-mask", "--", "sh", "-c", "echo $DB_URL"],
+    );
+    assert!(!r.out.contains("staging-db"), "{}", r.out);
+    assert!(!r.ok && r.err.contains("protected"), "{}", r.err);
+}
+
 fn pg_login(port: u16, token: &str) -> String {
     use std::io::{Read, Write};
     let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();

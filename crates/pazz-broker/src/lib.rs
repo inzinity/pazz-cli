@@ -241,7 +241,13 @@ pub fn read_request(conn: &mut UnixStream, deadline: Instant, max: usize) -> Res
         if left.is_zero() {
             bail!("request timed out");
         }
-        conn.set_read_timeout(Some(left))?;
+        // macOS refuses socket options once the peer has closed, though what it sent is still
+        // there to read
+        if let Err(e) = conn.set_read_timeout(Some(left))
+            && e.raw_os_error() != Some(libc::EINVAL)
+        {
+            return Err(e.into());
+        }
         let n = conn.read(&mut *chunk)?;
         if n == 0 {
             break;
@@ -1334,7 +1340,7 @@ mod tests {
                 let _ = b.write_all(line.as_bytes());
             });
             let r = read_request(&mut a, Instant::now() + Duration::from_secs(5), MAX_REQUEST);
-            assert_eq!(r.is_ok(), ok, "{len}");
+            assert_eq!(r.is_ok(), ok, "{len}: {:?}", r.err());
             drop(a);
             w.join().unwrap();
         }

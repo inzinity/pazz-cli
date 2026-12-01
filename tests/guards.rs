@@ -593,6 +593,24 @@ fn stalled_client_does_not_block_the_agent() {
 
 #[cfg(unix)]
 #[test]
+fn the_agent_drops_a_client_that_never_finishes_its_request() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+    let e = Env::ready();
+    let mut stalled = UnixStream::connect(e.rt.join("pazz/default.sock")).unwrap();
+    stalled.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let t = Instant::now();
+    assert_eq!(
+        stalled.read(&mut [0u8; 1]).unwrap(),
+        0,
+        "the agent closes the connection"
+    );
+    assert!(t.elapsed() < Duration::from_secs(15));
+}
+
+#[cfg(unix)]
+#[test]
 fn relocking_and_unlocking_quickly_leaves_a_working_agent() {
     let e = Env::ready();
     e.ok(&["insert", "k"], Some("v"));

@@ -35,7 +35,7 @@ Real stores: `scripts/e2e-backend.sh` (OpenBao), `scripts/e2e-1password.sh` (`OP
 
 ## Sandbox
 
-Fake agent binaries check what pazz hands each sandbox; that the real sandboxes enforce it is `scripts/e2e-agents.sh` (runs `scripts/e2e-agent.sh` inside each agent), and the Windows agent container is `scripts/e2e-container.sh` / `.ps1`.
+Fake agent binaries check what pazz hands each sandbox; that the real sandboxes enforce it is `scripts/e2e-agents.sh` (runs `scripts/e2e-agent.sh` inside each agent), and the Windows agent container is `scripts/e2e-container.sh` / `.ps1`. What each native sandbox renders from a fixed `Plan` is pinned byte for byte by golden files: `pazz-agent-claude` `tests::settings_match_the_golden_files`, `brokered_settings_match_the_golden_file`; `pazz-agent-codex` `tests::overrides_match_the_golden_files`, `brokered_overrides_match_the_golden_file`.
 
 | # | Tests |
 |---|---|
@@ -72,5 +72,5 @@ Real upstreams: `scripts/e2e-postgres.sh`, `scripts/e2e-backend.sh`.
 | A1 | `guards.rs::hook_blocks_revealing_and_access_changing_commands`, `hook_blocks_file_tools_touching_pazz_state`, `hook_blocks_input_it_cannot_read`; `audit.rs::hook_blocks_reported_bypasses`, `hook_allows_what_agents_are_told_to_use_and_still_blocks_the_rest`; `launch.rs::the_hook_still_blocks_inside_a_brokered_session` |
 | A2 | `features.rs::the_prompt_guard_stops_pasted_credentials_but_not_ordinary_text`; wiring: `launch.rs::claude_runs_sandboxed_with_a_private_broker_and_masked_hosted_secrets`, `codex_gets_the_prompt_guard_and_refuses_bypassing_hook_trust` |
 | A3 | `a3_brokered_sessions_get_the_hook_and_the_instructions` (behind `pazz broker`/`pazz container` too, with no file written into the project); `launch.rs::claude_runs_sandboxed_with_a_private_broker_and_masked_hosted_secrets`, `codex_gets_the_prompt_guard_and_refuses_bypassing_hook_trust`; real agents: e2e-agents.sh |
-| A4 | `a4_scan_reads_codex_transcripts_too`; `features.rs::scan_marks_values_found_in_agent_transcripts_as_exposed` (Claude Code) |
-| A5 | `a5_every_marker_refuses_every_revealing_command`; `guards.rs::agent_session_cannot_show_grep_or_edit`, `agent_markers_are_all_recognised`, `no_mask_is_refused_for_agents`, `generate_in_agent_session_stores_but_never_prints`, `reveal_override_is_ignored_inside_agent_sessions` |
+| A4 | `a4_scan_reads_codex_transcripts_too`; `features.rs::scan_marks_values_found_in_agent_transcripts_as_exposed` (Claude Code); the adapters' dirs: unit test `agents::tests::the_adapters_mark_what_pazz_has_always_recognised` |
+| A5 | `a5_every_marker_refuses_every_revealing_command`; `guards.rs::agent_session_cannot_show_grep_or_edit`, `agent_markers_are_all_recognised`, `no_mask_is_refused_for_agents`, `generate_in_agent_session_stores_but_never_prints`, `reveal_override_is_ignored_inside_agent_sessions`; the adapters' markers: unit test `agents::tests::the_adapters_mark_what_pazz_has_always_recognised` |

@@ -1,0 +1,16 @@
+[package]
+name = "pazz-agent-codex"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["Stefan Zvonar"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/inzinity/pazz-cli"
+publish = false
+description = "Codex for pazz: its flags and transcripts, and its sandbox profile rendered from pazz's plan"
+
+[dependencies]
+pazz-core = { path = "../pazz-core" }
+anyhow = "1.0.104"
+dirs = "7.0.0"
+toml = "1.2.1"

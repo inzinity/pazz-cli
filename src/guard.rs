@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use pazz_core::policy::{self, AGENT_ENV};
+use pazz_core::policy;
 use serde_json::Value;
 use std::io::Read;
 
@@ -172,7 +172,7 @@ pub fn check_text(text: &str) -> Option<String> {
                         || t.starts_with("--unset")
                         || t.starts_with("--ignore")
                 });
-            if strips_env || (c == "unset" && toks.iter().any(|t| AGENT_ENV.contains(t))) {
+            if strips_env || (c == "unset" && toks.iter().any(|t| crate::agents::markers().contains(t))) {
                 return Some("pazz guard: changing the agent environment markers is not allowed".into());
             }
             if mentions_pazz && (cmd.starts_with('$') || matches!(c, "eval" | "exec" | "source" | "." | "xargs")) {

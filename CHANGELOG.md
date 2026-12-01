@@ -6,7 +6,29 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 
 No release yet. What exists now:
 
+### Upgrade notes (deployments)
+Before upgrading a `pazz deploy serve` sidecar:
+- If the agent runs as another user than the sidecar (the usual case; the examples use uid 1000), add `--for <uid|user>`. Without it the sidecar now answers only its own uid and refuses the agent.
+- Give it a writable config folder (`XDG_CONFIG_HOME`), ideally on a persistent volume: it records the newest vault state it has served and refuses to start if it can't, for example on a read-only root filesystem.
+- On Kubernetes, put the socket in a subdirectory of the shared `emptyDir` (as in docs/deployed-agents.md): the sidecar refuses a socket directory others can write.
+
+### Upgrade notes (vault format 2)
+Nothing to do by hand. An existing vault keeps working as it is, and moves to format 2 at its next change, or at the next `pazz sync` on an unlocked machine (autosync does it). The release before this one still reads and syncs a format 2 vault, so machines can be upgraded one at a time; but its own writes drop the new fields until an upgraded machine syncs, and deployment tokens made with this release refuse such a state meanwhile, so upgrade every machine that writes to a vault. Trust pins move to the new digest silently on first use. `pazz trust fingerprint` now prints `v2:…`: re-share it; an old fingerprint is still accepted by `init --remote --fingerprint` in this release. Upgrade deployment sidecars before issuing tokens with this release: a sidecar on the release before can't read a `pazzdeploy2_` token. Old tokens keep working.
+
+### Upgrade notes (broker protocol v1)
+Nothing to do by hand, and sidecars, containers and agents can be upgraded in any order. A `pazz` of the release before keeps working with an upgraded `pazz deploy serve`, `pazz broker` or `pazz container`: a request without a version is answered as v1. An upgraded `pazz` works with a broker of the release before too, but gets no error codes from it, so `pazz import` through such a broker stops at the first name that exists instead of keeping it and going on. A dev container's relay of the release before drops the codes the same way.
+
 ### Vault
+- A refused `pazz tag` changes nothing: `--expires` and `--exposed` were saved before the `--host`/`--reach` checks ran, so an agent's refused tag still altered metadata.
+- Vault format 2: the manifest carries `"format": 2`, and a reader refuses a later format instead of misreading it (spec P1).
+- The trust pin's digest is injective (domain `pazz-trust-v2`, length-prefixed paths and contents, tagged symlinks and oversize files): two different sets of recipients files could hash alike, so a folder's own recipients file could disappear without the pin noticing. Fingerprints are shown as `v2:…` (P2).
+- The manifest signs every recipients and signers file, the root `.gitattributes`, `.pazz-protected`, `.identity.pub` and the wrapped key `.identity.age`: a clone refuses readers, signers or a wrapped key added by someone without the vault key, sync refuses an unsigned swap of the wrapped key, and unlocking refuses a wrapped key that isn't the vault's public key. pazz re-signs after its own trust changes; `pazz trust` signs a hand edit once reviewed (P3).
+- The manifest names its vault; a machine records the id and refuses another vault's manifest, and deployment tokens carry it (P4).
+- Equal version clocks with different entries (two machines sharing a `device.id`) merge as concurrent edits instead of failing as tampering; a deployment's refresh refuses them (P7).
+- Signed states expire after the vault's window (14 days by default; `pazz trust window`). Deployments refuse to start from an expired state (`pazz deploy serve --allow-expired` for an emergency, by a person, logged); a running sidecar keeps serving and refuses a newer expired state. Any sync that can sign re-signs a state past half its window, so autosync keeps the vault fresh; `status`, `doctor`, `sync` and sidecars warn under 3 days left (P11).
+- Deployment tokens are `pazzdeploy2_` with the vault id and, for a vault in format 2, a refusal of format 1 states; `pazzdeploy1_` tokens are still accepted (P9).
+- Test vectors for the signing key, a manifest signature and the trust digest (with the collision the old digest allowed) in `tests/vectors/`, and a vault made by the previous release in `tests/fixtures/format1/`.
+- Signed metadata that doesn't parse is an error, not empty metadata: read as empty, a host-tagged secret went to agents as its value instead of a placeholder, and a tag wrote it back without its hosts.
 - `pazz run` loads a setting kept with `pazz set --force`, instead of refusing it as it did, which made `--force` pointless; the exact name and value are remembered on this machine. Host names such as `s08ae.syd6.example.net` no longer read as random tokens.
 - Secrets as age files in a git repo you own, readable with the reference `age` tool (`tests/interop.rs`); the key is wrapped with your passphrase (scrypt work factor 18).
 - Signed manifest (Ed25519, key derived from the age identity) with per-device version clocks: unsigned or altered entries are never used, and rollback and deletion are detected. `pazz trust verify` checks disk against it.
@@ -24,10 +46,20 @@ No release yet. What exists now:
 - Vaults in another store work on native Windows: the built-in Vault/OpenBao client, and helpers, with a script helper such as the Himitsu one run through the Python launcher and stopped together with whatever it starts.
 
 ### Agents
+- pazz broker protocol v1 ([docs/spec/broker-protocol.md](docs/spec/broker-protocol.md)): every request carries the protocol version and a broker refuses another major version; an optional `hello` answers the version; every failure carries a code from a closed set (`bad_request`, `unsupported_version`, `unsupported`, `refused`, `not_found`, `exists`, `declined`, `no_answer`, `busy`, `too_large`, `internal`) beside the message, and pazz branches on the code, never the text.
+- Sandbox grants (`pazz allow`, `request-access`) expire after 30 days instead of lasting until `allow rm`, so access an agent needed once doesn't stay open; `pazz allow ... --days N` or `--forever` sets another lifetime, and `allow ls` shows it. An expired grant is not applied, and the agent asks again in a dialog. Grants made before this get 30 days from the first run that sees them.
+- A placeholder works only through the `pazz run` it was issued to: the broker binds each token to the uid and process that received it and refuses it on any other tunnel, where any process that could reach the broker could use a leaked token while its run lasted.
+- The unlock agent drops a connection that hasn't sent its request within 5 seconds (macOS, Linux), instead of keeping a thread for it forever. On Windows its pipe is open to your user only, and pazz refuses to talk to an agent pipe another user created.
+- A session broker checks that the process whose ancestry it walked is still the one that connected, so a process outside the session can't pass by exiting and having its pid reused by one inside. On Linux without pidfds (before 5.3) a session broker now refuses every caller.
+- `pazz broker --confirm` follows the dialog's rules at the terminal: after a no it asks nothing for a minute, so an agent can't wear you down with prompts, and `a` allows those entries for the session (not offered for a protected environment).
+- A broker's reply is capped at 1 MiB, as a container's already was: a `run` whose secrets add up to more is refused with a hint to use `pazz run --only`, and a client no longer reads an answer of any size.
+- `pazz claude` / `pazz codex` behind `pazz broker` or in a dev container give the agent pazz's instructions too, with the session as in a sandboxed one: they got only the hook, so the agent didn't know to use `pazz run` and `pazz request`. Nothing is written into the project.
 - On Windows, the agent image is built from this binary's commit in the local repo even after that checkout has moved to another branch, instead of falling back to GitHub; it no longer picks up uncommitted edits in that checkout.
 - When that repo is gone, `pazz claude` / `pazz codex` on Windows say so before fetching from GitHub, and a failed fetch says a private repo can't be reached that way, instead of only "building failed".
 - `pazz claude` / `pazz codex` on Windows try podman before Docker, so a Docker Desktop that answers but can't build no longer wins; `pazz container` still tries Docker first, as it must use the engine running the dev container.
 - `pazz claude` in a container (on Windows, or in a dev container) ends with a resume command that works, `pazz claude -- --resume <id>`, instead of leaving only Claude Code's, which names a settings file that is gone.
+- A broker started where no vault resolves no longer serves, without approval, an environment protected only in a request's vault's own list (`pazz env protect E --team`): each request is checked against its own vault.
+- `pazz needs` in a session no longer decrypts host-tagged secrets to tell databases apart; the broker leaves out exactly the ones Claude Code holds.
 - Ending a container session no longer prints podman's `no exec session ... found` for the relay; the relay's errors still show when it fails while the container runs.
 - A new entry in a session's opened protected environment could override a value prod already used: a name that becomes the same variable (`database-url` beside `DATABASE_URL`), or a prod entry over a shared or parent value. Both are now refused before the dialog, and the dialog warns that code reading a new variable uses the agent's value.
 - An agent could still change what git runs on your machine: git also reads `.git/commondir`, `config.worktree` and submodules' and worktrees' own config and hooks, which were writable. Under Claude Code these are now denied too; in the Windows agent container all of `.git` is read-only, so commits happen on the host. A Windows cleanup no longer removes a container whose pazz it can't inspect.
@@ -76,12 +108,22 @@ No release yet. What exists now:
 - `pazz vault add NAME --backend vault|HELPER`: a vault whose values live in HashiCorp Vault or OpenBao (built-in KV v2 client) or any store reached by a helper speaking pazz's JSON protocol (`docs/backends.md`, reference helper in `contrib/backends`). Scopes, environments, protected environments, the sandbox and broker, placeholders and approvals work unchanged; the store owns values, versions, access and audit.
 - Backend helper for [Himitsu](https://github.com/sirsjg/himitsu) (`contrib/backends/pazz-backend-himitsu`): pazz scopes map to Himitsu projects, `@env` levels to its environments, tags to the secret's notes; checked by `scripts/e2e-himitsu.sh` against a stand-in for its API and run against a real Himitsu server; it waits out Himitsu's per-key rate limit rather than failing.
 - A store failing or garbling `meta-get` stops a tag, copy or exposure note instead of writing back empty metadata that strips a secret's hosts; an agent can't create a name differing only in case from a stored one, and the Himitsu helper refuses `@<base env>` names, so neither can overwrite an existing value.
+- A backend helper is pinned by its sha256 when `pazz vault add` registers it, and isn't run once the file changes: after reviewing an upgrade, `pazz vault pin NAME` trusts the new file. A vault added before this has no pin and is refused until `pazz vault pin NAME`. A helper whose `hello` names a `kind` other than `store` is refused.
+- `pazz vault add` says that a backend helper sees every value and the metadata of its vault.
+- Hosts and reach hosts a store gives are checked as `pazz tag` checks them, so whoever can write its metadata can't send a key to `*`. The built-in Vault/OpenBao client keeps reach hosts (`pazz_reach`), which a tag used to drop.
 
 ### Containers and deployments
+- `pazz needs` beside a deployment sidecar listed every secret in the folder as available, including ones `run` never exports because their variable name is denied (`LD_PRELOAD`); it now lists exactly what `run` gets.
+- A container's `pazz run` uses the project's `pazz.toml` only once you have accepted it with a direct `pazz run` on the host, as there: containers get tagged secrets as values, so a setting such as `PGHOST` written by a cloned repo or the agent could send them elsewhere.
+- `pazz deploy serve` without `--for` answered any uid that could reach its socket, and created the socket's directory without checking who owns it. It now answers only its own uid unless `--for` names others (pass the agent container's uid), and refuses a socket directory it doesn't own or that others can write, as `pazz broker` does.
+- A deployment's rollback protection reset on restart: any signed state since the token was made was accepted again, including one from before a later rotation. It now records the newest state it has used in its config directory and refuses older ones. A refreshing sidecar also checks the fetched manifest's size before reading it.
 - `pazz container`: serves a project's secrets to its dev container over the engine's `exec` pipe; the vault and key stay on the host. A dev container Feature installs the client.
+- A malformed request from the container, or a reply over the 1 MiB frame cap (many large values), now gets an error instead of ending `pazz container` (and locking the vault with `--lock-on-exit`); the relay skips stray frames rather than exit.
 - `pazz deploy add|ls|rm|serve|run`: machine keys that read one folder, read-only, trusting only the signers pinned in their token, expiring after 90 days by default, revoked by re-encryption.
+- `examples/chatbot`: a runnable demo of a deployed app that never holds its API key, with a script that plays a compromised bot.
 
 ### Project
+- Windows' agent image counts changes under `crates/` when deciding whether the build is a clean commit, and `pazz doctor` names the Claude Code version masking needs from the Claude adapter instead of a copy.
 - Releases: GitHub pre-releases (macOS and static Linux binaries with build-provenance attestations) and a Homebrew tap.
 - Local CI (`scripts/ci.sh`, `.githooks/pre-push`); GitHub CI on approved pull requests adds the Windows build.
 - End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`, `e2e-backend.sh`, `e2e-himitsu.sh`, `e2e-postgres.sh`. Last verified against Claude Code 2.1.325, Codex 0.159.1 and nono 0.82.

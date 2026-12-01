@@ -1,0 +1,16 @@
+-c
+default_permissions="pazz"
+-c
+permissions.pazz.filesystem={"/"="read", ":workspace_roots"="write", "/work/app2"="write", "/tmp"="write", "/private/tmp"="write", "/var/folders/xx/T"="write", "/home/u/.pazz-store"="deny", "/home/u/.config/pazz"="deny", "/tmp/pazz-501"="deny", "/run/user/501/pazz"="deny"}
+-c
+permissions.pazz.network.enabled=true
+-c
+shell_environment_policy.set={PAZZ_BROKER="/run/user/501/pazz/agent-42.sock"}
+-c
+shell_environment_policy.ignore_default_excludes=false
+-c
+developer_instructions="## Secrets\nUse `pazz run`; \"quoted\" and a \\ backslash.\n"
+-c
+hooks.PreToolUse=[{matcher="*", hooks=[{type="command", command="'/usr/local/bin/pazz' hook"}]}]
+-c
+hooks.UserPromptSubmit=[{hooks=[{type="command", command="'/usr/local/bin/pazz' hook"}]}]

@@ -1,8 +1,9 @@
 //! `pazz scan`: finds your stored values where they shouldn't be: in project files, in what you're
 //! about to commit, or in coding agents' transcripts. Pattern scanners guess what looks like a
 //! secret; pazz knows the actual values, so a hit is real. Reports names and places, never values.
-use crate::{guard, runner, store};
-use anyhow::{Result, bail};
+use crate::ctx::Ctx;
+use crate::{runner, store};
+use anyhow::Result;
 use memchr::memmem::Finder;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -68,21 +69,18 @@ fn walk(p: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn scan(o: Opts) -> Result<()> {
-    if guard::agent_session() {
-        bail!("`pazz scan` decrypts every secret, so only you can run it, outside agent sessions");
-    }
+pub fn scan(cx: &Ctx, o: Opts) -> Result<()> {
     let mut secrets: Vec<(String, Vec<Finder<'static>>)> = Vec::new();
-    for s in store::all_secrets("") {
+    for s in store::all_secrets(cx, "") {
         // one damaged entry must not switch off the scan for all the others
-        let v = match runner::value(&s) {
+        let v = match runner::value(cx, &s) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("[pazz] not scanning for {}: {e:#}", guard::clean(&s));
+                eprintln!("[pazz] not scanning for {}: {e:#}", pazz_core::clean(&s));
                 continue;
             }
         };
-        let finders: Vec<Finder<'static>> = runner::mask_needles(std::iter::once(v.as_str()))
+        let finders: Vec<Finder<'static>> = pazz_core::mask_needles(std::iter::once(v.as_str()))
             .into_iter()
             .filter(|n| n.len() >= MIN_LEN)
             .map(|n| Finder::new(&n).into_owned())
@@ -91,7 +89,9 @@ pub fn scan(o: Opts) -> Result<()> {
             secrets.push((s, finders));
         }
     }
-    let store = store::store_dir().canonicalize().unwrap_or_else(|_| store::store_dir());
+    let store = store::store_dir(cx)
+        .canonicalize()
+        .unwrap_or_else(|_| store::store_dir(cx));
     // (label, reader, an agent transcript?): what's in a transcript was sent to a model
     let mut sources: Vec<(String, Source, bool)> = Vec::new();
     if o.staged {
@@ -112,7 +112,7 @@ pub fn scan(o: Opts) -> Result<()> {
     let mut list: Vec<(PathBuf, bool)> = paths.iter().flat_map(|p| files(p)).map(|f| (f, false)).collect();
     if o.agents {
         let home = dirs::home_dir().unwrap_or_default();
-        for d in [".claude/projects", ".codex/sessions"] {
+        for d in crate::agents::ALL.iter().flat_map(|a| a.transcript_dirs()) {
             if home.join(d).is_dir() {
                 list.extend(walk(&home.join(d)).into_iter().map(|f| (f, true)));
             }
@@ -149,7 +149,7 @@ pub fn scan(o: Opts) -> Result<()> {
         }
         if !found.is_empty() {
             hits += 1;
-            println!("{}: {}", guard::clean(label), found.join(", "));
+            println!("{}: {}", pazz_core::clean(label), found.join(", "));
         }
     }
     eprintln!(
@@ -165,14 +165,17 @@ pub fn scan(o: Opts) -> Result<()> {
     sent.sort();
     sent.dedup();
     for n in &sent {
-        let mut m = store::try_read_meta(n)?;
+        let mut m = store::try_read_meta(cx, n)?;
         if m.exposed.is_empty() {
-            m.exposed = format!("{}: found in an agent transcript", store::date_string(store::today()));
-            store::write_meta(n, &m)?;
+            m.exposed = format!(
+                "{}: found in an agent transcript",
+                pazz_core::date_string(pazz_core::today())
+            );
+            store::write_meta(cx, n, &m)?;
         }
     }
     if !sent.is_empty() {
-        store::commit("mark secrets found in agent transcripts as exposed");
+        store::commit(&cx.age, "mark secrets found in agent transcripts as exposed");
         eprintln!(
             "  marked {} as exposed: `pazz run` warns until you store a new value",
             sent.join(", ")

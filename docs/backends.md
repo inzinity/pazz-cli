@@ -24,7 +24,7 @@ pazz bind team ~/Clients/acme
 
 The token comes from `VAULT_TOKEN` (or `BAO_TOKEN`), or `~/.vault-token`, exactly as the store's own CLI finds it. `addr` can come from `VAULT_ADDR`; `namespace=` (or `VAULT_NAMESPACE`) selects an enterprise namespace, and `cacert=FILE` (or `VAULT_CACERT`, `BAO_CACERT`) adds your own CA, in PEM, to Mozilla's roots for a server with an internal certificate. `pazz vault add` reaches the store once, so a wrong address or a missing sign-in shows up straight away.
 
-A secret `acme/api/db-url` lives at `secret/pazz/acme/api/db-url` with its value in the field `value`; its production value at `secret/pazz/acme/api/@prod/db-url`. Keywords, description, hosts and expiry are kept as the secret's `custom_metadata` (`pazz_keywords`, `pazz_hosts`, …), next to any custom metadata other tools keep there. Values written with `vault kv put` show up in pazz like any other; one written with a single other field (`password=…`) reads too. A soft-deleted secret, or one with several fields and no `value`, is skipped with a warning. Point `addr` at the active node: a redirect from a standby is an error, not a silent no-op.
+A secret `acme/api/db-url` lives at `secret/pazz/acme/api/db-url` with its value in the field `value`; its production value at `secret/pazz/acme/api/@prod/db-url`. Keywords, description, hosts, reach hosts, expiry and exposure are kept as the secret's `custom_metadata` (`pazz_keywords`, `pazz_hosts`, …), next to any custom metadata other tools keep there. Values written with `vault kv put` show up in pazz like any other; one written with a single other field (`password=…`) reads too. A soft-deleted secret, or one with several fields and no `value`, is skipped with a warning. Point `addr` at the active node: a redirect from a standby is an error, not a silent no-op.
 
 **[Himitsu](https://github.com/sirsjg/himitsu)**, a self-hosted secrets server, through the helper in [`contrib/backends/pazz-backend-himitsu`](../contrib/backends/pazz-backend-himitsu) (Python 3, standard library only):
 
@@ -55,6 +55,8 @@ pazz bind team ~/Clients/acme/api
 pazz vault add work --backend /usr/local/bin/pazz-backend-mystore --backend-arg https://secrets.internal
 ```
 
+`vault add` records the helper file's sha256, and pazz checks it before every run of the helper: a helper that changed since (an upgrade, or someone else's edit) is refused. Review the new version, then trust it with `pazz vault pin work`. The pin covers the helper file only, not its interpreter or what it imports. The built-in `vault` client needs no pin.
+
 ## Using it
 
 Nothing changes in day-to-day use. In a directory bound to the vault:
@@ -77,7 +79,7 @@ On Windows, a helper that isn't an `.exe` (such as the Python helpers in `contri
 
 | Request | Response |
 |---|---|
-| `{"op":"hello"}` | `{"version":1,"write":true,"meta":true,"private_paths":["~/.mystore-token"],"private_env":["MYSTORE_TOKEN"]}` |
+| `{"op":"hello"}` | `{"version":1,"write":true,"meta":true,"private_paths":["~/.mystore-token"],"private_env":["MYSTORE_TOKEN"],"kind":"store"}` (`kind` is optional; anything but `store` is refused) |
 | `{"op":"list"}` | `{"paths":["acme/api/db-url","acme/api/@prod/db-url"]}` |
 | `{"op":"get","paths":["acme/api/db-url"]}` | `{"values":{"acme/api/db-url":"postgres://…"}}` (leave out paths that don't exist) |
 | `{"op":"put","path":"…","value":"…"}` | `{}` |
@@ -100,11 +102,11 @@ On Windows, a helper that isn't an `.exe` (such as the Python helpers in `contri
 - **The store is trusted for values and their integrity.** pazz's signed manifest, recipient lists and rollback checks belong to its git vault; a backend vault relies on the store's access control and versioning instead. Whoever can write to the store's path can change what pazz hands to commands.
 - **Agents can read and add, not destroy.** Through pazz an agent can use, create and tag secrets in the store, but not remove, move or overwrite one: the store may keep no earlier version to go back to. Those are yours.
 - **Agents still never reach the store.** In a sandboxed session the broker runs the helper or the built-in client outside the sandbox; the sandbox denies pazz's config, which names the backend. Scopes, protected environments, placeholders and approvals are enforced by pazz exactly as for a git vault.
-- **The helper runs as you.** It is configured by a human only (`vault add` is refused to agents) and receives values on stdout. Keep it, and the store's token, as private as the store itself.
+- **The helper runs as you.** It is configured by a human only (`vault add` and `vault pin` are refused to agents) and receives values on stdout; a changed helper file isn't run until you pin it again. Keep it, and the store's token, as private as the store itself.
 - **Plain `http://` is only accepted for a dev server on this machine** (`127.0.0.1`, `localhost`, `[::1]`); anything else must be `https://`, verified against Mozilla's root store.
 
 ## Verify it yourself
 
 `scripts/e2e-backend.sh` starts an OpenBao dev server (`brew install openbao`), adds a vault through the built-in backend, and checks values, environments, metadata in `custom_metadata`, values written with `bao kv put`, protected environments for agents, placeholders through the broker, and that the broker's log has no values. On native Windows, `scripts\e2e-backend.ps1` runs the same checks except the broker's, with the server in a podman or Docker container. `tests/backend.rs` covers the helper protocol with the reference helper.
 
-On native Windows, `powershell -NoProfile -File scripts\e2e-himitsu.ps1` runs the Himitsu checks of `scripts/e2e-himitsu.sh` with Windows pazz, through the Python launcher, against the same stand-in for Himitsu's API. It registers a vault named `pazz-e2e-himitsu` and removes it at the end. The `windows_tests` in `src/backend.rs` check a script helper through the launcher, and that a process a helper leaves holding its output open is stopped with it.
+On native Windows, `powershell -NoProfile -File scripts\e2e-himitsu.ps1` runs the Himitsu checks of `scripts/e2e-himitsu.sh` with Windows pazz, through the Python launcher, against the same stand-in for Himitsu's API. It registers a vault named `pazz-e2e-himitsu` and removes it at the end. The `windows_tests` in `crates/pazz-store-helper/src/lib.rs` check a script helper through the launcher, and that a process a helper leaves holding its output open is stopped with it.

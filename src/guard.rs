@@ -1,50 +1,10 @@
 use anyhow::{Context, Result, bail};
+use pazz_core::policy;
 use serde_json::Value;
-use std::io::{IsTerminal, Read};
-
-const AGENT_ENV: &[&str] = &[
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "AI_AGENT",
-    "CODEX_SANDBOX",
-    "CODEX_SANDBOX_NETWORK_DISABLED",
-    "PAZZ_AGENT",
-];
-
-/// Best-effort: coding agents mark the processes they spawn. Not a security boundary on its own
-/// (an agent can unset variables); the hook and rules below are what hold the line.
-pub fn agent_session() -> bool {
-    AGENT_ENV
-        .iter()
-        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0"))
-}
-
-/// Plaintext may only be shown to a human: never inside an agent session, and otherwise only on a
-/// terminal (or with PAZZ_REVEAL=1 for the user's own scripts).
-pub fn can_reveal() -> bool {
-    !agent_session() && (std::io::stdin().is_terminal() || std::env::var("PAZZ_REVEAL").is_ok_and(|v| v == "1"))
-}
-
-pub fn require_human(what: &str) -> Result<()> {
-    if agent_session() {
-        bail!(
-            "`pazz {what}` changes access rules and is only available outside agent sessions; ask the user to run it"
-        );
-    }
-    Ok(())
-}
-
-pub fn require_reveal(what: &str) -> Result<()> {
-    if !can_reveal() {
-        bail!(
-            "`pazz {what}` would print a secret to a non-terminal (or agent session); use `pazz run -- <cmd>` instead"
-        );
-    }
-    Ok(())
-}
+use std::io::Read;
 
 /// A credential pasted into a prompt: a token in a well-known format, a private key, or a URL with a
-/// password for a real host. Stricter than `looks_secret`, because prompts are full of code, paths
+/// password for a real host. Stricter than `pazz_core::check_meta`, because prompts are full of code, paths
 /// and URLs; a false alarm blocks the message, so identifiers like `npm_config_x` must pass.
 pub fn pasted_credential(text: &str) -> bool {
     const TOKENS: &[&str] = &[
@@ -126,81 +86,6 @@ pub fn pasted_credential(text: &str) -> bool {
     token || jwt || key || webhook || url_password
 }
 
-/// Descriptions and keywords are stored in plaintext, so refuse anything that looks like a credential.
-pub fn looks_secret(text: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "sk-",
-        "ghp_",
-        "gho_",
-        "github_pat_",
-        "xox",
-        "AKIA",
-        "AIza",
-        "eyJ",
-        "-----BEGIN",
-        "glpat-",
-    ];
-    text.split_whitespace().any(|w| {
-        let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
-        let url_creds = w.contains("://") && w.contains('@');
-        let known = PREFIXES.iter().any(|p| w.starts_with(p)) && w.len() >= 12;
-        let classes = [
-            w.chars().any(|c| c.is_ascii_lowercase()),
-            w.chars().any(|c| c.is_ascii_uppercase()),
-            w.chars().any(|c| c.is_ascii_digit()),
-            w.chars().any(|c| !c.is_ascii_alphanumeric()),
-        ]
-        .iter()
-        .filter(|b| **b)
-        .count();
-        url_creds || known || (w.len() >= 20 && classes >= 3)
-    }) || text.contains("://")
-        && text.contains('@')
-        && text
-            .split("://")
-            .nth(1)
-            .is_some_and(|r| r.split('@').next().is_some_and(|c| c.contains(':')))
-}
-
-const SAFE_SUBCOMMANDS: &[&str] = &[
-    "run",
-    "request-access",
-    "find",
-    "search",
-    "info",
-    "tag",
-    "ls",
-    "list",
-    "insert",
-    "add",
-    "request",
-    "import",
-    "needs",
-    "set",
-    "unset",
-    "settings",
-    "generate",
-    "rm",
-    "remove",
-    "delete",
-    "mv",
-    "rename",
-    "cp",
-    "copy",
-    "sync",
-    "agent-docs",
-    "env",
-    "status",
-    "which",
-    "lock",
-    "completions",
-    "help",
-    "--help",
-    "-h",
-    "--version",
-    "-V",
-    "vault",
-];
 const DUMPERS: &[&str] = &[
     "env", "printenv", "set", "export", "declare", "base64", "xxd", "od", "hexdump", "rev", "openssl", "strings",
     "gpg", "python", "python3", "node", "perl", "ruby", "php",
@@ -287,7 +172,7 @@ pub fn check_text(text: &str) -> Option<String> {
                         || t.starts_with("--unset")
                         || t.starts_with("--ignore")
                 });
-            if strips_env || (c == "unset" && toks.iter().any(|t| AGENT_ENV.contains(t))) {
+            if strips_env || (c == "unset" && toks.iter().any(|t| crate::agents::markers().contains(t))) {
                 return Some("pazz guard: changing the agent environment markers is not allowed".into());
             }
             if mentions_pazz && (cmd.starts_with('$') || matches!(c, "eval" | "exec" | "source" | "." | "xargs")) {
@@ -317,19 +202,14 @@ pub fn check_text(text: &str) -> Option<String> {
                 sub = Some(t);
             }
         }
-        // `trust` only to look: its fingerprint and a verification, never accepting or re-signing
-        let looks = sub == Some("trust")
-            && rest
-                .iter()
-                .skip_while(|t| **t != "trust")
-                .nth(1)
-                .is_some_and(|t| ["verify", "fingerprint"].contains(t));
+        // the word after it picks a subcommand: `env ls` but not `env set`, `trust verify` but not `trust`
+        let next = words.next().filter(|t| !t.starts_with('-'));
         if let Some(s) = sub
-            && !SAFE_SUBCOMMANDS.contains(&s)
-            && !looks
+            && !policy::hook_allows(s, next)
         {
             return Some(format!(
-                "pazz guard: `pazz {s}` can reveal secrets or change access; allowed: run, find, info, tag, ls, insert, request, request-access, import, needs, set, unset, settings, generate -q, rm, mv, cp, sync, status, which, env, agent-docs, trust verify, trust fingerprint"
+                "pazz guard: `pazz {s}` can reveal secrets or change access; allowed: {}",
+                policy::agent_commands()
             ));
         }
     }
@@ -343,15 +223,6 @@ pub fn check_text(text: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// Strips terminal control characters from text that came from the store (names, metadata), which a
-/// hostile remote could otherwise use to inject escape sequences or fake output into a transcript.
-pub fn clean(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .take(300)
-        .collect()
 }
 
 /// Secret names become env var names in `pazz run`; refuse names that change how programs run,
@@ -562,7 +433,7 @@ fn collect_strings(v: &Value, out: &mut Vec<String>) {
 const DOC_BEGIN: &str = "<!-- pazz:begin (managed by `pazz agent-docs`; edits inside are replaced) -->";
 const DOC_END: &str = "<!-- pazz:end -->";
 
-pub const AGENT_DOC: &str = r#"## Secrets (pazz)
+const AGENT_DOC: &str = r#"## Secrets (pazz)
 
 Secrets for this project are managed by `pazz`. Never print, echo, log or ask for secret values, and never put them in code, commits or chat.
 
@@ -577,17 +448,30 @@ Secrets for this project are managed by `pazz`. Never print, echo, log or ask fo
 - Project has a `.env` file: `pazz import` moves its values into the vault (`.env.<env>` files into that environment) without you reading them; then suggest deleting the file
 - Check (outside sandboxed sessions): `pazz trust verify`, `pazz status`
 
-Sandboxed sessions (`PAZZ_BROKER` is set): `run`, `ls`, `env ls` (the environments you may use), `find`, `info`, `generate`, `insert`, `request`, `import`, `needs`, `tag` and `rm` work for this directory and the environments you may use; names are relative to this directory. When the user gives you a value to keep, store it at once with `printf '%s' '<value>' | pazz insert <name>` and from then on use it only through `pazz run`. Variables that hold a placeholder instead of a value are swapped for the real value on requests to their hosts: use them in requests as normal, don't try to print or decode them. Start a long-running command (a dev server) with your tool's background mode, as `pazz run -- <cmd>`; a process detached from the session (`( cmd &)`, `nohup`, `setsid`) cannot use `pazz run`. Programs that honour `HTTPS_PROXY` (curl, git, most SDKs) reach the API at its own address as usual; for one that doesn't, send requests to `<NAME>_BASE_URL` (same path and query). `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set for you when those keys are placeholders.
+Sandboxed sessions (`PAZZ_BROKER` is set): {BROKERED} work for this directory (`env ls` shows the environments you may use) and the environments you may use; names are relative to this directory. When the user gives you a value to keep, store it at once with `printf '%s' '<value>' | pazz insert <name>` and from then on use it only through `pazz run`. Variables that hold a placeholder instead of a value are swapped for the real value on requests to their hosts: use them in requests as normal, don't try to print or decode them. Start a long-running command (a dev server) with your tool's background mode, as `pazz run -- <cmd>`; a process detached from the session (`( cmd &)`, `nohup`, `setsid`) cannot use `pazz run`. Programs that honour `HTTPS_PROXY` (curl, git, most SDKs) reach the API at its own address as usual; for one that doesn't, send requests to `<NAME>_BASE_URL` (same path and query). `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set for you when those keys are placeholders.
 
 Rules: stay in this directory (pazz picks the vault and scope from it); never pass `--vault`, `--no-mask`, or `PAZZ_*` variables; don't use `pazz show` or `edit` (they are refused for agents). If pazz says "locked", ask the user to run `pazz unlock`. If a secret is missing, `pazz request` it; don't invent placeholders. Where the project has protected environments such as `prod`, write environment values (`--env dev`), not shared ones. Shared values reach every environment and every agent: never store a credential that can reach production (a cloud service principal or admin key with production rights) shared or in a dev environment; ask the user to store it with `pazz --env prod insert <name>` themselves. To look at production, ask the user for a read-only credential in an environment you may use (such as `--env prod-ro`) rather than for production itself.
 "#;
+
+/// The instructions every agent gets; what works behind a broker comes from the policy table.
+pub fn agent_doc() -> String {
+    let names: Vec<String> = policy::broker_commands()
+        .split(", ")
+        .map(|c| format!("`{c}`"))
+        .collect();
+    let list = match names.split_last() {
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    AGENT_DOC.replace("{BROKERED}", &list)
+}
 
 /// Writes the pazz section into AGENTS.md (creating it if needed) and makes CLAUDE.md point at the same
 /// instructions: a symlink if it doesn't exist yet, otherwise the same section inside it. Symlinks are
 /// never written through: in a cloned project they could point anywhere, e.g. at a shell profile.
 pub fn write_agent_docs(dir: &std::path::Path) -> Result<()> {
     use std::io::Write;
-    let block = format!("{DOC_BEGIN}\n{AGENT_DOC}{DOC_END}\n");
+    let block = format!("{DOC_BEGIN}\n{}{DOC_END}\n", agent_doc());
     let upsert = |p: &std::path::Path| -> Result<()> {
         let (cur, perms) = match std::fs::symlink_metadata(p) {
             Ok(m) if !m.is_file() => {

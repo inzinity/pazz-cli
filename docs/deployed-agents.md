@@ -5,6 +5,8 @@ Agents that run without you (on a server, in Kubernetes, in CI, in a cloud dev e
 > [!IMPORTANT]
 > Read [Use with care](../README.md#use-with-care) first. A deployment gets real values for its folder, usually production ones. Give it only the folder it needs.
 
+To see it run, [examples/chatbot](../examples/chatbot) deploys a web chatbot this way in two containers, then tries to steal its key.
+
 ## How it works
 
 ```mermaid
@@ -81,19 +83,22 @@ spec:
   containers:
     - name: pazz
       image: your-registry/pazz:0.1                  # any image with the pazz binary
-      args: ["deploy", "serve", "--socket", "/run/pazz/broker.sock"]   # add "--refresh", "5m" to follow rotations (and drop readOnly below)
+      args: ["deploy", "serve", "--socket", "/run/shared/pazz/broker.sock", "--for", "1000"]   # add "--refresh", "5m" to follow rotations (and drop readOnly below)
       env:
         - { name: PAZZ_DIR, value: /vault }
         - { name: PAZZ_DEPLOY_FILE, value: /secrets/token }
       volumeMounts:
         - { name: vault, mountPath: /vault, readOnly: true }
-        - { name: pazz-socket, mountPath: /run/pazz }
+        - { name: pazz-socket, mountPath: /run/shared }
         - { name: pazz-token, mountPath: /secrets, readOnly: true }
     - name: agent                                    # never sees the token or the vault
       image: your-registry/myapp-agent
-      env: [{ name: PAZZ_BROKER, value: /run/pazz/broker.sock }]
-      volumeMounts: [{ name: pazz-socket, mountPath: /run/pazz }]
+      securityContext: { runAsUser: 1000 }           # the uid named by --for
+      env: [{ name: PAZZ_BROKER, value: /run/shared/pazz/broker.sock }]
+      volumeMounts: [{ name: pazz-socket, mountPath: /run/shared }]
 ```
+
+The sidecar answers only its own uid unless `--for` names others, so pass the agent's uid (or user name). It also refuses a socket directory that it doesn't own or that others can write, where someone could swap the socket. An `emptyDir` is writable by everyone, so the sidecar keeps its socket in a directory of its own inside it (`pazz/`, created on start).
 
 ### Docker Compose
 
@@ -101,12 +106,13 @@ spec:
 services:
   pazz:
     image: your-registry/pazz:0.1
-    command: ["deploy", "serve", "--socket", "/run/pazz/broker.sock"]
+    command: ["deploy", "serve", "--socket", "/run/pazz/broker.sock", "--for", "1000"]
     environment: { PAZZ_DIR: /vault, PAZZ_DEPLOY_FILE: /run/secrets/pazz_token }
     secrets: [pazz_token]
     volumes: ["./vault:/vault:ro", "pazz-socket:/run/pazz"]
   agent:
     image: your-registry/myapp-agent
+    user: "1000"                                     # the uid named by --for
     environment: { PAZZ_BROKER: /run/pazz/broker.sock }
     volumes: ["pazz-socket:/run/pazz"]
 secrets:
@@ -188,9 +194,11 @@ For very large fleets, or where credentials should be short-lived and issued per
 - **Pinned signers.** A deployment verifies the vault with the signer keys in its token, not with the repo's `.pazz-signers`. Someone who can push to the vault repo can't sign in a key of their own. They can still delete the repo, or stop it updating; a checkout missing a signed entry of the folder stops the deployment with an error. **After removing a signer, re-issue every token**: a token keeps trusting the signers it was issued with.
 - **One folder only.** The key reads the entries directly in its folder. The folder's environments and subfolders are never encrypted to it, and the folder keeps following its parent's members as they change.
 - **Refresh.** `--refresh` fetches with whatever credentials the checkout's git uses (keep them read-only), and moves the checkout only to a state signed by the token's signers that covers the version it serves, under a lock, so no request sees half of one state and half of another.
-- **Rollback.** A deployment keeps no state between runs. Its token records the vault's version when it was made, and a checkout older than that is refused. Someone who can push to the vault repo could still serve it an older signed state from *after* the token was made, for example one holding a value you've since rotated. Restrict who can push to the vault repo, re-issue the token after a rotation that matters, or pin the deployment's checkout to a commit you choose.
+- **Rollback.** Its token records the vault's version when it was made, and a checkout older than that is refused. A deployment also records the newest version it has used, in pazz's config directory (`$XDG_CONFIG_HOME/pazz`, else `~/.config/pazz`), and refuses anything older from then on, across restarts. That record lasts only as long as the directory: a fresh container or CI runner starts without one, and someone who can push to the vault repo could then serve it an older signed state from *after* the token was made, for example one holding a value you've since rotated. Keep that directory on storage that survives restarts (set `XDG_CONFIG_HOME` to a persistent volume), restrict who can push to the vault repo, re-issue the token after a rotation that matters, or pin the deployment's checkout to a commit you choose.
+- **Freshness.** Every signed state of the vault expires, 14 days after it was signed by default (`pazz trust window <days>` to change it). A deployment refuses to start from an expired state, so a fresh container can at worst be served a state from within that window. Nobody re-signs by hand: any `pazz sync` on an unlocked machine re-signs a state past half its window and pushes it, and autosync runs sync. Keep autosync on a machine that is regularly unlocked; `pazz status`, `pazz doctor` and `pazz sync` warn under 3 days left, and the sidecar logs it. A running sidecar keeps serving what it verified, and `--refresh` won't move to a newer state that has itself expired. In an emergency (no one can sync), a person can start `pazz deploy serve --allow-expired`; it is logged, and `deploy run` never takes it.
+- **Which vault.** A token from `deploy add` names the vault it was made for and refuses any other, and refuses a state in the format before vault format 2 once the vault has moved on. Tokens made by earlier releases (`pazzdeploy1_`) keep working, without those checks; re-issue them to get them. A sidecar on an earlier release can't read a new token: upgrade sidecars before issuing tokens with this release.
 - **Expiry.** Tokens stop working after 90 days by default (`--days N`, `--days 0` for never). pazz enforces the date; the key itself still decrypts the folder with the plain `age` tool until you `pazz deploy rm` it, so expiry is a reminder to rotate, not a revocation.
-- **Who can ask the sidecar.** Anyone who can reach its socket: keep the socket in a volume that only the agent's container mounts, and use `--for <uid>` to narrow it to the agent's user.
+- **Who can ask the sidecar.** Only the uids named with `--for`, or without it the sidecar's own uid, checked with the kernel on each connection. Keep the socket in a volume that only the agent's container mounts. The socket's directory must belong to the sidecar's user and be writable by no one else.
 - **Values reach the agent's commands, except host-tagged ones.** Code that `pazz run` gives a value to can use it, and could send it anywhere its network allows: use the platform's network policy. API keys tagged with `pazz tag NAME --host H` reach the agent only as placeholders. The sidecar adds the value on requests to `H`, made at `H`'s own address through the `HTTPS_PROXY` that `pazz run` sets, or through `NAME_BASE_URL`; so the sidecar needs egress to `H` and the agent needs none to it. `deploy run` in CI gives the command values.
 - **The command never gets the token.** `pazz deploy run` removes `PAZZ_DEPLOY` and `PAZZ_DEPLOY_FILE` from the command's environment. A token *file* stays readable to anything running as the same user, so in CI prefer `PAZZ_DEPLOY` from the platform's secret store.
 - **Logs show names, never values.** The sidecar logs each release with the command line and the secret names.

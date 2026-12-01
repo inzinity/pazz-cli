@@ -32,7 +32,7 @@ pazz unlock
 pazz broker --for pazzagent --allow ~/Projects/myapp --allow-env dev   # add --confirm to approve each request
 # 4. start the agent as that user
 sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock \
-    sh -c 'cd ~/../'"$USER"'/Projects/myapp && claude'
+    sh -c 'cd ~/../'"$USER"'/Projects/myapp && pazz claude'
 ```
 
 ## Setup (Linux)
@@ -43,8 +43,10 @@ setfacl -R -m u:pazzagent:rwX -m d:u:pazzagent:rwX ~/Projects/myapp
 setfacl -m u:pazzagent:x ~ ~/Projects          # traverse only
 pazz unlock
 pazz broker --for pazzagent --allow ~/Projects/myapp
-sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock bash -c 'cd /home/'"$USER"'/Projects/myapp && codex'
+sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock bash -c 'cd /home/'"$USER"'/Projects/myapp && pazz codex'
 ```
+
+With `PAZZ_BROKER` set, `pazz claude` / `pazz codex` start the agent with pazz's hook, its instructions and pre-approved `pazz` commands, nothing written into the project. A plain `claude` / `codex` works too, without them.
 
 ## Check the boundary
 
@@ -63,5 +65,5 @@ On macOS, standard accounts share the `staff` group and home directories are oft
 
 - The broker serves each connection on its own thread, with a 5-second read timeout, and answers one request at a time; a dialog waiting for you doesn't hold up the others. A misbehaving agent can slow its own requests but cannot get anything more.
 - The broker never asks for passphrases. If a vault locks (TTL), requests fail with `locked` until you `pazz unlock` again.
-- `--confirm` prompts on the broker's terminal for every release, showing the command and the variable names.
+- `--confirm` prompts on the broker's terminal for every release, showing the command and the variable names. As in the dialog, `a` allows those entries for the rest of the session (not in a protected environment), and after a no, nothing is asked for a minute.
 - The broker log (stderr) lists the uid, vault, scope, command and released names. It never lists values.

@@ -1,6 +1,8 @@
 //! `pazz doctor`: checks, in one place, what the other commands would only discover one at a time.
-use crate::{agent, envs, guard, manifest, store, vault};
+use crate::ctx::Ctx;
+use crate::{agent, envs, store, vault};
 use anyhow::Result;
+use pazz_store_age::manifest;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -37,13 +39,13 @@ fn on_path(cmd: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
 }
 
-pub fn doctor() -> Result<()> {
+pub fn doctor(cx: &Ctx) -> Result<()> {
     let mut r = Report { problems: 0 };
-    let v = vault::current();
+    let v = cx.vault.clone();
     println!("vault {}", v.name);
     if let Some(b) = &v.backend {
         // another store: reaching it is the check; its own tools cover versions and access
-        match crate::backend::paths() {
+        match crate::store::guarded(cx).names() {
             Ok(p) => r.ok(&format!("backend {} reachable, {} secrets", b.command, p.len())),
             Err(e) => {
                 r.fail(&format!("backend {}: {e:#}", b.command));
@@ -51,44 +53,57 @@ pub fn doctor() -> Result<()> {
             }
         }
     } else {
-        if !store::store_dir().exists() {
+        if !store::store_dir(cx).exists() {
             r.fail("no store; run `pazz init` (or `pazz init --remote <url>` on another machine)");
             return finish(r);
         }
-        r.ok(&format!("store at {}", store::store_dir().display()));
-        match agent::remaining() {
+        r.ok(&format!("store at {}", store::store_dir(cx).display()));
+        match agent::remaining(&cx.vault) {
             Some(d) => r.ok(&format!("unlocked, {} min left", d.as_secs() / 60)),
             None => r.warn("locked: commands will ask for the passphrase (`pazz unlock`)"),
         }
-        if store::pin_matches() {
+        if store::pin_matches(cx) {
             r.ok("who can read and sign the vault is as you last trusted it");
         } else {
             r.fail("recipients or signers changed since you last trusted them; review with `pazz trust`");
         }
-        match manifest::load() {
-            Ok(m) => match manifest::audit(&m).len() {
-                0 => r.ok(&format!("{} entries, all match the signed manifest", m.entries.len())),
-                n => r.fail(&format!(
-                    "{n} entries differ from the signed manifest; see `pazz trust verify`"
-                )),
-            },
+        match store::manifest(cx) {
+            Ok(m) => {
+                match manifest::audit(&cx.age, &m).len() {
+                    0 => r.ok(&format!("{} entries, all match the signed manifest", m.entries.len())),
+                    n => r.fail(&format!(
+                        "{n} entries differ from the signed manifest; see `pazz trust verify`"
+                    )),
+                }
+                match (&m.expires, manifest::expiry_warning(&cx.age, &m)) {
+                    (_, Some(w)) => r.warn(&w),
+                    (Some(e), None) => r.ok(&format!("signed state valid until {e}; sync renews it")),
+                    (None, None) => r.warn(
+                        "the manifest is in the format before 2 (no expiry, vault id or signed trust files); the next change, or a sync while unlocked, upgrades it",
+                    ),
+                }
+            }
             Err(e) => r.fail(&format!("{e:#}")),
         }
-        audit_protected(&r);
+        audit_protected(cx, &r);
     }
-    let today = store::today();
-    for s in store::all_secrets("") {
-        let m = store::read_meta(&s);
+    let today = pazz_core::today();
+    for s in store::all_secrets(cx, "") {
+        let m = store::read_meta(cx, &s);
         if !m.exposed.is_empty() {
             r.warn(&format!(
                 "{} was exposed ({}): rotate it",
-                guard::clean(&s),
-                guard::clean(&m.exposed)
+                pazz_core::clean(&s),
+                pazz_core::clean(&m.exposed)
             ));
         }
-        match store::parse_date(&m.expires).map(|d| d - today) {
-            Some(left) if left < 0 => r.warn(&format!("{} expired on {}", guard::clean(&s), m.expires)),
-            Some(left) if left <= 30 => r.warn(&format!("{} expires on {} ({left} days)", guard::clean(&s), m.expires)),
+        match pazz_core::parse_date(&m.expires).map(|d| d - today) {
+            Some(left) if left < 0 => r.warn(&format!("{} expired on {}", pazz_core::clean(&s), m.expires)),
+            Some(left) if left <= 30 => r.warn(&format!(
+                "{} expires on {} ({left} days)",
+                pazz_core::clean(&s),
+                m.expires
+            )),
             _ => {}
         }
     }
@@ -102,7 +117,7 @@ pub fn doctor() -> Result<()> {
     }
     // a store keeps every machine in step by itself; only a git vault has a remote to check
     if v.backend.is_none() {
-        let remote = crate::admin::git_out(&["remote"]).unwrap_or_default();
+        let remote = crate::admin::git_out(cx, &["remote"]).unwrap_or_default();
         if remote.trim().is_empty() {
             r.warn("no remote: the vault lives only on this machine (`pazz git remote add origin <url>`)");
         } else {
@@ -117,16 +132,16 @@ pub fn doctor() -> Result<()> {
         let shown = crate::session::home_relative(&project);
         r.ok(&format!(
             "a git worktree of {}: its vault and scope apply here",
-            guard::clean(&shown)
+            pazz_core::clean(&shown)
         ));
     }
     let scope = store::scope_prefix_at(&project);
     if scope.is_empty() {
         r.warn("maps to the whole vault ($HOME, or outside it without a name): agent sessions start from a project directory");
     } else {
-        r.ok(&format!("scope {}", guard::clean(&scope)));
+        r.ok(&format!("scope {}", pazz_core::clean(&scope)));
     }
-    let protected = envs::protected(&vault::load()?);
+    let protected = envs::protected(&vault::load()?, Some(cx));
     r.ok(&format!("protected environments: {}", protected.join(", ")));
     for f in [
         ".env",
@@ -157,11 +172,12 @@ pub fn doctor() -> Result<()> {
     #[cfg(unix)]
     match version("claude") {
         Some(ver) => {
-            if crate::launch::claude_version_ok().unwrap_or(false) {
+            if pazz_agent_claude::masking_ok().unwrap_or(false) {
                 r.ok(&format!("Claude Code {ver}: `pazz claude` with host masking"));
             } else {
+                let (a, b, c) = pazz_agent_claude::MASKING;
                 r.warn(&format!(
-                    "Claude Code {ver}: update for host-tagged secrets (needs 2.1.224 or later)"
+                    "Claude Code {ver}: update for host-tagged secrets (needs {a}.{b}.{c} or later)"
                 ));
             }
         }
@@ -202,7 +218,7 @@ pub fn doctor() -> Result<()> {
         let engines: Vec<(&str, bool)> = ["podman", "docker"]
             .into_iter()
             .filter(|e| version(e).is_some())
-            .map(|e| (e, crate::container::serving(e)))
+            .map(|e| (e, pazz_sandbox_container::serving(e)))
             .collect();
         match engines.iter().find(|(_, up)| *up) {
             Some((e, _)) => r.ok(&format!(
@@ -236,15 +252,15 @@ const STALE_DAYS: i64 = 180;
 
 /// What an auditor asks of production: who besides its operators can decrypt it, and when its
 /// values were last rotated.
-fn audit_protected(r: &Report) {
-    let protected = envs::protected(&vault::load().unwrap_or_default());
+fn audit_protected(cx: &Ctx, r: &Report) {
+    let protected = envs::protected(&vault::load().unwrap_or_default(), Some(cx));
     let in_protected = |s: &str| {
-        envs::of_path(s)
+        pazz_core::env_of(s)
             .filter(|e| protected.iter().any(|p| p == e))
             .map(String::from)
     };
     let mut folders: Vec<String> = Vec::new();
-    for s in store::all_secrets("") {
+    for s in store::all_secrets(cx, "") {
         if in_protected(&s).is_some()
             && let Some((dir, _)) = s.rsplit_once('/')
             && !folders.iter().any(|f| f == dir)
@@ -253,20 +269,20 @@ fn audit_protected(r: &Report) {
         }
     }
     for f in &folders {
-        if let Ok((from, n)) = store::readers_of(f)
+        if let Ok((from, n)) = store::readers_of(&cx.age, f)
             && from != *f
             && n > 1
         {
             r.warn(&format!(
                 "{} can be decrypted by all {n} keys that read {}: protection keeps agents out, not people; to limit it: `pazz init -p /{} -r <key> …`",
-                guard::clean(f),
-                if from.is_empty() { "the vault".to_string() } else { guard::clean(&from) },
-                guard::clean(f)
+                pazz_core::clean(f),
+                if from.is_empty() { "the vault".to_string() } else { pazz_core::clean(&from) },
+                pazz_core::clean(f)
             ));
         }
     }
     // newest change per entry, from one pass over history
-    let log = crate::admin::git_out(&["log", "--format=%x00%ct", "--name-only"]).unwrap_or_default();
+    let log = crate::admin::git_out(cx, &["log", "--format=%x00%ct", "--name-only"]).unwrap_or_default();
     let mut changed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let mut when = 0;
     for l in log.lines() {
@@ -276,10 +292,10 @@ fn audit_protected(r: &Report) {
             changed.entry(p.to_string()).or_insert(when);
         }
     }
-    let today = store::today();
-    for s in store::all_secrets("") {
+    let today = pazz_core::today();
+    for s in store::all_secrets(cx, "") {
         let Some(e) = in_protected(&s) else { continue };
-        if !store::read_meta(&s).expires.is_empty() {
+        if !store::read_meta(cx, &s).expires.is_empty() {
             continue;
         }
         if let Some(days) = changed.get(&s).map(|d| today - d)
@@ -287,7 +303,7 @@ fn audit_protected(r: &Report) {
         {
             r.warn(&format!(
                 "{} ({e}) unchanged for {days} days: rotate it, or record when it runs out with `pazz tag --expires`",
-                guard::clean(&s)
+                pazz_core::clean(&s)
             ));
         }
     }

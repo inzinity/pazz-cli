@@ -1,0 +1,21 @@
+[package]
+name = "pazz-pg"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["Stefan Zvonar"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/inzinity/pazz-cli"
+publish = false
+description = "pazz's Postgres placeholders: the broker logs in with the real password and relays the session"
+
+[dependencies]
+pazz-core = { path = "../pazz-core" }
+pazz-proxy = { path = "../pazz-proxy" }
+anyhow = "1.0.104"
+base64 = "0.23.1"
+rand = "0.10.3"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.11.1"
+webpki-roots = "1.0.12"
+zeroize = { version = "1.9.1", features = ["serde"] }

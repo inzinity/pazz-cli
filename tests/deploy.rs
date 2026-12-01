@@ -135,8 +135,12 @@ fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
     let e = seeded();
     let token = add(&e, "app-prod", "@prod");
     e.ok(&["--env", "prod", "tag", "api-key", "--host", "api.example.com"], None);
+    e.ok(&["--env", "prod", "insert", "ld-preload"], Some("/tmp/evil.so"));
     let m = machine(&e);
     let sock = m.rt.join("broker.sock");
+    let work = m.home.join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("pazz.toml"), "[needs]\ndb-url = \"\"\nld-preload = \"\"\n").unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_pazz"));
     c.args(["deploy", "serve", "--socket", sock.to_str().unwrap()])
         .env_clear()
@@ -157,7 +161,7 @@ fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
     let agent = |args: &[&str]| {
         let o = Command::new(env!("CARGO_BIN_EXE_pazz"))
             .args(args)
-            .current_dir("/")
+            .current_dir(&work)
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", "/nonexistent")
@@ -187,6 +191,11 @@ fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
         "{}",
         r.out
     );
+    // `needs` counts only what `run` would export
+    let r = agent(&["needs"]);
+    let line = |v: &str| r.out.lines().find(|l| l.contains(v)).unwrap_or_default().to_string();
+    assert!(line("DB_URL").contains("ok"), "{}{}", r.out, r.err);
+    assert!(line("LD_PRELOAD").contains("MISSING"), "{}{}", r.out, r.err);
     for args in [
         &["generate", "-q", "x"][..],
         &["insert", "x"],
@@ -207,7 +216,7 @@ fn an_agent_next_to_the_sidecar_can_run_and_list_but_never_change_or_read() {
             .success()
     );
     let r = agent(&["run", "--", "true"]);
-    assert!(!r.ok && r.err.contains("rolled back"), "{}", r.err);
+    assert!(!r.ok && r.err.contains("rollback"), "{}", r.err);
     let _ = sidecar.kill();
     let o = sidecar.wait_with_output().unwrap();
     let log = String::from_utf8_lossy(&o.stderr);
@@ -232,12 +241,12 @@ fn a_deployment_trusts_only_the_signers_in_its_token() {
     use base64::Engine;
     let b = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let mut t: serde_json::Value =
-        serde_json::from_slice(&b.decode(raw.trim().strip_prefix("pazzdeploy1_").unwrap()).unwrap()).unwrap();
+        serde_json::from_slice(&b.decode(raw.trim().strip_prefix("pazzdeploy2_").unwrap()).unwrap()).unwrap();
     t["signers"] = serde_json::json!([foreign.trim()]);
     let forged = e.dir("forged.token");
     fs::write(
         &forged,
-        format!("pazzdeploy1_{}", b.encode(serde_json::to_vec(&t).unwrap())),
+        format!("pazzdeploy2_{}", b.encode(serde_json::to_vec(&t).unwrap())),
     )
     .unwrap();
     let m = machine(&e);
@@ -290,7 +299,7 @@ fn key_of(token: &Path) -> age::x25519::Identity {
     use base64::Engine;
     let raw = fs::read_to_string(token).unwrap();
     let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(raw.trim().strip_prefix("pazzdeploy1_").unwrap())
+        .decode(raw.trim().strip_prefix("pazzdeploy2_").unwrap())
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
     v["key"].as_str().unwrap().parse().unwrap()
@@ -379,11 +388,11 @@ fn edit_token(token: &Path, f: impl Fn(&mut serde_json::Value)) {
     let b = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let raw = fs::read_to_string(token).unwrap();
     let mut v: serde_json::Value =
-        serde_json::from_slice(&b.decode(raw.trim().strip_prefix("pazzdeploy1_").unwrap()).unwrap()).unwrap();
+        serde_json::from_slice(&b.decode(raw.trim().strip_prefix("pazzdeploy2_").unwrap()).unwrap()).unwrap();
     f(&mut v);
     fs::write(
         token,
-        format!("pazzdeploy1_{}", b.encode(serde_json::to_vec(&v).unwrap())),
+        format!("pazzdeploy2_{}", b.encode(serde_json::to_vec(&v).unwrap())),
     )
     .unwrap();
 }
@@ -516,4 +525,264 @@ fn a_refreshing_sidecar_serves_rotated_values_but_never_an_older_or_unsigned_sta
         log.contains("serving the vault repo as it is now") && log.contains("rolled back"),
         "{log}"
     );
+}
+
+#[test]
+fn a_restarted_deployment_refuses_a_state_older_than_one_it_already_used() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&m.vault)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    // rotated after the token was made; the deployment uses the new state once
+    e.ok(&["--env", "prod", "insert", "-f", "db-url"], Some("prod-db-2"));
+    git(&["pull", "-q"]);
+    assert!(on(&m, &token, &["deploy", "run", "--", "true"], &[]).ok);
+    // whoever can push serves the pre-rotation state, which is still newer than the token
+    git(&["reset", "-q", "--hard", "HEAD~1"]);
+    let r = on(&m, &token, &["deploy", "run", "--", "true"], &[]);
+    assert!(!r.ok && r.err.contains("rollback"), "{} {}", r.out, r.err);
+}
+
+#[test]
+fn a_sidecar_answers_only_its_own_uid_unless_told_otherwise_and_needs_a_private_socket_dir() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    let serve = |sock: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_pazz"))
+            .args(["deploy", "serve", "--socket", sock.to_str().unwrap()])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", &m.home)
+            .env("XDG_RUNTIME_DIR", &m.rt)
+            .env("PAZZ_DIR", &m.vault)
+            .env("PAZZ_DEPLOY_FILE", &token)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    // a directory others can write: someone could swap the socket
+    use std::os::unix::fs::PermissionsExt;
+    let open = m.rt.join("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let o = serve(&open.join("broker.sock")).wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("not writable by others"), "{err}");
+    // without --for it serves only the uid it runs as
+    let sock = m.rt.join("s").join("broker.sock");
+    let mut sidecar = serve(&sock);
+    let t = Instant::now();
+    while !sock.exists() {
+        assert!(t.elapsed() < Duration::from_secs(10), "sidecar did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = sidecar.kill();
+    let log = String::from_utf8_lossy(&sidecar.wait_with_output().unwrap().stderr).to_string();
+    let me = unsafe { libc::getuid() };
+    assert!(log.contains(&format!("for uid [{me}]")), "{log}");
+}
+
+fn days_from_now(days: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    (now + days * 86400).to_string()
+}
+
+#[test]
+fn a_token_and_vault_from_the_previous_release_keep_working() {
+    let (e, _bare) = Env::format1();
+    let token = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format1/v1.token");
+    let m = machine(&e);
+    let r = on(
+        &m,
+        &token,
+        &[
+            "deploy",
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "[ \"$DB_URL\" = prod-v1 ] && echo ok",
+        ],
+        &[],
+    );
+    assert!(r.ok && r.out.contains("ok"), "{} {}", r.out, r.err);
+    // and once a new pazz has sealed the vault
+    e.unlock();
+    e.ok(&["--env", "prod", "insert", "-f", "db-url"], Some("prod-v2"));
+    let m = machine(&e);
+    let r = on(
+        &m,
+        &token,
+        &[
+            "deploy",
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "[ \"$DB_URL\" = prod-v2 ] && echo ok",
+        ],
+        &[],
+    );
+    assert!(r.ok && r.out.contains("ok"), "{} {}", r.out, r.err);
+}
+
+#[test]
+fn a_deployment_wont_start_from_an_expired_state_unless_a_person_says_so() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    assert!(
+        on(
+            &m,
+            &token,
+            &["deploy", "run", "--", "true"],
+            &[("PAZZ_TEST_NOW", &days_from_now(10))]
+        )
+        .ok
+    );
+    let r = on(
+        &m,
+        &token,
+        &["deploy", "run", "--", "true"],
+        &[("PAZZ_TEST_NOW", &days_from_now(13))],
+    );
+    assert!(r.ok && r.err.contains("expires at"), "{}", r.err);
+    let r = on(
+        &m,
+        &token,
+        &["deploy", "run", "--", "true"],
+        &[("PAZZ_TEST_NOW", &days_from_now(15))],
+    );
+    assert!(!r.ok && r.err.contains("expired at"), "{}", r.err);
+    let r = on(
+        &m,
+        &token,
+        &[
+            "deploy",
+            "serve",
+            "--allow-expired",
+            "--socket",
+            "/nonexistent/x/s.sock",
+        ],
+        &[("PAZZ_TEST_NOW", &days_from_now(15)), ("CLAUDECODE", "1")],
+    );
+    assert!(
+        !r.ok && r.err.contains("only available outside agent sessions"),
+        "{}",
+        r.err
+    );
+}
+
+#[test]
+fn a_sidecar_started_past_expiry_keeps_its_state_and_refuses_a_newer_expired_one() {
+    let e = seeded();
+    let token = add(&e, "app-prod", "@prod");
+    let m = machine(&e);
+    let sock = m.rt.join("broker.sock");
+    let mut sidecar = Command::new(env!("CARGO_BIN_EXE_pazz"))
+        .args([
+            "deploy",
+            "serve",
+            "--allow-expired",
+            "--socket",
+            sock.to_str().unwrap(),
+            "--refresh",
+            "1s",
+        ])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", &m.home)
+        .env("XDG_RUNTIME_DIR", &m.rt)
+        .env("PAZZ_DIR", &m.vault)
+        .env("PAZZ_DEPLOY_FILE", &token)
+        .env("PAZZ_TEST_NOW", days_from_now(20))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let t = Instant::now();
+    while !sock.exists() {
+        assert!(t.elapsed() < Duration::from_secs(10), "sidecar did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let serves = |want: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_pazz"))
+            .args([
+                "run",
+                "--",
+                "sh",
+                "-c",
+                &format!("[ \"$DB_URL\" = '{want}' ] && echo match"),
+            ])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", "/nonexistent")
+            .env("PAZZ_BROKER", &sock)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).contains("match")
+    };
+    assert!(serves("prod-db"));
+    // signed now, so expired by the sidecar's clock: not taken
+    e.ok(&["--env", "prod", "insert", "-f", "db-url"], Some("prod-db-2"));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(serves("prod-db"));
+    let _ = sidecar.kill();
+    let log = String::from_utf8_lossy(&sidecar.wait_with_output().unwrap().stderr).to_string();
+    assert!(log.contains("WARNING: serving a vault state that expired"), "{log}");
+    assert!(log.contains("the remote's vault state expired"), "{log}");
+}
+
+#[test]
+fn a_deployment_refuses_another_vault_and_a_state_without_expiry_once_its_vault_has_them() {
+    let (e, _bare) = Env::format1();
+    e.unlock();
+    let token = add(&e, "app", "@prod");
+    let m = machine(&e);
+    assert!(on(&m, &token, &["deploy", "run", "--", "true"], &[]).ok);
+    let mut other = token.clone();
+    other.set_extension("other");
+    fs::copy(&token, &other).unwrap();
+    edit_token(&other, |v| v["vault"] = serde_json::json!("0".repeat(32)));
+    let r = on(&m, &other, &["deploy", "run", "--", "true"], &[]);
+    assert!(
+        !r.ok && r.err.contains("not the vault the token was made for"),
+        "{}",
+        r.err
+    );
+    // a state signed before the vault had expiries, newer than the token's floor (what a writer
+    // on an older pazz would make)
+    edit_token(&token, |v| {
+        v["floor"] = serde_json::json!({});
+        v.as_object_mut().unwrap().remove("vault");
+    });
+    // a v1 token carries no vault id, only the expiry requirement
+    let raw = fs::read_to_string(&token).unwrap();
+    fs::write(&token, raw.replace("pazzdeploy2_", "pazzdeploy1_")).unwrap();
+    let m = machine(&e);
+    assert!(
+        Command::new("git")
+            .args(["checkout", "-q", "HEAD~1"])
+            .current_dir(&m.vault)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let r = on(&m, &token, &["deploy", "run", "--", "true"], &[]);
+    assert!(!r.ok && r.err.contains("format before vault format 2"), "{}", r.err);
 }

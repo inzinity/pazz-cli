@@ -1320,15 +1320,20 @@ dependencies = [
  "clap",
  "clap_complete",
  "dirs",
- "ed25519-dalek",
  "interprocess",
  "libc",
  "memchr",
- "rand 0.10.4",
+ "pazz-agent-claude",
+ "pazz-agent-codex",
+ "pazz-broker",
+ "pazz-core",
+ "pazz-pg",
+ "pazz-proxy",
+ "pazz-sandbox-container",
+ "pazz-store-age",
+ "pazz-store-helper",
  "rcgen",
  "rpassword",
- "rust-embed",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -1336,7 +1341,138 @@ dependencies = [
  "toml 1.2.2+spec-1.1.0",
  "toml_edit",
  "walkdir",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-agent-claude"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "pazz-core",
+ "rand 0.10.4",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-agent-codex"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "pazz-core",
+ "toml 1.2.2+spec-1.1.0",
+]
+
+[[package]]
+name = "pazz-broker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "pazz-core",
+ "pazz-pg",
+ "pazz-proxy",
+ "serde_json",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-pg"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "pazz-core",
+ "pazz-proxy",
+ "rand 0.10.4",
+ "rustls",
+ "sha2 0.11.1",
  "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-proxy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "libc",
+ "memchr",
+ "pazz-core",
+ "rand 0.10.4",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-sandbox-container"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pazz-broker",
+ "pazz-core",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "walkdir",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-store-age"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "anyhow",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "libc",
+ "pazz-core",
+ "rand 0.10.4",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "walkdir",
+ "zeroize",
+]
+
+[[package]]
+name = "pazz-store-helper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "libc",
+ "pazz-core",
+ "pazz-proxy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
  "zeroize",
 ]
 

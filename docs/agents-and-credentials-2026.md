@@ -57,10 +57,16 @@ Four kinds of tool answer parts of this. Password managers now hand secrets to a
 | Dev containers, deployed agents, CI | yes (`pazz container`, `pazz deploy`) | CI via `aac` | service accounts | yes | yes |
 | Tamper and rollback detection | git vault: signed manifest, verified sync; backend vault: the store's | vendor-side | vendor-side | vendor-side | n/a |
 | Offline, no account | yes (git vault) | no (Bitwarden) | no | self-hosted only | self-hosted |
+| Leak scan of actual values | yes: files, commits and agent transcripts | no | no | no | no |
+| Recoverable without the tool | yes: plain age files (git vault) | export | export | export | export |
 | Maturity | pre-1.0, not audited | early preview | generally available | preview | open source, in use |
 | Cost | free, open source | free, open source; Bitwarden vault | subscription | paid | free, open source |
 
 Readings from the vendors' own pages and announcements (November 2026); see sources below. Infisical's open-source `agent-vault` repository is no longer maintained; its product replaces it.
+
+Encrypted files in git (the usual alternative for a vault you own) keep values in your repo and are recoverable without the tool, but the agent's commands get the decrypted value, nothing sets up a sandbox or keeps production from agents, and sync detects no tampering or rollback.
+
+**Already on 1Password or a similar manager?** Keep it: it is the better place to store, share and audit secrets. What it doesn't do is stand between an agent and the vault. An agent running where `op` works can call it too: the Touch ID prompt doesn't say whether you or the agent asked, a service-account token in the environment is the agent's to read, and nothing ties it to one project or keeps it from production. pazz adds that boundary, with your 1Password vault behind it ([1Password as the store](backends.md#set-up)).
 
 **Which is better depends on what you need.** For one person with secrets already in Bitwarden, `aac run` is simple, but the command still gets the real value. For a team that wants placeholders for HTTP APIs and central logs, a gateway (Infisical Agent Vault, OneCLI) is more established than pazz. pazz is the one that sets up the agent's sandbox, keeps production out of reach, gives placeholders for API keys and Postgres for any agent, and works offline with a vault you own or in front of the store you already run. It is also the one without an independent audit yet.
 
@@ -86,12 +92,21 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 
 ## Roadmap
 
-The guardrails come first: making what exists solid, audited and simple to set up, before adding more. In order:
-1. **An independent security audit.** [AUDIT.md](AUDIT.md) is the package.
-2. **Placeholders in dev containers.** Carry the placeholder proxy over the container relay, so containers stop receiving host-tagged values.
-3. **AWS everywhere.** AWS requests re-signed by pazz's broker, not only by Claude Code.
+The guardrails come first: making what exists solid, reviewed and audited before adding more.
 
-Waiting for someone who needs it: more databases as placeholders, MySQL and MariaDB, then SQL Server ([#7](https://github.com/inzinity/pazz-cli/issues/7)). Until then their connection strings reach commands as values, masked in output.
+Done:
+1. **Review the specs.** The draft specs in [spec/](spec/README.md) describe the threat model, the core's policy, the broker protocol, the plugin seams and the vault format.
+2. **Fix what the spec review found.** Each spec marks its findings fixed where they are: [refactor targets](spec/core-policy.md#refactor-targets), [vault format weaknesses](spec/age-git-format.md#16-weaknesses-and-ambiguities) (vault format 2), [broker protocol changes](spec/broker-protocol.md#32-refactor-list-minimal-in-order). Conformance tests pin today's behaviour for the split.
+
+Next, in order:
+1. **Split the core into a Rust workspace,** in the [step order](spec/plugin-protocol.md#83-step-order) of the plugin protocol: one pull request per step, no behaviour change unless marked.
+2. **Public launch.**
+3. **An independent audit of the core and the first-party plugins.** [AUDIT.md](AUDIT.md) is the package.
+
+Then:
+- **Placeholders in dev containers.** Carry the placeholder proxy over the container relay, so containers stop receiving host-tagged values.
+- **AWS everywhere.** AWS requests re-signed by pazz's broker, not only by Claude Code.
+- **More databases as placeholders,** on demand: MySQL and MariaDB, then SQL Server ([#7](https://github.com/inzinity/pazz-cli/issues/7)). Until then their connection strings reach commands as values, masked in output.
 
 ## Sources
 

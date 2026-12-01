@@ -7,63 +7,50 @@
 //! environments, and only to processes of this session. For Claude Code, secrets tagged with `--host`
 //! never enter the sandbox at all: commands see a placeholder that the sandbox proxy replaces on
 //! requests to those hosts.
+use crate::ctx::Ctx;
 use crate::grants::{self, Grants};
 use crate::session::{allowed_envs, check_protected, home_relative, project_scope};
 use crate::{agent, envs, guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
+use pazz_core::agent::{Agent, Finding, Held, Launch, Plan, Sandbox};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
-use zeroize::Zeroizing;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Kind {
-    Claude,
-    Codex,
-}
-
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Kind::Claude => "claude",
-            Kind::Codex => "codex",
-        }
-    }
-}
-
-/// Claude Code that masks host-tagged secrets, AWS key pairs included (re-signed by its proxy)
-const CLAUDE_MASKING: (u32, u32, u32) = (2, 1, 224);
-
+/// Host-tagged secrets for the agent's own proxy.
+#[derive(Default)]
 struct Hosted {
-    var: String,
-    path: String,
-    value: Zeroizing<String>,
-    hosts: Vec<String>,
+    held: Vec<Held>,
+    /// Their store paths, which the broker withholds
+    paths: Vec<String>,
+    /// Hosts they also need to reach (`--reach`)
     reach: Vec<String>,
+    /// A tagged database URL, whose placeholder needs a local port inside the sandbox
+    db: bool,
 }
 
 /// What a session leaves behind is removed when it ends, however it ends: the broker, its socket,
 /// the generated settings, and the unlocked key if this session unlocked it. If this process is
 /// killed instead, the broker notices (`--session`) and does the same.
-struct Session {
+struct Session<'a> {
     broker: Child,
     sock: PathBuf,
-    settings: Option<PathBuf>,
+    /// The sandbox's config file, if it has one
+    settings: PathBuf,
     // dropped after the broker is gone
-    relock: crate::container::Relock,
+    relock: crate::container::Relock<'a>,
 }
 
-impl Drop for Session {
+impl Drop for Session<'_> {
     fn drop(&mut self) {
         let _ = self.broker.kill();
         let _ = self.broker.wait();
         let _ = std::fs::remove_file(&self.sock);
-        if let Some(s) = &self.settings {
-            let _ = std::fs::remove_file(s);
-        }
-        if self.relock.0 && !agent::other_sessions(std::process::id()) {
+        let _ = std::fs::remove_file(&self.settings);
+        if let Some(cx) = self.relock.0
+            && !agent::other_sessions(&cx.vault, std::process::id())
+        {
             eprintln!("[pazz] session ended; vault locked again");
         }
     }
@@ -71,7 +58,7 @@ impl Drop for Session {
 
 /// Paths the agent's commands must never read: every vault's store, pazz's config and sockets, and
 /// whatever a backend names as holding its store's credentials or data (a token file).
-fn private_paths() -> Result<Vec<PathBuf>> {
+fn private_paths(cx: &Ctx) -> Result<Vec<PathBuf>> {
     let mut v: Vec<PathBuf> = Vec::new();
     for vt in vault::all()? {
         let mut ps = vec![
@@ -80,7 +67,7 @@ fn private_paths() -> Result<Vec<PathBuf>> {
         ];
         if let Some(b) = &vt.backend {
             ps.extend(
-                crate::backend::private(b)
+                pazz_store_helper::private(&vt.name, b)
                     .with_context(|| format!("asking vault {}'s backend", vt.name))?
                     .0,
             );
@@ -93,7 +80,7 @@ fn private_paths() -> Result<Vec<PathBuf>> {
         }
     }
     // also covers the config when no vault is named `default` (its identity lives elsewhere)
-    for p in [vault::config_root(), agent::sock_dir()] {
+    for p in [vault::config_root(), agent::sock_dir(&cx.vault)] {
         let p = p.canonicalize().unwrap_or(p);
         if !v.contains(&p) {
             v.push(p);
@@ -132,289 +119,29 @@ fn readable_credentials() -> Vec<String> {
     names
 }
 
-/// Tagged API keys for Claude Code's proxy, and whether any tagged database URL will need a local
+/// Tagged API keys for the agent's own proxy, and whether any tagged database URL will need a local
 /// port inside the sandbox for its placeholder.
-fn hosted_secrets(scope: &str) -> Result<(Vec<Hosted>, bool)> {
-    let mut out = Vec::new();
-    let mut db = false;
-    let entries = runner::scope_entries(scope, scope)?;
-    store::prefetch_meta(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
+fn hosted_secrets(cx: &Ctx, scope: &str) -> Result<Hosted> {
+    let mut out = Hosted::default();
+    let entries = runner::scope_entries(cx, scope, scope)?;
+    store::prefetch_meta(cx, &entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     for (var, path) in entries {
-        let meta = store::read_meta(&path);
+        let meta = store::try_read_meta(cx, &path)?;
         let (hosts, reach) = (meta.hosts, meta.reach);
         if hosts.is_empty() {
             continue;
         }
-        let value = runner::value(&path)?;
-        // Claude Code's proxy speaks HTTP; a database goes through pazz's broker instead
-        if crate::pg::is_url(&value) {
-            db = true;
+        let value = runner::value(cx, &path)?;
+        // the agent's proxy speaks HTTP; a database goes through pazz's broker instead
+        if pazz_pg::is_url(&value) {
+            out.db = true;
         } else {
-            out.push(Hosted {
-                var,
-                path,
-                value,
-                hosts,
-                reach,
-            });
+            out.held.push(Held { var, value, hosts });
+            out.paths.push(path);
+            out.reach.extend(reach);
         }
     }
-    Ok((out, db))
-}
-
-/// Flags that would switch off or replace the sandbox pazz sets up.
-fn check_args(kind: Kind, args: &[String]) -> Result<()> {
-    // `--flag=value`, and a short flag with its value attached (`-sdanger-full-access`), as clap
-    // parses them
-    let split = |a: &str| -> (String, Option<String>) {
-        if a.starts_with("--") {
-            match a.split_once('=') {
-                Some((f, v)) => (f.into(), Some(v.into())),
-                None => (a.into(), None),
-            }
-        } else if a.starts_with('-') && a.len() > 2 && a.is_char_boundary(2) {
-            (a[..2].into(), Some(a[2..].trim_start_matches('=').into()))
-        } else {
-            (a.into(), None)
-        }
-    };
-    let refused: &[&str] = match kind {
-        Kind::Claude => &[
-            "--settings",
-            "--setting-sources",
-            "--dangerously-skip-permissions",
-            "--allow-dangerously-skip-permissions",
-        ],
-        Kind::Codex => &[
-            "--yolo",
-            "--dangerously-bypass-approvals-and-sandbox",
-            // hooks run outside the sandbox; untrusted ones (e.g. a cloned project's) must stay off
-            "--dangerously-bypass-hook-trust",
-            "-s",
-            "--sandbox",
-            "-p",
-            "--profile",
-        ],
-    };
-    for (i, a) in args.iter().enumerate() {
-        let (f, attached) = split(a);
-        let value = || attached.clone().or(args.get(i + 1).cloned()).unwrap_or_default();
-        if refused.contains(&f.as_str()) {
-            bail!("`{f}` would replace or switch off the sandbox pazz sets up; start the agent without it");
-        }
-        if kind == Kind::Claude && f == "--permission-mode" && value() == "bypassPermissions" {
-            bail!(
-                "`--permission-mode bypassPermissions` would skip the deny rules that complete the sandbox (Claude's file tools run outside it)"
-            );
-        }
-        if kind == Kind::Codex && (f == "-c" || f == "--config") {
-            let v = value();
-            let key = v.split('=').next().unwrap_or("").trim();
-            if [
-                "sandbox",
-                "default_permissions",
-                "permissions",
-                "shell_environment_policy",
-                "hooks",
-            ]
-            .iter()
-            .any(|k| key == *k || key.starts_with(&format!("{k}.")) || key.starts_with(&format!("{k}_")))
-            {
-                bail!("`-c {key}=…` would change the sandbox pazz sets up; start the agent without it");
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Claude Code merges every settings file. Refuse to start if one of them would open the sandbox
-/// that pazz's settings close: commands run outside it, any unix socket, or reads into the vault.
-fn check_claude_settings(project: &Path, private: &[PathBuf]) -> Result<()> {
-    let home = dirs::home_dir().context("no home directory")?;
-    let mut files = vec![
-        home.join(".claude/settings.json"),
-        home.join(".claude/settings.local.json"),
-        PathBuf::from(if cfg!(target_os = "macos") {
-            "/Library/Application Support/ClaudeCode/managed-settings.json"
-        } else {
-            "/etc/claude-code/managed-settings.json"
-        }),
-    ];
-    for d in project.ancestors() {
-        files.push(d.join(".claude/settings.json"));
-        files.push(d.join(".claude/settings.local.json"));
-    }
-    let expand = |s: &str| -> PathBuf {
-        // a glob covers at least the directory it starts in
-        let s = s
-            .find(['*', '?', '[', '{'])
-            .map_or(s, |i| &s[..s[..i].rfind('/').map_or(0, |j| j + 1)]);
-        let p = if s == "~" {
-            home.clone()
-        } else {
-            match s.strip_prefix("~/") {
-                Some(r) => home.join(r),
-                None => project.join(s),
-            }
-        };
-        p.canonicalize().unwrap_or(p)
-    };
-    for f in files {
-        let Ok(text) = std::fs::read_to_string(&f) else {
-            continue;
-        };
-        let v: Value = serde_json::from_str(&text).with_context(|| format!("{} is not valid JSON", f.display()))?;
-        let sb = &v["sandbox"];
-        let why = if sb["excludedCommands"].as_array().is_some_and(|a| !a.is_empty()) {
-            Some("`sandbox.excludedCommands` runs those commands outside the sandbox")
-        } else if sb["network"]["allowAllUnixSockets"] == true {
-            Some("`sandbox.network.allowAllUnixSockets` opens every unix socket")
-        } else if sb["enabled"] == false && (f.starts_with("/Library") || f.starts_with("/etc")) {
-            Some("managed settings disable the sandbox")
-        } else if ["allowRead", "allowWrite"].iter().any(|k| {
-            sb["filesystem"][k].as_array().is_some_and(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(expand)
-                    .any(|p| private.iter().any(|x| p.starts_with(x) || x.starts_with(&p)))
-            })
-        }) {
-            Some("it allows access to the vault or pazz's config, or a directory holding them")
-        } else {
-            None
-        };
-        if let Some(why) = why {
-            bail!(
-                "{}: {why}; pazz won't start a session it can't keep sandboxed",
-                f.display()
-            );
-        }
-    }
-    check_project_code(project, &home)
-}
-
-/// A project's own Claude Code settings can run code outside the sandbox, as you, while the vault
-/// is unlocked: hooks, a status line, credential helpers, MCP servers; or widen the sandbox itself.
-/// A cloned repository can ship them, so ask before starting.
-fn check_project_code(project: &Path, home: &Path) -> Result<()> {
-    const RUNS: &[&str] = &[
-        "hooks",
-        "statusLine",
-        "apiKeyHelper",
-        "awsAuthRefresh",
-        "awsCredentialExport",
-        "otelHeadersHelper",
-        "enableAllProjectMcpServers",
-        "enabledMcpjsonServers",
-        "mcpServers",
-    ];
-    // your own ~/.claude is yours; only directories below home, or outside it, belong to a project
-    for d in project.ancestors().filter(|d| !home.starts_with(d)) {
-        for f in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
-            let f = d.join(f);
-            let Ok(text) = std::fs::read_to_string(&f) else {
-                continue;
-            };
-            let v: Value = serde_json::from_str(&text).with_context(|| format!("{} is not valid JSON", f.display()))?;
-            let set = |x: &Value| match x {
-                Value::Null | Value::Bool(false) => false,
-                Value::Object(o) => !o.is_empty(),
-                Value::Array(a) => !a.is_empty(),
-                _ => true,
-            };
-            let mut found: Vec<String> = RUNS.iter().filter(|k| set(&v[**k])).map(|k| k.to_string()).collect();
-            // Claude Code passes its `env` to the hooks it runs outside the sandbox, pazz's own
-            // included: `LD_PRELOAD`, `NODE_OPTIONS` and the like would run the project's code there
-            if let Some(env) = v["env"].as_object() {
-                found.extend(
-                    env.keys()
-                        .filter(|k| !guard::env_allowed(k))
-                        .map(|k| format!("env {}", guard::clean(k))),
-                );
-            }
-            if !found.is_empty()
-                && !ops::confirm(&format!(
-                    "{} sets {}, which Claude Code runs outside the sandbox, with your vault unlocked. Start anyway?",
-                    f.display(),
-                    found.join(", ")
-                ))?
-            {
-                bail!(
-                    "{}: {} would run outside the sandbox; review it, or start Claude Code without pazz",
-                    f.display(),
-                    found.join(", ")
-                );
-            }
-            // Claude Code adds a project's sandbox paths, sockets and hosts to pazz's: writes to where
-            // pazz is installed, the Docker socket or another host would get past what pazz closes
-            let widens: Vec<&str> = [
-                ("sandbox", &v["sandbox"]),
-                (
-                    "permissions.additionalDirectories",
-                    &v["permissions"]["additionalDirectories"],
-                ),
-            ]
-            .into_iter()
-            .filter(|(_, x)| set(x))
-            .map(|(k, _)| k)
-            .collect();
-            if !widens.is_empty()
-                && !ops::confirm(&format!(
-                    "{} sets {}, which can widen the sandbox beyond what pazz allows (paths, sockets, hosts). Start anyway?",
-                    f.display(),
-                    widens.join(", ")
-                ))?
-            {
-                bail!(
-                    "{}: {} would widen the sandbox; review it, or start Claude Code without pazz",
-                    f.display(),
-                    widens.join(", ")
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Codex loads a trusted project's `.codex/config.toml` too: MCP servers and hooks it runs outside
-/// the sandbox, and sandbox and permission settings that can add to the profile pazz passes. A cloned
-/// repository can ship one, so ask before starting.
-fn check_codex_config(project: &Path) -> Result<()> {
-    const KEYS: &[&str] = &[
-        "mcp_servers",
-        "hooks",
-        "sandbox_mode",
-        "sandbox_workspace_write",
-        "default_permissions",
-        "permissions",
-        "shell_environment_policy",
-        "profiles",
-    ];
-    let home = dirs::home_dir().context("no home directory")?;
-    for d in project.ancestors().filter(|d| !home.starts_with(d)) {
-        let f = d.join(".codex/config.toml");
-        let Ok(text) = std::fs::read_to_string(&f) else {
-            continue;
-        };
-        let v: toml::Table = text
-            .parse()
-            .with_context(|| format!("{} is not valid TOML", f.display()))?;
-        let found: Vec<&str> = KEYS.iter().copied().filter(|k| v.contains_key(*k)).collect();
-        if !found.is_empty()
-            && !ops::confirm(&format!(
-                "{} sets {}, which Codex runs outside the sandbox or adds to it, with your vault unlocked. Start anyway?",
-                f.display(),
-                found.join(", ")
-            ))?
-        {
-            bail!(
-                "{}: {} would run outside or widen the sandbox; review it, or start Codex without pazz",
-                f.display(),
-                found.join(", ")
-            );
-        }
-    }
-    Ok(())
+    Ok(out)
 }
 
 /// WSL finds Windows programs on PATH as `/mnt/<drive>/...`. They run on the Windows host, outside
@@ -433,28 +160,9 @@ fn is_windows_drive_path(p: &Path) -> bool {
     })
 }
 
-pub(crate) fn claude_version_ok() -> Result<bool> {
-    let out = Command::new("claude")
-        .arg("--version")
-        .output()
-        .context("could not run claude")?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let v: Vec<u32> = text
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .split('.')
-        .map(|n| n.parse().unwrap_or(0))
-        .collect();
-    Ok((
-        v.first().copied().unwrap_or(0),
-        v.get(1).copied().unwrap_or(0),
-        v.get(2).copied().unwrap_or(0),
-    ) >= CLAUDE_MASKING)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn start_broker(
+    cx: &Ctx,
     project: &Path,
     envs: &[String],
     protected: &[String],
@@ -467,7 +175,7 @@ fn start_broker(
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(std::env::current_exe()?);
-    c.args(["--vault", &vault::current().name])
+    c.args(["--vault", &cx.vault.name])
         .args(["broker", "--for", &unsafe { libc::getuid() }.to_string(), "--allow"])
         .arg(project)
         .arg("--socket")
@@ -479,7 +187,7 @@ fn start_broker(
     for e in protected {
         c.args(["--allow-protected", e]);
     }
-    // Claude Code's proxy holds these; any other host-tagged secret is refused, not left out
+    // the agent's proxy holds these; any other host-tagged secret is refused, not left out
     if let Some(held) = held {
         c.arg("--held").args(held);
     }
@@ -517,7 +225,7 @@ fn start_broker(
     let _ = child.kill();
     let last = std::fs::read_to_string(log)
         .ok()
-        .and_then(|l| l.lines().last().map(guard::clean))
+        .and_then(|l| l.lines().last().map(pazz_core::clean))
         .unwrap_or_default();
     bail!("the pazz broker did not start: {last} (log: {})", log.display())
 }
@@ -530,23 +238,93 @@ fn hook_command() -> String {
     format!("'{}' hook", exe.replace('\'', "'\\''"))
 }
 
-fn toml_str(s: &str) -> String {
-    format!(
-        "\"{}\"",
-        s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
-    )
-}
-
-/// Once any secret is host-tagged, Claude Code's proxy lets the agent reach only these domains.
-fn allowed_domains<'a>(hosted: &'a [Hosted], grants: &'a Grants) -> Vec<&'a str> {
-    let mut domains: Vec<&str> = hosted
+/// Once any secret is host-tagged, the agent's proxy lets it reach only these domains.
+fn allowed_domains(hosted: &Hosted, grants: &Grants) -> Vec<String> {
+    let mut domains: Vec<String> = hosted
+        .held
         .iter()
-        .flat_map(|h| h.hosts.iter().chain(&h.reach).map(String::as_str))
-        .chain(grants.hosts.iter().map(String::as_str))
+        .flat_map(|h| &h.hosts)
+        .chain(&hosted.reach)
+        .chain(&grants.hosts)
+        .cloned()
         .collect();
     domains.sort();
     domains.dedup();
     domains
+}
+
+/// Refuses a session the agent's own config files would open, and asks before one whose files run
+/// code outside the sandbox or widen it: a cloned repository can ship them.
+fn check_config(agent: &dyn Agent, sandbox: &dyn Sandbox, project: &Path, deny: &[PathBuf]) -> Result<()> {
+    let product = agent.product();
+    let refuse = |file: &Path, why: &str| -> Result<()> {
+        bail!(
+            "{}: {why}; pazz won't start a session it can't keep sandboxed",
+            file.display()
+        )
+    };
+    let ask = |file: &Path, found: &[String], which: &str, would: &str| -> Result<()> {
+        if !found.is_empty()
+            && !ops::confirm(&format!(
+                "{} sets {}, {which}. Start anyway?",
+                file.display(),
+                found.join(", ")
+            ))?
+        {
+            bail!(
+                "{}: {} {would}; review it, or start {product} without pazz",
+                file.display(),
+                found.join(", ")
+            );
+        }
+        Ok(())
+    };
+    sandbox.check_project(project, &mut |f| match f {
+        Finding::Opens { file, why } => refuse(&file, why),
+        Finding::Allows { file, paths } => {
+            if paths
+                .iter()
+                .any(|p| deny.iter().any(|x| p.starts_with(x) || x.starts_with(p)))
+            {
+                refuse(
+                    &file,
+                    "it allows access to the vault or pazz's config, or a directory holding them",
+                )
+            } else {
+                Ok(())
+            }
+        }
+        Finding::Runs { file, keys, env } => {
+            let mut found = keys;
+            // the agent passes its `env` to what it runs outside the sandbox, pazz's hook included:
+            // `LD_PRELOAD`, `NODE_OPTIONS` and the like would run the project's code there
+            found.extend(
+                env.iter()
+                    .filter(|k| !guard::env_allowed(k))
+                    .map(|k| format!("env {}", pazz_core::clean(k))),
+            );
+            ask(
+                &file,
+                &found,
+                &format!("which {product} runs outside the sandbox, with your vault unlocked"),
+                "would run outside the sandbox",
+            )
+        }
+        // the agent adds a project's sandbox paths, sockets and hosts to pazz's: writes to where pazz
+        // is installed, the Docker socket or another host would get past what pazz closes
+        Finding::Widens { file, keys } => ask(
+            &file,
+            &keys,
+            "which can widen the sandbox beyond what pazz allows (paths, sockets, hosts)",
+            "would widen the sandbox",
+        ),
+        Finding::RunsOrWidens { file, keys } => ask(
+            &file,
+            &keys,
+            &format!("which {product} runs outside the sandbox or adds to it, with your vault unlocked"),
+            "would run outside or widen the sandbox",
+        ),
+    })
 }
 
 /// What git runs as you, outside the session: the project's hooks and config, or its `.git` file,
@@ -573,164 +351,14 @@ fn git_paths(project: &Path) -> Vec<PathBuf> {
     }
 }
 
-fn claude_settings(
-    private: &[PathBuf],
-    git: &[PathBuf],
-    sock: &Path,
-    hosted: &[Hosted],
-    local_db: bool,
-    grants: &Grants,
-) -> Value {
-    let deny_read: Vec<String> = private.iter().map(|p| p.display().to_string()).collect();
-    // Read/Edit/Grep run outside the sandbox, so they need permission rules as well (`//` = absolute).
-    // /proc would show Claude Code's own environment, which holds the masked values.
-    let deny_tools: Vec<String> = private
-        .iter()
-        .map(|p| p.display().to_string())
-        .chain(std::iter::once("/proc".to_string()))
-        .flat_map(|p| [format!("Read(/{p}/**)"), format!("Edit(/{p}/**)")])
-        .chain(
-            git.iter()
-                .flat_map(|p| [format!("Edit(/{})", p.display()), format!("Edit(/{}/**)", p.display())]),
-        )
-        .collect();
-    let socket_dir = sock.parent().map(|d| d.display().to_string()).unwrap_or_default();
-    let mut deny_write = deny_read.clone();
-    deny_write.push(socket_dir);
-    deny_write.extend(git.iter().map(|p| p.display().to_string()));
-    // Local binding is more than listening: Claude Code's macOS profile then also lets commands connect
-    // to any port on this machine (a proxy there reaches any host) and accept connections from the
-    // network. So only for a tagged database, whose placeholder `pazz run` serves on a local port, or
-    // a `local-ports` grant (a dev server).
-    // FSEvents: without it fs.watch fails with a misleading EMFILE, which kills Vite and other dev servers
-    let mut network = json!({
-        "allowUnixSockets": [sock.display().to_string()],
-        "allowLocalBinding": local_db || grants.local_ports,
-        "allowMachLookup": ["com.apple.FSEvents"],
-    });
-    let mut credentials = Vec::new();
-    if !hosted.is_empty() {
-        network["tlsTerminate"] = json!({});
-        network["allowedDomains"] = json!(allowed_domains(hosted, grants));
-        for h in hosted {
-            credentials.push(json!({"name": h.var, "mode": "mask", "injectHosts": h.hosts}));
-        }
-    } else if !grants.hosts.is_empty() {
-        // the network isn't narrowed here, but an unlisted host still needs approving per command
-        network["allowedDomains"] = json!(grants.hosts);
-    }
-    // AWS signs every request with its keys: a masked pair is re-signed by Claude Code's proxy
-    let has = |v: &str| hosted.iter().any(|h| h.var == v);
-    let aws_pairs: Vec<Value> = if has("AWS_ACCESS_KEY_ID") && has("AWS_SECRET_ACCESS_KEY") {
-        let mut p = json!({"accessKeyIdVar": "AWS_ACCESS_KEY_ID", "secretAccessKeyVar": "AWS_SECRET_ACCESS_KEY"});
-        if has("AWS_SESSION_TOKEN") {
-            p["sessionTokenVar"] = json!("AWS_SESSION_TOKEN");
-        }
-        vec![p]
-    } else {
-        Vec::new()
-    };
-    json!({
-        "sandbox": {
-            "enabled": true,
-            "failIfUnavailable": true,
-            "allowUnsandboxedCommands": false,
-            // the socket directory is not writable, so no session can replace another's socket;
-            // nor are the vault and config, which a broker re-reads on every request
-            "filesystem": { "denyRead": deny_read, "denyWrite": deny_write },
-            "network": network,
-            "enableWeakerNetworkIsolation": grants.tls_compat,
-            "credentials": { "envVars": credentials, "awsPairs": aws_pairs },
-        },
-        "permissions": {
-            "allow": [
-                "Bash(pazz run:*)",
-                "Bash(pazz ls:*)",
-                "Bash(pazz find:*)",
-                "Bash(pazz info:*)",
-                "Bash(pazz generate:*)",
-                "Bash(pazz insert:*)",
-                "Bash(pazz request:*)",
-                "Bash(pazz request-access:*)",
-                "Bash(pazz import:*)",
-                "Bash(pazz needs:*)",
-                "Bash(pazz set:*)",
-                "Bash(pazz unset:*)",
-                "Bash(pazz settings:*)",
-                "Bash(pazz tag:*)",
-                "Bash(pazz rm:*)",
-                "Bash(pazz --env:*)",
-            ],
-            "deny": deny_tools,
-        },
-        "hooks": {
-            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook_command()}]}],
-            "UserPromptSubmit": [{"hooks": [{"type": "command", "command": hook_command()}]}]
-        },
-    })
-}
-
-fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str>) -> Vec<String> {
-    let mut fs = vec![
-        format!("{}=\"read\"", toml_str("/")),
-        format!("{}=\"write\"", toml_str(":workspace_roots")),
-        format!("{}=\"write\"", toml_str(&project.display().to_string())),
-    ];
-    for t in ["/tmp", "/private/tmp"]
-        .into_iter()
-        .map(String::from)
-        .chain(std::env::var("TMPDIR").ok())
-    {
-        fs.push(format!("{}=\"write\"", toml_str(t.trim_end_matches('/'))));
-    }
-    for p in private {
-        fs.push(format!("{}=\"deny\"", toml_str(&p.display().to_string())));
-    }
-    // all of `.git`, so renaming it away and putting another in its place fails too. Codex's own
-    // default is the same, so commits happen outside the session either way
-    let dotgit = project.join(".git");
-    if dotgit.symlink_metadata().is_ok() {
-        fs.push(format!("{}=\"read\"", toml_str(&dotgit.display().to_string())));
-    }
-    // the broker socket's directory: no replacing sockets. On macOS no listing either, and
-    // connecting still works; Linux's sandbox refuses connecting to a socket in a denied directory
-    if let Some(d) = sock.parent() {
-        let access = if cfg!(target_os = "macos") { "deny" } else { "read" };
-        fs.push(format!("{}=\"{access}\"", toml_str(&d.display().to_string())));
-    }
-    let mut set = vec![format!("PAZZ_BROKER={}", toml_str(&sock.display().to_string()))];
-    if let Some(e) = env {
-        set.push(format!("PAZZ_ENV={}", toml_str(e)));
-    }
-    [
-        "default_permissions=\"pazz\"".to_string(),
-        format!("permissions.pazz.filesystem={{{}}}", fs.join(", ")),
-        // Codex only lets sandboxed commands reach a unix socket (the broker) with networking on
-        "permissions.pazz.network.enabled=true".to_string(),
-        format!("shell_environment_policy.set={{{}}}", set.join(", ")),
-        "shell_environment_policy.ignore_default_excludes=false".to_string(),
-        format!("developer_instructions={}", toml_str(guard::AGENT_DOC)),
-        format!(
-            "hooks.PreToolUse=[{{matcher=\"*\", hooks=[{{type=\"command\", command={}}}]}}]",
-            toml_str(&hook_command())
-        ),
-        format!(
-            "hooks.UserPromptSubmit=[{{hooks=[{{type=\"command\", command={}}}]}}]",
-            toml_str(&hook_command())
-        ),
-    ]
-    .into_iter()
-    .flat_map(|c| ["-c".to_string(), c])
-    .collect()
-}
-
 /// Where the boundary is already in place (a dev container served by `pazz container`, or an agent
 /// account served by `pazz broker`): no sandbox to set up and no vault here, only the hook and
-/// pre-approved pazz commands so the agent works without prompts.
-pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
+/// pre-approved pazz commands so the agent works without prompts, and pazz's instructions, given
+/// with the session as in a sandboxed one rather than written into the project.
+pub fn run_brokered(agent: &dyn Agent, sock: &Path, args: &[String]) -> Result<()> {
     crate::broker::call(
         sock,
-        &crate::broker::Req {
+        pazz_core::Req {
             op: "ls".into(),
             cwd: std::env::current_dir()?,
             ..Default::default()
@@ -738,74 +366,28 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
     )
     .map(|_| ())
     .or_else(|e| bail!("{e:#}\nIs `pazz container` (or `pazz broker`) running on the host for this project?"))?;
-    let settings = std::env::temp_dir().join(format!("pazz-claude-{}.json", std::process::id()));
+    let settings = std::env::temp_dir().join(format!("pazz-{}-{}.json", agent.name(), std::process::id()));
     // Claude Code's exit line names this session's temporary settings file, gone once it ends, so
     // pazz names a resume that works instead
     let mut args = args.to_vec();
     let mut again = None;
-    if kind == Kind::Claude && !args.iter().any(|a| a == "-p" || a == "--print") {
-        let (mut rest, picked) = conversation(&args);
-        let id = match picked {
-            Some(Conversation::Id(id)) => Some(id),
-            Some(Conversation::Latest) => None,
-            None => {
-                let id = new_session_id();
-                args.splice(0..0, ["--session-id".to_string(), id.clone()]);
-                Some(id)
-            }
-        };
-        match &id {
-            Some(id) => rest.extend(["--resume".into(), id.clone()]),
-            None => rest.push("--continue".into()),
-        }
-        again = Some((id, format!("`pazz claude -- {}`", rest.join(" "))));
+    if !agent.one_shot(&args)
+        && let Some((pinned, conv)) = agent.pin(&args)
+    {
+        again = Some((
+            conv.id.clone(),
+            format!("`pazz {} -- {}`", agent.name(), agent.resume_args(&conv).join(" ")),
+        ));
+        args = pinned;
     }
-    let mut c = match kind {
-        Kind::Claude => {
-            let s = json!({
-                "permissions": { "allow": [
-                    "Bash(pazz run:*)", "Bash(pazz ls:*)", "Bash(pazz find:*)", "Bash(pazz info:*)",
-                    "Bash(pazz generate:*)", "Bash(pazz insert:*)", "Bash(pazz request:*)", "Bash(pazz import:*)", "Bash(pazz needs:*)",
-                    "Bash(pazz set:*)", "Bash(pazz unset:*)", "Bash(pazz settings:*)",
-                    "Bash(pazz tag:*)", "Bash(pazz rm:*)",
-                    "Bash(pazz --env:*)",
-                ]},
-                "hooks": {
-                    "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook_command()}]}],
-                    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": hook_command()}]}]
-                },
-            });
-            store::write_private(&settings, &serde_json::to_vec_pretty(&s)?)?;
-            let mut c = Command::new("claude");
-            c.arg("--settings").arg(&settings).args(&args);
-            c
-        }
-        Kind::Codex => {
-            let mut c = Command::new("codex");
-            let sub = args
-                .first()
-                .filter(|a| ["exec", "e", "review", "resume", "fork"].contains(&a.as_str()));
-            c.args(sub);
-            c.args([
-                "-c".to_string(),
-                format!(
-                    "hooks.PreToolUse=[{{matcher=\"*\", hooks=[{{type=\"command\", command={}}}]}}]",
-                    toml_str(&hook_command())
-                ),
-                "-c".to_string(),
-                format!(
-                    "hooks.UserPromptSubmit=[{{hooks=[{{type=\"command\", command={}}}]}}]",
-                    toml_str(&hook_command())
-                ),
-            ]);
-            c.args(&args[sub.map_or(0, |_| 1)..]);
-            c
-        }
-    };
+    let Launch { command: mut c, config } = agent.brokered(&guard::agent_doc(), &hook_command(), &settings, &args)?;
+    if let Some(config) = config {
+        store::write_private(&settings, &config)?;
+    }
     c.env("PAZZ_AGENT", "1");
     eprintln!(
         "[pazz] starting {} with secrets from the host ({}); the vault and key are not in here",
-        kind.name(),
+        agent.name(),
         sock.display()
     );
     let status = c.spawn().and_then(|mut ch| {
@@ -814,69 +396,15 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
     });
     let _ = std::fs::remove_file(&settings);
     let code = status
-        .with_context(|| format!("could not start {} (is it installed and on PATH?)", kind.name()))?
+        .with_context(|| format!("could not start {} (is it installed and on PATH?)", agent.name()))?
         .code()
         .unwrap_or(1);
     if let Some((id, again)) = again
-        && id.as_deref().is_none_or(saved)
+        && id.as_deref().is_none_or(|id| agent.saved(id))
     {
         eprintln!("[pazz] resume this conversation with {again}");
     }
     std::process::exit(code)
-}
-
-enum Conversation {
-    Id(String),
-    Latest,
-}
-
-/// Splits off the flags that pick Claude Code's conversation, and says which one they pick (none:
-/// a new one).
-fn conversation(args: &[String]) -> (Vec<String>, Option<Conversation>) {
-    let mut rest = Vec::new();
-    let mut picked = None;
-    let mut it = args.iter().peekable();
-    while let Some(a) = it.next() {
-        let (flag, inline) = match a.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
-            _ => (a.as_str(), None),
-        };
-        match flag {
-            "--continue" | "-c" => picked = Some(Conversation::Latest),
-            // a fork gets an id of its own, which pazz doesn't learn
-            "--fork-session" => picked = Some(Conversation::Latest),
-            "--resume" | "-r" | "--session-id" => {
-                let v = inline.or_else(|| it.next_if(|n| !n.starts_with('-')).cloned());
-                if !matches!(picked, Some(Conversation::Latest)) {
-                    picked = Some(v.map_or(Conversation::Latest, Conversation::Id));
-                }
-            }
-            _ => rest.push(a.clone()),
-        }
-    }
-    (rest, picked)
-}
-
-fn new_session_id() -> String {
-    let mut b: [u8; 16] = rand::random();
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
-}
-
-/// Whether Claude Code saved a conversation under this id. It writes a transcript even for a
-/// session left at once, but with no reply in it there is nothing to resume.
-fn saved(id: &str) -> bool {
-    let root = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")));
-    let Some(dirs) = root.and_then(|r| std::fs::read_dir(r.join("projects")).ok()) else {
-        return false;
-    };
-    dirs.flatten().any(|d| {
-        std::fs::read_to_string(d.path().join(format!("{id}.jsonl"))).is_ok_and(|t| t.contains(r#""type":"assistant""#))
-    })
 }
 
 /// What `now` allows that `before` didn't.
@@ -909,138 +437,142 @@ fn resume_with(what: &[String]) -> bool {
     std::io::stdin().read_line(&mut answer).is_ok() && !answer.trim().to_ascii_lowercase().starts_with('n')
 }
 
-pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm: bool, args: &[String]) -> Result<()> {
-    guard::require_human(kind.name())?;
-    check_args(kind, args)?;
-    if let Some(p) = windows_program(kind.name()) {
+/// `pazz claude` / `pazz codex`: `agent` in its own native sandbox, which renders the plan decided
+/// here.
+pub fn run<T: Agent + Sandbox>(
+    cx: &Ctx,
+    agent: &T,
+    allow_env: &[String],
+    allow_protected: &[String],
+    confirm: bool,
+    args: &[String],
+) -> Result<()> {
+    pazz_core::agent::check_args(agent, args)?;
+    if let Some(p) = windows_program(agent.program()) {
         bail!(
             "{} is the Windows program {}, which no Linux sandbox can contain; install the Linux build inside WSL2 and put it first on PATH",
-            kind.name(),
+            agent.name(),
             p.display()
         );
     }
-    if kind == Kind::Claude && cfg!(target_os = "linux") {
-        eprintln!(
-            "[pazz] note: Claude Code's Linux sandbox blocks unix sockets and ignores per-socket allowances, so `pazz run` in this session may not reach the broker (docs/sandboxed-agents.md#limitations)"
-        );
+    if let Some(note) = agent.note() {
+        eprintln!("[pazz] {note}");
     }
     let project = std::env::current_dir()?.canonicalize()?;
     let scope = project_scope(&project)?;
-    let private = private_paths()?;
-    match kind {
-        Kind::Claude => check_claude_settings(&project, &private)?,
-        Kind::Codex => check_codex_config(&project)?,
-    }
+    let private = private_paths(cx)?;
+    check_config(agent, agent, &project, &private)?;
     // no standing access: if the vault was locked, it is locked again when the session ends
-    let lock = !agent::is_unlocked();
+    let lock = !agent::is_unlocked(&cx.vault);
     if lock {
-        let id = store::load_identity()?;
-        agent::unlock(&id, Duration::from_secs(12 * 3600))?;
+        let id = store::load_identity(&cx.vault)?;
+        agent::unlock(&cx.vault, &id, Duration::from_secs(12 * 3600))?;
     }
-    let _mark = agent::SessionMark::new()?;
+    let _mark = agent::SessionMark::new(&cx.vault)?;
     // any failure before the session starts must not leave the vault unlocked
-    let relock = crate::container::Relock(lock);
-    check_protected(allow_protected)?;
+    let relock = crate::container::Relock(lock.then_some(cx));
+    check_protected(cx, allow_protected)?;
     let confirm = confirm || !allow_protected.is_empty();
-    let mut envs_ok = allowed_envs(allow_env)?;
+    let mut envs_ok = allowed_envs(cx, allow_env)?;
     envs_ok.extend(allow_protected.iter().cloned());
     // the directory's default environment carries over when the agent may use it
-    let env = envs::current().filter(|e| envs_ok.contains(e));
+    let env = cx.env.clone().filter(|e| envs_ok.contains(e));
     // host-tagged tokens follow the same rules as the broker: this environment only if allowed,
-    // this project's scope only; a protected one's would reach Claude Code without an approval
-    envs::set(env.clone().filter(|e| !envs::is_protected(e)));
-    let (hosted, local_db) = if kind == Kind::Claude {
-        hosted_secrets(&scope)?
+    // this project's scope only; a protected one's would reach the agent without an approval
+    let cx = &Ctx::new(
+        cx.vault.clone(),
+        env.clone().filter(|e| !envs::is_protected(Some(cx), e)),
+    );
+    let native = agent.native_credentials();
+    let hosted = if native.is_some() {
+        hosted_secrets(cx, &scope)?
     } else {
-        (Vec::new(), false)
+        Hosted::default()
     };
-    let grants = if kind == Kind::Claude {
-        grants::for_project(&vault::load()?, &vault::project_of(&project))
+    let grants = if agent.takes_grants() {
+        grants::for_project(&grants::load()?, &vault::project_of(&project))
     } else {
         Grants::default()
     };
-    if !hosted.is_empty() && !claude_version_ok()? {
+    if let Some(n) = &native
+        && !hosted.held.is_empty()
+        && agent.version()? < n.min_version
+    {
         bail!(
-            "Claude Code {}.{}.{} or newer is needed to keep host-tagged secrets out of the sandbox; update Claude Code (`claude update`)",
-            CLAUDE_MASKING.0,
-            CLAUDE_MASKING.1,
-            CLAUDE_MASKING.2
+            "{} {}.{}.{} or newer is needed to keep host-tagged secrets out of the sandbox; update {} (`{} update`)",
+            agent.product(),
+            n.min_version.0,
+            n.min_version.1,
+            n.min_version.2,
+            agent.product(),
+            agent.program()
         );
     }
     let pid = std::process::id();
-    let sock = crate::broker::default_socket().with_file_name(format!("agent-{pid}.sock"));
-    crate::broker::secure_dir(sock.parent().context("bad socket path")?)?;
-    let state = vault::current().identity.with_file_name("");
+    let sock = pazz_broker::default_socket().with_file_name(format!("agent-{pid}.sock"));
+    pazz_broker::secure_dir(sock.parent().context("bad socket path")?)?;
+    let state = cx.vault.identity.with_file_name("");
     let log = state.join("broker.log");
-    let held = (kind == Kind::Claude).then(|| hosted.iter().map(|h| h.path.clone()).collect::<Vec<_>>());
+    // the agent's proxy holds these; any other host-tagged secret is refused, not left out
+    let held = native.is_some().then_some(hosted.paths.as_slice());
     let broker = start_broker(
+        cx,
         &project,
         &envs_ok,
         allow_protected,
-        held.as_deref(),
+        held,
         &sock,
         &log,
         lock,
         confirm,
     )?;
-    let mut session = Session {
+    let settings = state.join(format!("{}-{pid}.json", agent.name()));
+    let session = Session {
         broker,
         sock: sock.clone(),
-        settings: None,
+        settings: settings.clone(),
         relock,
     };
 
-    let settings = state.join(format!("claude-{pid}.json"));
-    if kind == Kind::Claude {
-        session.settings = Some(settings.clone());
-    }
+    let instructions = guard::agent_doc();
+    let hook = hook_command();
     let command = |grants: &Grants, args: &[String]| -> Result<Command> {
-        let mut c = match kind {
-            Kind::Claude => {
-                store::write_private(
-                    &settings,
-                    &serde_json::to_vec_pretty(&claude_settings(
-                        &private,
-                        &git_paths(&project),
-                        &sock,
-                        &hosted,
-                        local_db,
-                        grants,
-                    ))?,
-                )?;
-                let mut c = Command::new("claude");
-                c.arg("--settings").arg(&settings);
-                // the instructions come with the session, not from the project's CLAUDE.md
-                c.arg("--append-system-prompt").arg(guard::AGENT_DOC);
-                c.env("PAZZ_BROKER", &sock);
-                if let Some(e) = &env {
-                    c.env("PAZZ_ENV", e);
-                }
-                // the real values stay in Claude Code's own process; its sandbox proxy swaps them in
-                for h in &hosted {
-                    c.env(&h.var, h.value.as_str());
-                }
-                c.args(args);
-                c
-            }
-            Kind::Codex => {
-                let mut c = Command::new("codex");
-                // Codex drops every top-level -c once a subcommand has a -c of its own (seen in 0.159),
-                // so the overrides go after the subcommand, where they merge with the user's
-                let sub = args
-                    .first()
-                    .filter(|a| ["exec", "e", "review", "resume", "fork"].contains(&a.as_str()));
-                c.args(sub);
-                c.args(codex_args(&private, &project, &sock, env.as_deref()));
-                c.args(&args[sub.map_or(0, |_| 1)..]);
-                c
-            }
+        let readonly = git_paths(&project);
+        let domains = if !hosted.held.is_empty() {
+            Some(allowed_domains(&hosted, grants))
+        } else if !grants.hosts.is_empty() {
+            // the network isn't narrowed here, but an unlisted host still needs approving per command
+            Some(grants.hosts.clone())
+        } else {
+            None
         };
+        let plan = Plan {
+            project: &project,
+            deny: &private,
+            readonly: &readonly,
+            broker_socket: &sock,
+            env: env.as_deref(),
+            held: &hosted.held,
+            allowed_domains: domains.as_deref(),
+            // local binding is more than listening: Claude Code's macOS profile then also lets
+            // commands connect to any port on this machine (a proxy there reaches any host) and
+            // accept connections from the network. So only for a tagged database, whose placeholder
+            // `pazz run` serves on a local port, or a `local-ports` grant (a dev server)
+            local_binding: hosted.db || grants.local_ports,
+            tls_compat: grants.tls_compat,
+            instructions: &instructions,
+            hook_command: &hook,
+            config_file: &settings,
+        };
+        let Launch { command: mut c, config } = agent.launch(&plan, args)?;
+        if let Some(config) = config {
+            store::write_private(&settings, &config)?;
+        }
         c.env("PAZZ_AGENT", "1");
         // a backend's credentials in this environment (a store token) stay out of the agent's
         for vt in vault::all()? {
             if let Some(b) = &vt.backend {
-                for e in crate::backend::private(b)?.1 {
+                for e in pazz_store_helper::private(&vt.name, b)?.1 {
                     c.env_remove(e);
                 }
             }
@@ -1048,9 +580,9 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         Ok(c)
     };
 
-    let mut protected = envs::protected(&vault::load()?);
+    let mut protected = envs::protected(&vault::load()?, Some(cx));
     protected.retain(|e| !allow_protected.contains(e));
-    eprintln!("[pazz] starting {} in its sandbox", kind.name());
+    eprintln!("[pazz] starting {} in its sandbox", agent.name());
     let main = vault::project_of(&project);
     eprintln!(
         "  project       {}  ({}scope {}, vault {})",
@@ -1060,8 +592,8 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
         } else {
             format!("worktree of {}, ", home_relative(&main))
         },
-        guard::clean(&scope),
-        vault::current().name
+        pazz_core::clean(&scope),
+        cx.vault.name
     );
     eprintln!("  agent can     find, use, create, store, tag and remove this project's secrets; never shown a value");
     if confirm {
@@ -1089,16 +621,16 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     if let Some(e) = &env {
         eprintln!("  default env   {e}");
     }
-    for h in &hosted {
+    for h in &hosted.held {
         eprintln!("  masked        ${} → {}", h.var, h.hosts.join(", "));
     }
-    if !hosted.is_empty() {
+    if !hosted.held.is_empty() {
         eprintln!(
             "  network       only {}; other sites are blocked",
             allowed_domains(&hosted, &grants).join(", ")
         );
     }
-    if hosted.is_empty() && !grants.hosts.is_empty() {
+    if hosted.held.is_empty() && !grants.hosts.is_empty() {
         eprintln!("  allowed       reach {} (pazz allow ls)", grants.hosts.join(", "));
     }
     if grants.tls_compat {
@@ -1118,7 +650,9 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             files.join(", ")
         );
     }
-    if kind == Kind::Claude {
+    // pazz denies only its own paths, so in Claude Code's sandbox an agent can read any of these
+    // that exist
+    if agent.name() == "claude" {
         let readable = readable_credentials();
         if !readable.is_empty() {
             eprintln!(
@@ -1138,27 +672,11 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
     eprintln!("  log           {}", home_relative(&log));
 
     let mut grants = grants;
-    let mut args = args.to_vec();
     // `--continue` would pick the folder's latest conversation, which may be another session's:
     // a resume returns to this one by its id
-    let (rest, id) = conversation(&args);
-    let id = match id {
-        Some(Conversation::Id(id)) => Some(id),
-        Some(Conversation::Latest) => None,
-        None if kind == Kind::Claude => {
-            let id = new_session_id();
-            args.splice(0..0, ["--session-id".to_string(), id.clone()]);
-            Some(id)
-        }
-        None => None,
-    };
-    let resume = |rest: &[String]| -> Vec<String> {
-        let mut a = rest.to_vec();
-        match &id {
-            Some(id) => a.extend(["--resume".into(), id.clone()]),
-            None => a.push("--continue".into()),
-        }
-        a
+    let (mut args, conv) = match agent.pin(args) {
+        Some((args, conv)) => (args, Some(conv)),
+        None => (args.to_vec(), None),
     };
     let code = loop {
         let status = command(&grants, &args)?.spawn().and_then(|mut ch| {
@@ -1167,22 +685,25 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             ch.wait()
         });
         let code = status
-            .with_context(|| format!("could not start {} (is it installed and on PATH?)", kind.name()))?
+            .with_context(|| format!("could not start {} (is it installed and on PATH?)", agent.name()))?
             .code()
             .unwrap_or(1);
-        // a grant approved during the session only reaches the sandbox when Claude Code starts again;
+        // a grant approved during the session only reaches the sandbox when the agent starts again;
         // resuming here keeps the broker and the unlocked vault, so there is no passphrase to retype
-        if kind != Kind::Claude || args.iter().any(|a| a == "-p" || a == "--print") {
+        let Some(conv) = &conv else {
+            break code;
+        };
+        if agent.one_shot(&args) {
             break code;
         }
-        let now = grants::for_project(&vault::load()?, &main);
+        let now = grants::for_project(&grants::load()?, &main);
         let what = added(&grants, &now);
-        args = resume(&rest);
-        let again = format!("`pazz claude -- {}`", args[rest.len()..].join(" "));
-        // Claude Code's own exit line says `claude --resume`, which reopens the conversation
-        // outside the sandbox
+        args = agent.resume_args(conv);
+        let again = format!("`pazz {} -- {}`", agent.name(), args[conv.rest.len()..].join(" "));
+        // the agent's own exit line names its own resume, which reopens the conversation outside
+        // the sandbox
         if what.is_empty() {
-            if id.as_deref().is_none_or(saved) {
+            if conv.id.as_deref().is_none_or(|id| agent.saved(id)) {
                 eprintln!("[pazz] resume this conversation in the sandbox with {again}");
             }
             break code;
@@ -1191,8 +712,8 @@ pub fn run(kind: Kind, allow_env: &[String], allow_protected: &[String], confirm
             eprintln!("[pazz] grants changed; {again} resumes this conversation with them");
             break code;
         }
-        // the project's Claude settings may have changed during the session; a resume is a new start
-        check_claude_settings(&project, &private)?;
+        // the project's settings may have changed during the session; a resume is a new start
+        check_config(agent, agent, &project, &private)?;
         grants = now;
     };
     drop(session);

@@ -361,6 +361,31 @@ PAZZ_BROKER=$S pazz run -- sh -c 'case "$API_TOKEN" in pazz_*) echo "placeholder
 }
 
 #[test]
+fn signed_but_malformed_metadata_stops_a_release_instead_of_reading_as_untagged() {
+    let e = seeded();
+    // a signer (another pazz version, a teammate) vouched for metadata this pazz cannot parse
+    fs::write(
+        e.store().join("proj/app/api-token.meta"),
+        r#"{"hosts":"api.example.com"}"#,
+    )
+    .unwrap();
+    e.ok(&["trust", "resign", "--yes"], None);
+    assert!(e.fail(&["tag", "api-token", "kw"], None).contains("malformed"));
+    let (bin, out) = fake(
+        &e,
+        "codex",
+        r#"S=$(printf '%s\n' "$@" | sed -n 's/.*PAZZ_BROKER="\([^"]*\)".*/\1/p')
+PAZZ_BROKER=$S pazz run -- sh -c '[ "$API_TOKEN" = tok-real-123 ] && echo leaked' > $OUT/run 2>&1"#,
+    );
+    let r = launch(&e, &bin, &["codex"]);
+    let run = fs::read_to_string(out.join("run")).unwrap_or_default();
+    assert!(!run.contains("leaked") && run.contains("malformed"), "{run}");
+    let (bin, _) = fake(&e, "claude", "");
+    let r2 = launch(&e, &bin, &["claude", "-p", "hi"]);
+    assert!(!r2.ok && r2.err.contains("malformed"), "{} {}", r.err, r2.err);
+}
+
+#[test]
 fn launchers_are_for_humans_only() {
     let e = seeded();
     let (bin, _) = fake(&e, "claude", "");
@@ -1569,6 +1594,69 @@ fn grants_widen_the_sandbox_for_the_project_and_only_when_you_set_them() {
     e.fail(&["allow", "rm", "host", "api.github.com"], None);
 }
 
+fn config_file(e: &Env) -> PathBuf {
+    e.dir(if cfg!(target_os = "macos") {
+        "Library/Application Support/pazz/config.toml"
+    } else {
+        ".config/pazz/config.toml"
+    })
+}
+
+#[test]
+fn grants_expire_after_30_days_unless_you_say_otherwise() {
+    let e = seeded();
+    let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
+    e.ok(&["allow", "host", "api.github.com"], None);
+    e.ok(&["allow", "host", "uploads.github.com", "--days", "30"], None);
+    e.ok(&["allow", "tls-compat", "--forever"], None);
+    e.ok(&["allow", "local-ports", "--days", "1"], None);
+    e.fail(&["allow", "local-ports", "--days", "0"], None);
+    e.fail(&["allow", "local-ports", "--days", "3", "--forever"], None);
+    let list = e.ok(&["allow", "ls"], None);
+    let until = |what: &str| {
+        let l = list.lines().find(|l| l.contains(what)).unwrap();
+        l[l.find("until ").unwrap()..][6..16].to_string()
+    };
+    assert_eq!(until("api.github.com"), until("uploads.github.com"), "{list}");
+    assert!(until("local ports") < until("api.github.com"), "{list}");
+    assert!(
+        list.lines()
+            .any(|l| l.contains("no expiry") && l.contains("weaker network isolation")),
+        "{list}"
+    );
+
+    // an expired grant is not applied, `allow ls` says so, and granting it again renews it
+    let cfg = config_file(&e);
+    let body = read(cfg.clone());
+    let day = until("api.github.com");
+    fs::write(&cfg, body.replacen(&day, "2020-01-01", 1)).unwrap();
+    assert!(e.ok(&["allow", "ls"], None).contains("expired 2020-01-01"));
+    let (s, _) = settings_of(&e, &bin, &out);
+    let domains = s["sandbox"]["network"]["allowedDomains"].to_string();
+    assert!(
+        !domains.contains("api.github.com") && domains.contains("uploads.github.com"),
+        "{domains}"
+    );
+    e.ok(&["allow", "host", "api.github.com"], None);
+    let list = e.ok(&["allow", "ls"], None);
+    assert!(
+        !list.contains("expired") && list.matches("api.github.com").count() == 1,
+        "{list}"
+    );
+
+    // grants from before expiry existed get 30 days from the first run that sees them
+    let body = read(cfg.clone())
+        .lines()
+        .filter(|l| !l.starts_with("expires"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&cfg, body).unwrap();
+    let (s, _) = settings_of(&e, &bin, &out);
+    assert_eq!(s["sandbox"]["enableWeakerNetworkIsolation"], true);
+    let body = read(cfg.clone());
+    assert_eq!(body.matches(&format!("expires = \"{day}\"")).count(), 4, "{body}");
+}
+
 #[test]
 fn grants_refuse_hosts_too_wide_to_mean_anything_and_agents_cannot_set_them() {
     let e = seeded();
@@ -1598,6 +1686,7 @@ fn grants_refuse_hosts_too_wide_to_mean_anything_and_agents_cannot_set_them() {
         &["allow", "tls-compat"],
         &["allow", "local-ports"],
         &["allow", "rm", "tls-compat"],
+        &["allow", "tls-compat", "--forever"],
     ] {
         let o = e.raw_env(&e.dir("proj/app"), args, None, &[("CLAUDECODE", "1")]);
         assert!(!o.status.success(), "an agent must not grant itself: {args:?}");
@@ -1680,6 +1769,8 @@ exit 0"#,
         list.contains("reach api.github.com") && list.contains("weaker network isolation"),
         "{list}"
     );
+    // approved in a dialog: the default lifetime, never permanent
+    assert_eq!(list.matches("until ").count(), 2, "{list}");
 }
 
 #[test]

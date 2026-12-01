@@ -2,13 +2,13 @@ mod admin;
 mod agent;
 #[cfg(not(unix))]
 mod agent_container;
+mod agents;
 #[cfg(unix)]
 mod autosync;
-mod backend;
 mod broker;
 mod cli;
 mod container;
-mod crypto;
+mod ctx;
 #[cfg(unix)]
 mod deploy;
 mod doctor;
@@ -18,13 +18,8 @@ mod grants;
 mod guard;
 #[cfg(unix)]
 mod launch;
-mod manifest;
 mod needs;
 mod ops;
-#[cfg(unix)]
-mod peer;
-mod pg;
-mod proxy;
 mod push;
 mod runner;
 mod scan;
@@ -33,9 +28,11 @@ mod settings;
 mod store;
 mod vault;
 
+use crate::ctx::Ctx;
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
 use cli::{AutosyncCmd, Cli, Cmd, DeployCmd, TrustCmd};
+use pazz_core::policy;
 use std::time::Duration;
 
 use crate::admin::init;
@@ -45,7 +42,6 @@ use crate::admin::select_for_init;
 use crate::admin::status;
 use crate::admin::sync;
 use crate::admin::vault_cmd;
-use crate::ops::describe;
 use crate::ops::edit;
 use crate::ops::generate;
 use crate::ops::insert;
@@ -74,6 +70,14 @@ fn run() -> Result<()> {
     if matches!(cli.cmd, Some(Cmd::Hook)) {
         return guard::hook();
     }
+    let command = policy::command(cli.cmd.as_ref().map_or("ls", Cmd::policy_name)).expect("every command has a row");
+    // inside a broker's boundary `claude` and `codex` start the agent without a sandbox of their own:
+    // there is nothing for a person to set up
+    let in_boundary =
+        std::env::var_os("PAZZ_BROKER").is_some() && matches!(cli.cmd, Some(Cmd::Claude { .. } | Cmd::Codex { .. }));
+    if !in_boundary {
+        policy::gate(ctx::caller(), command)?;
+    }
     // settings live in the project, not a vault: the same with or without a broker. They are written
     // for an environment only when --env is given, not for the directory's or session's default
     let env_given = std::env::args().any(|a| a == "--env" || a.starts_with("--env="));
@@ -86,7 +90,7 @@ fn run() -> Result<()> {
             let env = if std::env::var_os("PAZZ_BROKER").is_some() {
                 cli.environment.clone().filter(|e| e != "none")
             } else {
-                envs::select(cli.environment.as_deref(), &vault::project_of(&vault::cwd()?))?
+                envs::select(None, cli.environment.as_deref(), &vault::project_of(&vault::cwd()?))?
             };
             return settings::list(env.as_deref());
         }
@@ -95,10 +99,16 @@ fn run() -> Result<()> {
     // the relay runs inside a container, and deployments run on machines, without a vault config
     #[cfg(unix)]
     match &cli.cmd {
-        Some(Cmd::Relay { socket }) => return container::relay(socket.clone()),
+        Some(Cmd::Relay { socket }) => return pazz_sandbox_container::relay(socket.clone()),
         Some(Cmd::Deploy {
-            cmd: DeployCmd::Serve { socket, users, refresh },
-        }) => return deploy::serve(socket, users, *refresh),
+            cmd:
+                DeployCmd::Serve {
+                    socket,
+                    users,
+                    refresh,
+                    allow_expired,
+                },
+        }) => return deploy::serve(socket, users, *refresh, *allow_expired),
         Some(Cmd::Deploy {
             cmd: DeployCmd::Run { cmd },
         }) => return deploy::run(cmd),
@@ -107,8 +117,18 @@ fn run() -> Result<()> {
     // the agent's own OS account has no vaults: everything goes through the user's broker
     #[cfg(unix)]
     if let Some(sock) = std::env::var_os("PAZZ_BROKER") {
+        // what a broker takes is the policy table's; anything else has no way through one
+        let refused = || {
+            anyhow::anyhow!(
+                "with PAZZ_BROKER set, pazz can {}; values are never shown",
+                policy::broker_commands()
+            )
+        };
+        if command.broker.is_none() {
+            return Err(refused());
+        }
         let sock = std::path::PathBuf::from(sock);
-        let req = |op: &str| broker::Req {
+        let req = |op: &str| pazz_core::Req {
             op: op.into(),
             env: cli.environment.clone(),
             ..Default::default()
@@ -120,7 +140,7 @@ fn run() -> Result<()> {
             Some(Cmd::Ls { .. }) | None => broker::client(&sock, req("ls")),
             Some(Cmd::Env { cmd: cli::EnvCmd::Ls }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     env: cli.environment.clone(),
                     ..req("envs")
                 },
@@ -128,7 +148,7 @@ fn run() -> Result<()> {
             Some(Cmd::Needs) => needs::report(
                 &broker::call(
                     &sock,
-                    &broker::Req {
+                    pazz_core::Req {
                         cwd: std::env::current_dir()?,
                         env: cli.environment.clone().filter(|e| e != "none"),
                         ..req("names")
@@ -138,12 +158,12 @@ fn run() -> Result<()> {
             ),
             Some(Cmd::Find { pattern }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name: pattern,
                     ..req("find")
                 },
             ),
-            Some(Cmd::Info { name }) => broker::client(&sock, broker::Req { name, ..req("info") }),
+            Some(Cmd::Info { name }) => broker::client(&sock, pazz_core::Req { name, ..req("info") }),
             Some(Cmd::Generate {
                 name,
                 length,
@@ -155,7 +175,7 @@ fn run() -> Result<()> {
                 ..
             }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     length,
                     no_symbols,
@@ -174,7 +194,7 @@ fn run() -> Result<()> {
                 description,
             }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     value: Some(ops::read_value(multiline, echo)?),
                     force,
@@ -194,7 +214,7 @@ fn run() -> Result<()> {
                 exposed: None,
             }) if hosts.is_empty() && reach.is_empty() => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     keywords,
                     description,
@@ -203,10 +223,10 @@ fn run() -> Result<()> {
             ),
             Some(Cmd::Rm {
                 name, recursive: false, ..
-            }) => broker::client(&sock, broker::Req { name, ..req("rm") }),
+            }) => broker::client(&sock, pazz_core::Req { name, ..req("rm") }),
             Some(Cmd::RequestAccess { grants, why }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     argv: grants,
                     description: why,
                     ..req("access")
@@ -219,7 +239,7 @@ fn run() -> Result<()> {
                 description,
             }) => broker::client(
                 &sock,
-                broker::Req {
+                pazz_core::Req {
                     name,
                     force,
                     keywords: keyword,
@@ -231,15 +251,13 @@ fn run() -> Result<()> {
                 dotenv::import_via(&sock, &default_env_file(files), force, dry_run)
             }
             // inside a container (or for an agent account): no sandbox to set up, the boundary is here
-            Some(Cmd::Claude { args, .. }) => launch::run_brokered(launch::Kind::Claude, &sock, &args),
-            Some(Cmd::Codex { args, .. }) => launch::run_brokered(launch::Kind::Codex, &sock, &args),
-            _ => anyhow::bail!(
-                "with PAZZ_BROKER set, pazz can run, ls, env ls, find, info, generate (not -i), insert, request, import, needs, set, unset, settings, tag (keywords and description only) and rm (single entries, not -r); values are never shown"
-            ),
+            Some(Cmd::Claude { args, .. }) => launch::run_brokered(&pazz_agent_claude::Claude, &sock, &args),
+            Some(Cmd::Codex { args, .. }) => launch::run_brokered(&pazz_agent_codex::Codex, &sock, &args),
+            _ => Err(refused()),
         };
     }
     let v = cli.vault.as_deref();
-    match &cli.cmd {
+    let selected = match &cli.cmd {
         Some(
             Cmd::Completions { .. }
             | Cmd::Vault { .. }
@@ -254,19 +272,26 @@ fn run() -> Result<()> {
             | Cmd::Broker { .. }
             | Cmd::Autosync { .. }
             | Cmd::Sync { all: true, .. },
-        ) => {}
-        Some(Cmd::Unlock { all: true, .. } | Cmd::Lock { all: true }) => {}
-        Some(Cmd::Init { .. }) => select_for_init(v)?,
+        ) => None,
+        Some(Cmd::Unlock { all: true, .. } | Cmd::Lock { all: true }) => None,
+        Some(Cmd::Init { .. }) => Some(Ctx::new(select_for_init(v)?, None)),
         // unlocking needs the passphrase and locking only reduces access, so neither needs the terminal guard
-        Some(Cmd::Unlock { .. } | Cmd::Lock { .. } | Cmd::Which { .. }) => vault::use_vault(vault::resolve(v, false)?),
+        Some(Cmd::Unlock { .. } | Cmd::Lock { .. } | Cmd::Which { .. }) => {
+            Some(Ctx::new(vault::resolve(v, false)?, None))
+        }
         _ => {
-            vault::use_vault(vault::resolve(v, true)?);
-            envs::set(envs::select(
+            let mut cx = Ctx::new(vault::resolve(v, true)?, None);
+            cx.env = envs::select(
+                Some(&cx),
                 cli.environment.as_deref(),
                 &vault::project_of(&vault::cwd()?),
-            )?);
+            )?;
+            cx.shared_chosen = cli.environment.as_deref() == Some("none");
+            Some(cx)
         }
-    }
+    };
+    // commands that select no vault never reach for one
+    let cx = || selected.as_ref().expect("vault not selected");
     // the git vault's own machinery has nothing to work on in a vault kept in another store
     let repo_only = match &cli.cmd {
         Some(Cmd::Init { .. }) => Some("init"),
@@ -278,34 +303,34 @@ fn run() -> Result<()> {
         _ => None,
     };
     if let Some(what) = repo_only {
-        backend::refuse(what)?;
+        store::refuse(cx(), what)?;
     }
     match cli.cmd {
-        None => ls(None),
+        None => ls(cx(), None),
         Some(Cmd::Init {
             remote,
             recipient,
             path,
             github,
             fingerprint,
-        }) => init(remote, recipient, path, github, fingerprint),
+        }) => init(cx(), remote, recipient, path, github, fingerprint),
         Some(Cmd::Unlock { ttl, all }) => {
             let ttl_d = parse_ttl(&ttl)?;
-            let targets = if all { vault::all()? } else { vec![vault::current()] };
+            let targets = if all { vault::all()? } else { vec![cx().vault.clone()] };
             for t in targets {
                 if t.backend.is_some() {
                     eprintln!("{}: its store handles sign-in; nothing to unlock", t.name);
                     continue;
                 }
-                vault::use_vault(t);
-                let id = store::load_identity()?;
-                agent::unlock(&id, ttl_d)?;
-                eprintln!("unlocked {} for {ttl}", vault::current().name);
+                let cx = &Ctx::new(t, None);
+                let id = store::load_identity(&cx.vault)?;
+                agent::unlock(&cx.vault, &id, ttl_d)?;
+                eprintln!("unlocked {} for {ttl}", cx.vault.name);
             }
             Ok(())
         }
         Some(Cmd::Lock { all }) => {
-            let targets = if all { vault::all()? } else { vec![vault::current()] };
+            let targets = if all { vault::all()? } else { vec![cx().vault.clone()] };
             for t in targets {
                 if t.backend.is_some() {
                     eprintln!(
@@ -314,23 +339,24 @@ fn run() -> Result<()> {
                     );
                     continue;
                 }
-                vault::use_vault(t);
-                let _ = agent::lock();
+                let _ = agent::lock(&Ctx::new(t, None).vault);
             }
             eprintln!("locked");
             Ok(())
         }
         Some(Cmd::Status) => status(),
-        Some(Cmd::Needs) => needs::report(
-            &runner::scope_entries(&store::scope_prefix(), "")?
-                .into_iter()
-                .map(|(k, _)| k)
-                .collect::<Vec<_>>(),
-        ),
-        Some(Cmd::Doctor) => doctor::doctor(),
+        Some(Cmd::Needs) => {
+            let scope = store::scope_prefix();
+            needs::report(
+                &runner::scope_entries(cx(), &scope, policy::floor(cx().caller, &scope, false))?
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect::<Vec<_>>(),
+            )
+        }
+        Some(Cmd::Doctor) => doctor::doctor(cx()),
         Some(Cmd::Vault { cmd }) => vault_cmd(cmd),
         Some(Cmd::Bind { vault: name, path }) => {
-            guard::require_human("bind")?;
             vault::by_name(&name)?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             let mut cfg = vault::load()?;
@@ -344,7 +370,6 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Unbind { path }) => {
-            guard::require_human("unbind")?;
             let p = path.unwrap_or(std::env::current_dir()?).canonicalize()?;
             let mut cfg = vault::load()?;
             cfg.bind.retain(|b| std::path::Path::new(&b.path) != p);
@@ -354,22 +379,23 @@ fn run() -> Result<()> {
             if scope {
                 println!("{}", store::scope_prefix());
             } else {
-                println!("{}", vault::current().name);
+                println!("{}", cx().vault.name);
             }
             Ok(())
         }
         Some(Cmd::Scope { cmd }) => scope_cmd(cmd),
         Some(Cmd::Env { cmd }) => admin::env_cmd(cmd),
-        Some(Cmd::Ls { path }) => ls(path),
-        Some(Cmd::Show { name }) => show(&name),
+        Some(Cmd::Ls { path }) => ls(cx(), path),
+        Some(Cmd::Show { name }) => show(cx(), &name),
         Some(Cmd::Find { pattern }) => {
-            manifest::load()?;
-            for s in store::all_secrets("")
+            store::manifest(cx())?;
+            let scope = store::scope_prefix();
+            for s in store::all_secrets(cx(), "")
                 .into_iter()
-                .filter(|s| !guard::agent_session() || store::is_visible(s))
-                .filter(|s| store::matches(s, &pattern))
+                .filter(|s| policy::reach(cx().caller, &scope, s))
+                .filter(|s| store::read_meta(cx(), s).matches(s, &pattern))
             {
-                println!("{}{}", guard::clean(&s), describe(&s));
+                println!("{}{}", pazz_core::clean(&s), store::read_meta(cx(), &s).describe());
             }
             Ok(())
         }
@@ -380,7 +406,7 @@ fn run() -> Result<()> {
             force,
             keyword,
             description,
-        }) => insert(&name, multiline, echo, force, &keyword, description),
+        }) => insert(cx(), &name, multiline, echo, force, &keyword, description),
         Some(Cmd::Tag {
             name,
             keywords,
@@ -390,10 +416,20 @@ fn run() -> Result<()> {
             reach,
             expires,
             exposed,
-        }) => tag(&name, &keywords, description, remove, &hosts, &reach, expires, exposed),
+        }) => tag(
+            cx(),
+            &name,
+            &keywords,
+            description,
+            remove,
+            &hosts,
+            &reach,
+            expires,
+            exposed,
+        ),
         Some(Cmd::Info { name }) => {
-            let p = scoped(store::resolve_any(&name)?)?;
-            println!("{}{}", guard::clean(&p), describe(&p));
+            let p = scoped(cx(), store::resolve_any(cx(), &name)?)?;
+            println!("{}{}", pazz_core::clean(&p), store::read_meta(cx(), &p).describe());
             // the same name in other environments, so an agent can see what exists without guessing
             let leaf = p.rsplit('/').next().unwrap_or(&p);
             let base = p
@@ -401,7 +437,7 @@ fn run() -> Result<()> {
                 .filter(|c| !c.starts_with('@'))
                 .collect::<Vec<_>>()
                 .join("/");
-            for other in store::all_secrets("").into_iter().filter(|o| {
+            for other in store::all_secrets(cx(), "").into_iter().filter(|o| {
                 *o != p
                     && o.ends_with(&format!("/{leaf}"))
                     && o.split('/')
@@ -410,11 +446,11 @@ fn run() -> Result<()> {
                         .join("/")
                         == base
             }) {
-                println!("  also: {}", guard::clean(&other));
+                println!("  also: {}", pazz_core::clean(&other));
             }
             Ok(())
         }
-        Some(Cmd::Import { files, force, dry_run }) => dotenv::import(&default_env_file(files), force, dry_run),
+        Some(Cmd::Import { files, force, dry_run }) => dotenv::import(cx(), &default_env_file(files), force, dry_run),
         Some(Cmd::Push {
             cmd:
                 cli::PushCmd::Github {
@@ -424,27 +460,27 @@ fn run() -> Result<()> {
                     dry_run,
                     yes,
                 },
-        }) => push::github(&names, repo.as_deref(), github_env.as_deref(), dry_run, yes),
+        }) => push::github(cx(), &names, repo.as_deref(), github_env.as_deref(), dry_run, yes),
         Some(Cmd::Request {
             name,
             force,
             keyword,
             description,
-        }) => ops::request(&name, force, &keyword, description),
+        }) => ops::request(cx(), &name, force, &keyword, description),
         Some(Cmd::Allow { cmd }) => grants::allow_cmd(cmd),
         Some(Cmd::RequestAccess { .. }) => {
             anyhow::bail!(
                 "`request-access` works inside `pazz claude`; outside it, run `pazz allow host NAME` or `pazz allow tls-compat`"
             )
         }
-        Some(Cmd::Scan { paths, staged, agents }) => scan::scan(scan::Opts { paths, staged, agents }),
-        Some(Cmd::History { name, restore: None }) => admin::history(&name),
+        Some(Cmd::Scan { paths, staged, agents }) => scan::scan(cx(), scan::Opts { paths, staged, agents }),
+        Some(Cmd::History { name, restore: None }) => admin::history(cx(), &name),
         Some(Cmd::History {
             name,
             restore: Some(commit),
-        }) => admin::restore(&name, &commit),
-        Some(Cmd::Log { lines }) => admin::log(lines),
-        Some(Cmd::Edit { name }) => edit(&name),
+        }) => admin::restore(cx(), &name, &commit),
+        Some(Cmd::Log { lines }) => admin::log(cx(), lines),
+        Some(Cmd::Edit { name }) => edit(cx(), &name),
         Some(Cmd::Generate {
             name,
             length,
@@ -455,6 +491,7 @@ fn run() -> Result<()> {
             keyword,
             description,
         }) => generate(
+            cx(),
             &name,
             length.unwrap_or(25),
             no_symbols,
@@ -464,12 +501,12 @@ fn run() -> Result<()> {
             &keyword,
             description,
         ),
-        Some(Cmd::Rm { name, recursive, force }) => rm(&name, recursive, force),
-        Some(Cmd::Mv { from, to, force }) => transfer(&from, &to, true, force),
-        Some(Cmd::Cp { from, to, force }) => transfer(&from, &to, false, force),
+        Some(Cmd::Rm { name, recursive, force }) => rm(cx(), &name, recursive, force),
+        Some(Cmd::Mv { from, to, force }) => transfer(cx(), &from, &to, true, force),
+        Some(Cmd::Cp { from, to, force }) => transfer(cx(), &from, &to, false, force),
         Some(Cmd::Git { args }) => {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            if !store::git(&a)? {
+            if !store::git(&cx().age, &a)? {
                 std::process::exit(1);
             }
             Ok(())
@@ -492,7 +529,7 @@ fn run() -> Result<()> {
                     anyhow::bail!("--prefer needs you");
                 }
             }
-            sync(all, prefer)
+            sync(selected.as_ref(), all, prefer)
         }
         #[cfg(unix)]
         Some(Cmd::Autosync { cmd }) => match cmd {
@@ -502,13 +539,13 @@ fn run() -> Result<()> {
         },
         #[cfg(not(unix))]
         Some(Cmd::Autosync { .. }) => anyhow::bail!("autosync needs macOS or Linux"),
-        Some(Cmd::Trust { cmd: None, yes }) => admin::trust(yes),
+        Some(Cmd::Trust { cmd: None, yes }) => admin::trust(cx(), yes),
         Some(Cmd::Trust {
             cmd: Some(TrustCmd::Fingerprint),
             ..
         }) => {
-            println!("{}", store::fingerprint());
-            if !store::pin_matches() {
+            println!("{}", store::fingerprint(&cx().age));
+            if !store::pin_matches(cx()) {
                 eprintln!("note: this differs from what you last trusted here; see `pazz trust`");
             }
             Ok(())
@@ -516,18 +553,22 @@ fn run() -> Result<()> {
         Some(Cmd::Trust {
             cmd: Some(TrustCmd::Verify),
             ..
-        }) => admin::verify(),
+        }) => admin::verify(cx()),
         Some(Cmd::Trust {
             cmd: Some(TrustCmd::Resign { yes }),
             ..
-        }) => admin::resign(yes),
+        }) => admin::resign(cx(), yes),
+        Some(Cmd::Trust {
+            cmd: Some(TrustCmd::Window { days }),
+            ..
+        }) => admin::window(cx(), days),
         Some(Cmd::Hook) => guard::hook(),
         Some(Cmd::Set { .. } | Cmd::Unset { .. } | Cmd::Settings) => unreachable!("handled before any vault is chosen"),
         Some(Cmd::AgentDocs { write, dir }) => {
             if write {
                 guard::write_agent_docs(&dir.unwrap_or(std::env::current_dir()?))
             } else {
-                print!("{}", guard::AGENT_DOC);
+                print!("{}", guard::agent_doc());
                 Ok(())
             }
         }
@@ -550,9 +591,9 @@ fn run() -> Result<()> {
             users,
             allow,
             confirm: match (confirm, confirm_dialog) {
-                (_, true) => broker::Confirm::Dialog,
-                (true, _) => broker::Confirm::Terminal,
-                _ => broker::Confirm::Off,
+                (_, true) => pazz_broker::Confirm::Dialog,
+                (true, _) => pazz_broker::Confirm::Terminal,
+                _ => pazz_broker::Confirm::Off,
             },
             allow_protected,
             include_parents,
@@ -569,14 +610,28 @@ fn run() -> Result<()> {
             allow_protected,
             confirm,
             args,
-        }) => launch::run(launch::Kind::Claude, &allow_env, &allow_protected, confirm, &args),
+        }) => launch::run(
+            cx(),
+            &pazz_agent_claude::Claude,
+            &allow_env,
+            &allow_protected,
+            confirm,
+            &args,
+        ),
         #[cfg(unix)]
         Some(Cmd::Codex {
             allow_env,
             allow_protected,
             confirm,
             args,
-        }) => launch::run(launch::Kind::Codex, &allow_env, &allow_protected, confirm, &args),
+        }) => launch::run(
+            cx(),
+            &pazz_agent_codex::Codex,
+            &allow_env,
+            &allow_protected,
+            confirm,
+            &args,
+        ),
         // Windows has no sandbox for an agent: it runs in a container that mounts only the project
         #[cfg(not(unix))]
         Some(Cmd::Claude {
@@ -585,7 +640,8 @@ fn run() -> Result<()> {
             confirm,
             args,
         }) => agent_container::run(
-            agent_container::Tool::Claude,
+            cx(),
+            &pazz_agent_claude::Claude,
             &allow_env,
             &allow_protected,
             confirm,
@@ -598,7 +654,8 @@ fn run() -> Result<()> {
             confirm,
             args,
         }) => agent_container::run(
-            agent_container::Tool::Codex,
+            cx(),
+            &pazz_agent_codex::Codex,
             &allow_env,
             &allow_protected,
             confirm,
@@ -612,35 +669,37 @@ fn run() -> Result<()> {
             confirm,
             allow_protected,
             lock_on_exit,
-        }) => container::connect(container::Options {
-            name,
-            allow_env,
-            wait,
-            background,
-            confirm,
-            allow_protected,
-            lock_on_exit,
-        }),
+        }) => container::connect(
+            cx(),
+            container::Options {
+                name,
+                allow_env,
+                wait,
+                background,
+                confirm,
+                allow_protected,
+                lock_on_exit,
+            },
+        ),
         Some(Cmd::Relay { .. }) => anyhow::bail!("the relay runs only inside a Linux container"),
         #[cfg(unix)]
         Some(Cmd::Deploy { cmd }) => match cmd {
-            DeployCmd::Add { name, path, out, days } => deploy::add(&name, &path, out, days),
-            DeployCmd::Ls => deploy::ls(),
-            DeployCmd::Rm { name } => deploy::rm(&name),
+            DeployCmd::Add { name, path, out, days } => deploy::add(cx(), &name, &path, out, days),
+            DeployCmd::Ls => deploy::ls(cx()),
+            DeployCmd::Rm { name } => deploy::rm(cx(), &name),
             DeployCmd::Serve { .. } | DeployCmd::Run { .. } => unreachable!("handled before vault selection"),
         },
         #[cfg(not(unix))]
         Some(Cmd::Deploy { .. }) => anyhow::bail!("deployments need Linux or macOS"),
         #[cfg(not(unix))]
         Some(Cmd::Broker { .. }) => anyhow::bail!("the broker is only available on macOS and Linux"),
-        Some(Cmd::Run { no_mask, only, cmd }) => run_with_secrets(&cmd, !no_mask, &only),
+        Some(Cmd::Run { no_mask, only, cmd }) => run_with_secrets(cx(), &cmd, !no_mask, &only),
         Some(Cmd::Completions { shell }) => {
             clap_complete::generate(shell, &mut Cli::command(), "pazz", &mut std::io::stdout());
             Ok(())
         }
         Some(Cmd::AgentServe { ttl, vault: name }) => {
-            vault::use_vault(vault::by_name(&name)?);
-            agent::serve(Duration::from_secs(ttl))
+            agent::serve(Ctx::new(vault::by_name(&name)?, None), Duration::from_secs(ttl))
         }
     }
 }

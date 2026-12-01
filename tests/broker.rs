@@ -654,6 +654,51 @@ curl -s -m 10 --cacert "$SSL_CERT_FILE" -H "Authorization: Bearer $B_KEY" https:
 
 /// A Postgres client's login, enough to see what pazz's port answers: the reply's first message
 /// type and text.
+#[test]
+fn listing_what_a_session_needs_decrypts_nothing() {
+    let e = Env::ready();
+    e.ok(&["insert", "api-key"], Some("sk-live-real-value"));
+    e.ok(&["tag", "api-key", "--host", "api.example.com"], None);
+    e.ok(&["insert", "db-url"], Some("postgres://app:pw@db.example.com/app"));
+    e.ok(&["tag", "db-url", "--host", "db.example.com"], None);
+    std::fs::write(
+        e.dir("proj/app/pazz.toml"),
+        "[needs]\napi-key = \"api\"\ndb-url = \"database\"\n",
+    )
+    .unwrap();
+    let b = Broker::start_with(&e, &me(), &[&e.dir("proj/app")], &["--held", "proj/app/api-key"]);
+    // a locked vault still lists names; decrypting anything would fail
+    e.ok(&["lock"], None);
+    wait_for(|| e.ok(&["status"], None).trim() == "locked");
+    let r = agent(&e, &b, &e.dir("proj/app"), &["needs"]);
+    let line = |v: &str| r.out.lines().find(|l| l.contains(v)).unwrap_or_default().to_string();
+    // the database comes from the broker; the API key from Claude Code's own environment
+    assert!(line("DB_URL").contains("ok"), "{}{}", r.out, r.err);
+    assert!(line("API_KEY").contains("MISSING"), "{}{}", r.out, r.err);
+}
+
+#[test]
+fn a_vaults_own_protected_environment_is_refused_when_no_vault_was_chosen_at_start() {
+    let e = Env::new();
+    for v in ["personal", "work"] {
+        e.ok(&["init", "--vault", v], Some(&format!("{PASS}\n{PASS}\n")));
+        e.ok(&["--vault", v, "unlock", "--ttl", "5m"], Some(&format!("{PASS}\n")));
+    }
+    e.ok(&["bind", "work", e.dir("proj").to_str().unwrap()], None);
+    e.ok(&["env", "protect", "staging", "--team"], None);
+    e.ok(&["--env", "staging", "insert", "db-url"], Some("staging-db"));
+    // started in $HOME, bound to neither vault: only this machine's list was known
+    let b = Broker::start_with(&e, &me(), &[&e.dir("proj/app")], &["--allow-env", "staging"]);
+    let r = agent(
+        &e,
+        &b,
+        &e.dir("proj/app"),
+        &["--env", "staging", "run", "--no-mask", "--", "sh", "-c", "echo $DB_URL"],
+    );
+    assert!(!r.out.contains("staging-db"), "{}", r.out);
+    assert!(!r.ok && r.err.contains("protected"), "{}", r.err);
+}
+
 fn pg_login(port: u16, token: &str) -> String {
     use std::io::{Read, Write};
     let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -730,4 +775,64 @@ fn a_database_placeholder_logs_in_only_at_its_tagged_host() {
         !log.contains("db-pw-real") && !log.contains("sk-live-real-value"),
         "{log}"
     );
+}
+
+#[test]
+fn a_reply_larger_than_clients_read_is_refused_by_the_broker() {
+    let e = seeded();
+    // each under Linux's 128 KiB limit for one environment variable
+    let big = "x".repeat(120 << 10);
+    for i in 0..9 {
+        e.ok(&["insert", &format!("big-{i}")], Some(&big));
+    }
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let app = e.dir("proj/app");
+    let r = agent(&e, &b, &app, &["run", "--", "true"]);
+    assert!(!r.ok && r.err.contains("too large"), "{}", r.err);
+    let r = agent(&e, &b, &app, &["run", "--only", "big-0", "--", "true"]);
+    assert!(r.ok, "{}", r.err);
+}
+
+#[test]
+fn a_placeholder_works_only_through_the_run_it_was_issued_to() {
+    let e = seeded();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let url = format!("postgres://app:db-pw-real@127.0.0.1:{port}/app?sslmode=disable");
+    e.ok(&["insert", "good-db"], Some(&url));
+    e.ok(&["tag", "good-db", "--host", "127.0.0.1"], None);
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let app = e.dir("proj/app");
+    let (first, second) = (e.home.join("first"), e.home.join("second"));
+    // (token, local port) of a run kept open
+    let held = |f: &Path| {
+        wait_for(|| std::fs::read_to_string(f).is_ok_and(|t| t.ends_with('\n')));
+        let t = std::fs::read_to_string(f).unwrap();
+        let (token, after) = t
+            .trim()
+            .strip_prefix("postgres://pazz:")
+            .unwrap()
+            .split_once("@127.0.0.1:")
+            .unwrap();
+        let port: u16 = after.split('/').next().unwrap().parse().unwrap();
+        (token.to_string(), port)
+    };
+    std::thread::scope(|s| {
+        for f in [&first, &second] {
+            let script = format!("echo \"$GOOD_DB\" > {}; sleep 8", f.display());
+            let (e, b, app) = (&e, &b, &app);
+            s.spawn(move || agent(e, b, app, &["run", "--", "sh", "-c", &script]));
+        }
+        let (theirs, _) = held(&first);
+        let (mine, local) = held(&second);
+        server.set_nonblocking(true).unwrap();
+        // another run's live token, through this run's port: refused before any connection
+        let r = pg_login(local, &theirs);
+        assert!(r.contains("no placeholder from this session"), "{r}");
+        assert!(server.accept().is_err(), "nothing reached the database");
+        server.set_nonblocking(false).unwrap();
+        let got = s.spawn(move || server.accept().is_ok());
+        let _ = pg_login(local, &mine);
+        assert!(got.join().unwrap(), "its own token still works");
+    });
 }

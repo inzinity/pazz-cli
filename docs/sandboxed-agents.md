@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > Sandboxed sessions narrow what an agent can reach. They don't make agents trustworthy. Read [Use with care](../README.md#use-with-care) first.
 
-Not sure you need a sandbox? [Two ways to run an agent](../README.md#two-ways-to-run-an-agent) compares plain and sandboxed sessions.
+Not sure you need a sandbox? [Two ways to run an agent](usage.md#two-ways-to-run-an-agent) compares plain and sandboxed sessions.
 
 Related:
 - [architecture.md](architecture.md): how these sessions fit into the rest of pazz.
@@ -159,9 +159,12 @@ Some tools can't work inside the defaults: once a secret is host-tagged, the age
 pazz allow host api.github.com        # reachable when tagged secrets limit the network
 pazz allow tls-compat                 # Claude Code's weaker network isolation, so `gh` can verify TLS
 pazz allow local-ports                # a dev server can listen (it fails with EPERM otherwise)
-pazz allow ls                         # what is allowed, for which directory
+pazz allow host api.github.com --days 7   # another lifetime; --forever never expires
+pazz allow ls                         # what is allowed, for which directory, until when
 pazz allow rm host api.github.com     # take one back
 ```
+
+Grants expire after 30 days unless you give `--days N` or `--forever`; granting one again sets its lifetime anew. An expired grant is simply not applied: when a session needs it again, the agent asks with `request-access` as below. Grants made before pazz had expiry get 30 days from the first run of a version that has it. Grants approved in a dialog always get 30 days; only you set another lifetime.
 
 Grants cover the project (and its worktrees) or, with `--path DIR`, everything below DIR, so one grant can cover a whole group of projects. They live in your config, not in the project: a cloned repo can't grant itself anything, and an agent can't run `pazz allow`. Hosts are public names or `*.example.com`; `*`, `*.com`, `*.co.uk`, shared hosting domains such as `*.vercel.app`, `localhost`, local names and IP addresses are refused. The banner shows what a session got.
 
@@ -290,12 +293,12 @@ pazz broker --for "$(id -u)" --allow ~/Projects/myapp --socket ~/.pazz-run/myapp
 # in another terminal
 cd ~/Projects/myapp
 nono run --allow-cwd --allow-unix-socket "$HOME/.pazz-run/myapp.sock" -- \
-  env PAZZ_BROKER="$HOME/.pazz-run/myapp.sock" claude
+  env PAZZ_BROKER="$HOME/.pazz-run/myapp.sock" pazz claude
 ```
 
-Use nono's own profile for the agent (`nono pull`) so the agent can reach its config; the socket is the only thing pazz needs.
+Use nono's own profile for the agent (`nono pull`) so the agent can reach its config; the socket is the only thing pazz needs. With `PAZZ_BROKER` set, `pazz claude` / `pazz codex` set up no sandbox of their own: they start the agent with pazz's hook, its instructions and pre-approved `pazz` commands, nothing written into the project. A plain `claude` works too, without them.
 
-Inside, `pazz run`, `ls`, `find` and the rest work as in a `pazz claude` session, and host-tagged secrets are placeholders through pazz's proxy. The vault and pazz's config stay out of reach as long as the sandbox doesn't grant them; verified with nono 0.82 on macOS, where reading the vault fails with `Operation not permitted`. pazz's own launchers (`pazz claude`, `pazz codex`) remain the tested path: they also set up the agent's tool rules and hooks.
+Inside, `pazz run`, `ls`, `find` and the rest work as in a `pazz claude` session, and host-tagged secrets are placeholders through pazz's proxy. The vault and pazz's config stay out of reach as long as the sandbox doesn't grant them; verified with nono 0.82 on macOS, where reading the vault fails with `Operation not permitted`. pazz's own launchers without a broker remain the tested path for the sandbox itself.
 
 ### With or without nono
 
@@ -309,7 +312,7 @@ Both keep the vault, the key and pazz's config out of the agent's reach, and bot
 | File reads | Allowed except a deny list; with Claude Code, credential files in your home folder stayed readable in a test (see [How the pieces fit](#how-the-pieces-fit)) | Denied except what you grant |
 | Network rules | The agent's domain allow-list | Per tool, down to API method and path |
 | Other tools | Same sandbox for every command | A separate sandbox per tool, with its own files, network and credentials |
-| Extras from pazz | Tool rules, hooks and the prompt guard written for the session; Claude Code's own placeholder proxy; vault locked again when the session ends; broker bound to that session | Broker serves your account (not one session); `--confirm` approvals and `--allow-env` as usual |
+| Extras from pazz | Tool rules, hooks and the prompt guard written for the session; Claude Code's own placeholder proxy; vault locked again when the session ends; broker bound to that session | Hook, instructions and tool rules through `pazz claude` / `pazz codex`; broker serves your account (not one session); `--confirm` approvals and `--allow-env` as usual |
 | Extras from nono | | Signed skills and instructions, a tamper-evident audit log, file rollback |
 
 Use `pazz claude` or `pazz codex` for the simplest setup with Claude Code or Codex. Add nono when you want one sandbox policy across several agents and tools, finer network control, or an audit trail of what the agent did. For an agent without a sandbox of its own, use nono (or another sandbox) with `pazz broker`: without one, pazz's guards catch accidents and prompt injection but are not a boundary.

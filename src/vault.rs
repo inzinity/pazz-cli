@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 pub const DEFAULT: &str = "default";
 
@@ -14,7 +13,7 @@ pub struct Vault {
     pub identity: PathBuf,
     pub pubkey: PathBuf,
     /// Values live in another store, reached through this backend; `store` is then unused.
-    pub backend: Option<crate::backend::Backend>,
+    pub backend: Option<pazz_store_helper::Backend>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -40,10 +39,14 @@ pub struct Config {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Grant {
     pub path: String,
-    /// `host` or `tls-compat`
+    /// `host`, `tls-compat` or `local-ports`
     pub kind: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub value: String,
+    /// Last day it applies (`YYYY-MM-DD`), or `never`. Empty only in grants made before expiry
+    /// existed, until the first run that sees them dates them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expires: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -64,7 +67,7 @@ pub struct ScopeAlias {
 pub struct VaultCfg {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backend: Option<crate::backend::Backend>,
+    pub backend: Option<pazz_store_helper::Backend>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -73,9 +76,8 @@ pub struct Bind {
     pub vault: String,
 }
 
-static CURRENT: Mutex<Option<Vault>> = Mutex::new(None);
-
-pub fn use_vault(v: Vault) {
+/// Run whenever a vault is selected for a command or request (`Ctx::new`).
+pub(crate) fn prepare(v: &Vault) {
     // a vault in another store still keeps its sessions' settings and logs here, as a git vault does
     #[cfg(unix)]
     if v.backend.is_some()
@@ -85,8 +87,7 @@ pub fn use_vault(v: Vault) {
         let _ = create_private_dir(d);
     }
     #[cfg(unix)]
-    private_dirs(&v);
-    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    private_dirs(v);
 }
 
 /// `create_dir_all`, with every directory it creates 0700 from the start.
@@ -125,15 +126,6 @@ fn private_dirs(v: &Vault) {
     }
 }
 
-/// The selected vault, if a command has selected one yet.
-pub fn selected() -> Option<Vault> {
-    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-pub fn current() -> Vault {
-    CURRENT.lock().unwrap().clone().expect("vault not selected")
-}
-
 pub(crate) fn config_root() -> PathBuf {
     dirs::config_dir().unwrap().join("pazz")
 }
@@ -156,20 +148,7 @@ pub fn expand(p: &str) -> PathBuf {
 }
 
 pub fn validate_name(n: &str) -> Result<()> {
-    check_name(n, "vault", 32)
-}
-
-/// Names of vaults, environments and deployments: lowercase letters, digits, - and _.
-pub fn check_name(n: &str, what: &str, max: usize) -> Result<()> {
-    if n.is_empty()
-        || n.len() > max
-        || !n
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-    {
-        bail!("{what} names are lowercase letters, digits, - and _ (max {max})");
-    }
-    Ok(())
+    pazz_core::check_word(n, "vault", 32)
 }
 
 pub fn load() -> Result<Config> {
@@ -338,7 +317,7 @@ pub fn resolve_at(explicit: Option<&str>, strict: bool, dir: &Path) -> Result<Va
     let name = match explicit {
         Some(v) => {
             if strict
-                && (!std::io::stdin().is_terminal() || crate::guard::agent_session())
+                && (!std::io::stdin().is_terminal() || crate::ctx::caller().is_agent())
                 && here.as_deref() != Some(v)
             {
                 bail!(

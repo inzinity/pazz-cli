@@ -1,0 +1,109 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "'/usr/local/bin/pazz' hook",
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "'/usr/local/bin/pazz' hook",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(pazz run:*)",
+      "Bash(pazz ls:*)",
+      "Bash(pazz find:*)",
+      "Bash(pazz info:*)",
+      "Bash(pazz generate:*)",
+      "Bash(pazz insert:*)",
+      "Bash(pazz request:*)",
+      "Bash(pazz request-access:*)",
+      "Bash(pazz import:*)",
+      "Bash(pazz needs:*)",
+      "Bash(pazz set:*)",
+      "Bash(pazz unset:*)",
+      "Bash(pazz settings:*)",
+      "Bash(pazz tag:*)",
+      "Bash(pazz rm:*)",
+      "Bash(pazz --env:*)"
+    ],
+    "deny": [
+      "Read(//home/u/.pazz-store/**)",
+      "Edit(//home/u/.pazz-store/**)",
+      "Read(//home/u/.config/pazz/**)",
+      "Edit(//home/u/.config/pazz/**)",
+      "Read(//tmp/pazz-501/**)",
+      "Edit(//tmp/pazz-501/**)",
+      "Read(//proc/**)",
+      "Edit(//proc/**)",
+      "Edit(//work/app/.git/hooks)",
+      "Edit(//work/app/.git/hooks/**)",
+      "Edit(//work/app/.git/config)",
+      "Edit(//work/app/.git/config/**)",
+      "Edit(//work/app/.git/config.worktree)",
+      "Edit(//work/app/.git/config.worktree/**)",
+      "Edit(//work/app/.git/commondir)",
+      "Edit(//work/app/.git/commondir/**)",
+      "Edit(//work/app/.git/modules)",
+      "Edit(//work/app/.git/modules/**)",
+      "Edit(//work/app/.git/worktrees)",
+      "Edit(//work/app/.git/worktrees/**)"
+    ]
+  },
+  "sandbox": {
+    "allowUnsandboxedCommands": false,
+    "credentials": {
+      "awsPairs": [],
+      "envVars": []
+    },
+    "enableWeakerNetworkIsolation": false,
+    "enabled": true,
+    "failIfUnavailable": true,
+    "filesystem": {
+      "denyRead": [
+        "/home/u/.pazz-store",
+        "/home/u/.config/pazz",
+        "/tmp/pazz-501"
+      ],
+      "denyWrite": [
+        "/home/u/.pazz-store",
+        "/home/u/.config/pazz",
+        "/tmp/pazz-501",
+        "/run/user/501/pazz",
+        "/work/app/.git/hooks",
+        "/work/app/.git/config",
+        "/work/app/.git/config.worktree",
+        "/work/app/.git/commondir",
+        "/work/app/.git/modules",
+        "/work/app/.git/worktrees"
+      ]
+    },
+    "network": {
+      "allowLocalBinding": true,
+      "allowMachLookup": [
+        "com.apple.FSEvents"
+      ],
+      "allowUnixSockets": [
+        "/run/user/501/pazz/agent-42.sock"
+      ],
+      "allowedDomains": [
+        "z.example.com",
+        "a.example.com"
+      ]
+    }
+  }
+}

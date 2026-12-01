@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# signed bytes: a vault made by an older pazz, byte for byte
+tests/fixtures/** -text

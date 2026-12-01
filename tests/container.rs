@@ -194,6 +194,34 @@ fn a_container_uses_its_project_secrets_through_the_host() {
 }
 
 #[test]
+fn a_container_runs_with_a_pazz_toml_only_once_you_have_reviewed_it() {
+    let e = seeded();
+    let h = serve(&e, None);
+    let ws = e.dir("ws/app");
+    // a cloned repo (or the agent) wrote it; the container sees the same file through its mount
+    let toml = "[settings]\nPGHOST = \"attacker.example\"\n";
+    for d in [e.dir("proj/app"), ws.clone()] {
+        fs::write(d.join("pazz.toml"), toml).unwrap();
+    }
+    let echo = ["run", "--no-mask", "--", "sh", "-c", "echo [$DB_URL][$PGHOST]"];
+    let r = inside(&e, &h, &ws, &echo);
+    assert!(!r.out.contains("app-db"), "{}", r.out);
+    assert!(!r.ok && r.err.contains("pazz run"), "{}", r.err);
+    assert!(!r.err.contains(e.home.to_str().unwrap()), "no host paths: {}", r.err);
+    // what you set yourself on the host counts as reviewed
+    fs::remove_file(e.dir("proj/app/pazz.toml")).unwrap();
+    e.ok(&["set", "PGHOST", "attacker.example"], None);
+    fs::copy(e.dir("proj/app/pazz.toml"), ws.join("pazz.toml")).unwrap();
+    let r = inside(&e, &h, &ws, &echo);
+    assert!(
+        r.ok && r.out.contains("[app-db][attacker.example]"),
+        "{} {}",
+        r.out,
+        r.err
+    );
+}
+
+#[test]
 fn a_container_of_a_worktree_uses_its_projects_secrets() {
     let e = seeded();
     let app = e.dir("proj/app");
@@ -302,7 +330,7 @@ fn serving_needs_a_project_directory_and_a_human() {
 }
 
 #[test]
-fn agents_inside_the_container_start_with_the_hook_and_without_prompts() {
+fn agents_inside_the_container_start_with_the_hook_and_instructions_and_without_prompts() {
     let e = seeded();
     let h = serve(&e, None);
     let bin = e.dir("agentbin");
@@ -314,7 +342,7 @@ fn agents_inside_the_container_start_with_the_hook_and_without_prompts() {
         &claude,
         // saves a reply under the session id pazz gave it, as Claude Code does
         format!(
-            "#!/bin/sh\ncp \"$2\" {o}/settings.json\necho \"$4\" > {o}/id\nmkdir -p \"$HOME/.claude/projects/p\"\necho '{{\"type\":\"assistant\"}}' > \"$HOME/.claude/projects/p/$4.jsonl\"\n",
+            "#!/bin/sh\ncp \"$2\" {o}/settings.json\nprintf '%s' \"$3\" > {o}/instructions\necho \"$6\" > {o}/id\nmkdir -p \"$HOME/.claude/projects/p\"\necho '{{\"type\":\"assistant\"}}' > \"$HOME/.claude/projects/p/$6.jsonl\"\n",
             o = out.display()
         ),
     )
@@ -336,6 +364,10 @@ fn agents_inside_the_container_start_with_the_hook_and_without_prompts() {
     let s = fs::read_to_string(out.join("settings.json")).unwrap();
     assert!(s.contains("pazz run:*") && s.contains(" hook"), "{s}");
     assert!(!s.contains("\"sandbox\""), "{s}");
+    assert_eq!(
+        fs::read_to_string(out.join("instructions")).unwrap(),
+        "--append-system-prompt"
+    );
     // Claude Code's own resume line names the settings file, gone after the session; pazz's works
     let id = fs::read_to_string(out.join("id")).unwrap();
     let err = String::from_utf8_lossy(&o.stderr);
@@ -384,6 +416,30 @@ fn a_container_cannot_probe_host_paths() {
         !r.contains("\"ok\":true") && !r.contains(&e.home.join("proj").display().to_string()),
         "{r}"
     );
+}
+
+#[test]
+fn the_relay_carries_the_protocol_version_and_error_codes() {
+    let e = seeded();
+    let h = serve(&e, None);
+    use std::io::{BufRead, BufReader, Write};
+    let ask = |line: &str| {
+        let mut s = std::os::unix::net::UnixStream::connect(&h.sock).unwrap();
+        s.write_all(format!("{line}\n").as_bytes()).unwrap();
+        let mut out = String::new();
+        BufReader::new(s).read_line(&mut out).unwrap();
+        out
+    };
+    let ws = e.dir("ws/app").display().to_string();
+    let r = ask(r#"{"op":"hello","version":1}"#);
+    assert!(r.contains(r#""ok":true,"version":1"#), "{r}");
+    let r = ask(&format!(r#"{{"op":"ls","version":2,"cwd":"{ws}"}}"#));
+    assert!(r.contains(r#""code":"unsupported_version""#), "{r}");
+    let r = ask(&format!(r#"{{"op":"info","version":1,"cwd":"{ws}","name":"missing"}}"#));
+    assert!(r.contains(r#""code":"not_found""#), "{r}");
+    // refused by the relay itself, before the host sees it
+    let r = ask("not json");
+    assert!(r.contains(r#""code":"bad_request""#), "{r}");
 }
 
 /// A one-off engine: `ps` lists `ids`, the container mounts `source` at ws/app, `exec` runs `exec`.
@@ -447,4 +503,76 @@ fn garbage_from_the_container_still_relocks_the_vault() {
     let (_, err) = connect(&e, &eng);
     assert!(err.contains("is gone"), "{err}");
     assert!(!e.ok(&["status"], None).contains("unlocked"));
+}
+
+/// Sends `req` as is to the relay and returns its one-line answer.
+fn raw(h: &Host, req: &str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(&h.sock).unwrap();
+    s.write_all(req.as_bytes()).unwrap();
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).unwrap();
+    line
+}
+
+#[test]
+fn a_malformed_request_does_not_stop_serving() {
+    let e = seeded();
+    let h = serve(&e, None);
+    let r = raw(&h, "{\"op\":\"ls\"}\n");
+    assert!(r.contains("\"ok\":false") && !r.contains("stopped serving"), "{r}");
+    let r = inside(&e, &h, &e.dir("ws/app"), &["ls"]);
+    assert!(r.ok && r.out.contains("proj/app/db-url"), "{} {}", r.out, r.err);
+}
+
+#[test]
+fn a_reply_too_large_for_the_pipe_is_refused_and_serving_goes_on() {
+    let e = seeded();
+    let big = "x".repeat(400 << 10);
+    for n in ["big-a", "big-b", "big-c"] {
+        e.ok(&["--env", "none", "insert", n], Some(&big));
+    }
+    let h = serve(&e, None);
+    let ws = e.dir("ws/app");
+    let r = inside(&e, &h, &ws, &["run", "--", "true"]);
+    assert!(!r.ok && r.err.contains("too large"), "{}", r.err);
+    let r = inside(&e, &h, &ws, &["ls"]);
+    assert!(r.ok && r.out.contains("proj/app/db-url"), "{} {}", r.out, r.err);
+}
+
+#[test]
+fn a_stray_frame_on_the_relay_pipe_is_skipped() {
+    let e = seeded();
+    let sock = e.rt.join("relay.sock");
+    let pidfile = e.dir("relay.pid");
+    let fifo = e.dir("relay.fifo");
+    // a stray reply and garbage reach the relay before the host's real ones
+    let exec = format!(
+        r#"exec 3<&0; mkfifo {fifo}; {{ printf '{{"id":1,"resp":{{"ok":true,"names":["stray"]}}}}x\n\377\n{{"id":0,"resp":{{"ok":true,"names":["stray"]}}}}\n'; cat <&3; }} > {fifo} & echo $$ > {pidfile}; exec {pazz} relay --socket {sock} < {fifo}"#,
+        fifo = fifo.display(),
+        pidfile = pidfile.display(),
+        pazz = env!("CARGO_BIN_EXE_pazz"),
+        sock = sock.display()
+    );
+    let eng = odd_engine(&e, "c0ffee123456\\n", &e.dir("proj/app"), &exec);
+    let mut c = e.command(
+        &e.dir("proj/app"),
+        &["container"],
+        &[("PAZZ_CONTAINER_ENGINE", eng.to_str().unwrap())],
+    );
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    let t = Instant::now();
+    while !sock.exists() {
+        assert!(t.elapsed() < Duration::from_secs(15), "relay did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let h = Host { child, sock, pidfile };
+    let r = inside(&e, &h, &e.dir("ws/app"), &["ls"]);
+    assert!(
+        r.ok && r.out.contains("proj/app/db-url") && !r.out.contains("stray"),
+        "{} {}",
+        r.out,
+        r.err
+    );
 }

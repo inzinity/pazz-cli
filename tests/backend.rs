@@ -32,7 +32,7 @@ fn team() -> Env {
         ],
         None,
     );
-    assert!(r.ok, "{}", r.err);
+    assert!(r.ok && r.err.contains("sees every value"), "{}", r.err);
     let proj = e.dir("proj");
     e.ok(&["bind", "team", proj.to_str().unwrap()], None);
     e
@@ -297,4 +297,45 @@ fn metadata_the_store_fails_to_give_is_never_written_back_empty() {
     let r = pz(&e, &["tag", "api-key", "stripe"], None, AGENT);
     assert!(!r.ok && r.err.contains("malformed"), "{}", r.err);
     assert_eq!(fs::read_to_string(&meta).unwrap(), bad);
+}
+
+#[test]
+fn a_store_cannot_send_a_tagged_secret_to_any_host() {
+    let e = team();
+    e.ok(&["insert", "api-key"], Some("sk-live"));
+    e.ok(&["tag", "api-key", "--host", "api.example.com"], None);
+    // whoever can write the store's metadata gets no more than `pazz tag --host` allows
+    for bad in [
+        r#"{"hosts":["*"]}"#,
+        r#"{"hosts":["api.example.com"],"reach":["*.com"]}"#,
+    ] {
+        fs::write(e.home.join("remote/proj/app/api-key.meta"), bad).unwrap();
+        let r = pz(&e, &["tag", "api-key", "kw"], None, &[]);
+        assert!(!r.ok && r.err.contains("not a hostname"), "{bad}: {}", r.err);
+    }
+}
+
+#[test]
+fn the_built_in_vault_client_keeps_every_metadata_field() {
+    let e = Env::new();
+    let (_stub, port) = kv_stub(&e);
+    fs::write(e.home.join(".vault-token"), "t").unwrap();
+    let addr = format!("addr=http://127.0.0.1:{port}");
+    e.ok(
+        &["vault", "add", "team", "--backend", "vault", "--backend-arg", &addr],
+        None,
+    );
+    e.ok(&["bind", "team", e.dir("proj").to_str().unwrap()], None);
+    e.ok(&["insert", "api-key"], Some("sk-live"));
+    e.ok(&["tag", "api-key", "--host", "api.example.com"], None);
+    // reach that another pazz, or a copy from a git vault, stored
+    let state = e.home.join("kv.json");
+    let mut s: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+    s["proj/app/api-key"]["cm"]["pazz_reach"] = "cdn.example.net".into();
+    fs::write(&state, s.to_string()).unwrap();
+    let before = e.ok(&["info", "api-key"], None);
+    e.ok(&["tag", "api-key", "kw"], None);
+    let s: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+    assert!(before.contains("(reaches cdn.example.net)"), "{before}");
+    assert_eq!(s["proj/app/api-key"]["cm"]["pazz_reach"], "cdn.example.net", "{s}");
 }

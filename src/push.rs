@@ -1,6 +1,7 @@
 //! `pazz push github`: copy this scope's secrets into a repository's GitHub Actions secrets. The
 //! vault stays the place a value is changed; this carries it to CI so a rotation is one command.
-use crate::{envs, guard, ops, runner, store};
+use crate::ctx::Ctx;
+use crate::{envs, ops, runner, store};
 use anyhow::{Context, Result, bail};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -18,7 +19,7 @@ fn secret_name_ok(name: &str) -> bool {
 /// A repository or environment name goes to `gh` as an argument, so it must not look like a flag.
 fn plain(s: &str, what: &str) -> Result<()> {
     if s.is_empty() || s.starts_with('-') || !s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) {
-        bail!("{what} {:?} is not a plain name", guard::clean(s));
+        bail!("{what} {:?} is not a plain name", pazz_core::clean(s));
     }
     Ok(())
 }
@@ -26,7 +27,7 @@ fn plain(s: &str, what: &str) -> Result<()> {
 fn repo_name(s: &str) -> Result<()> {
     plain(s, "repository")?;
     if s.matches('/').count() != 1 || s.starts_with('/') || s.ends_with('/') {
-        bail!("repository {:?} is not OWNER/REPO", guard::clean(s));
+        bail!("repository {:?} is not OWNER/REPO", pazz_core::clean(s));
     }
     Ok(())
 }
@@ -68,22 +69,28 @@ fn set_secret(name: &str, value: &str, repo: &str, environment: Option<&str>) ->
     Ok(())
 }
 
-pub fn github(only: &[String], repo: Option<&str>, environment: Option<&str>, dry_run: bool, yes: bool) -> Result<()> {
-    guard::require_human("push github")?;
+pub fn github(
+    cx: &Ctx,
+    only: &[String],
+    repo: Option<&str>,
+    environment: Option<&str>,
+    dry_run: bool,
+    yes: bool,
+) -> Result<()> {
     if let Some(e) = environment {
         plain(e, "GitHub environment")?;
         if e.contains('/') {
-            bail!("GitHub environment {:?} is not a plain name", guard::clean(e));
+            bail!("GitHub environment {:?} is not a plain name", pazz_core::clean(e));
         }
     }
-    let entries = runner::select(runner::scope_entries(&store::scope_prefix(), "")?, only)?;
+    let entries = pazz_core::select(runner::scope_entries(cx, &store::scope_prefix(), "")?, only)?;
     if entries.is_empty() {
         bail!("no secrets in this scope to push");
     }
     if let Some((k, _)) = entries.iter().find(|(k, _)| !secret_name_ok(k)) {
         bail!(
             "{} is not a name GitHub accepts for a secret (letters, digits and _, no leading digit, no GITHUB_ prefix); push the others by name",
-            guard::clean(k)
+            pazz_core::clean(k)
         );
     }
     let repo = match repo {
@@ -98,7 +105,7 @@ pub fn github(only: &[String], repo: Option<&str>, environment: Option<&str>, dr
         None => format!("{repo} (all environments)"),
     };
     // a repository-level secret feeds every GitHub environment that lacks its own
-    if environment.is_none() && envs::current().is_some_and(|e| envs::is_protected(&e)) {
+    if environment.is_none() && cx.env.as_deref().is_some_and(|e| envs::is_protected(Some(cx), e)) {
         eprintln!(
             "[pazz] these are protected-environment values going to a repository-level secret, which every GitHub environment can read; --github-env keeps them to one"
         );
@@ -113,10 +120,10 @@ pub fn github(only: &[String], repo: Option<&str>, environment: Option<&str>, dr
     if !yes && !ops::confirm(&format!("set {} secrets on {target}?", entries.len()))? {
         bail!("nothing pushed (confirm on a terminal, or pass --yes)");
     }
-    store::prefetch(&entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
+    store::prefetch(cx, &entries.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>())?;
     let mut done = 0;
     for (k, p) in &entries {
-        let Some(v) = runner::value_if_readable(p)? else {
+        let Some(v) = runner::value_if_readable(cx, p)? else {
             continue;
         };
         if let Err(e) = set_secret(k, &v, &repo, environment) {

@@ -2,7 +2,7 @@
 //! `[settings]` are plain values every `pazz run` gets (ports, URLs, flags), shared or per environment;
 //! `[needs]` names the secrets the project needs. Secrets never go here: a value that looks like one is
 //! refused when it is set and when it is loaded, so the file stays safe to commit.
-use crate::{envs, guard, runner};
+use crate::guard;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, value};
@@ -12,8 +12,11 @@ pub const FILE: &str = "pazz.toml";
 /// The nearest `pazz.toml` at or above this directory, within the project: the search stops at the
 /// git repository's root or $HOME. A file someone else owns (e.g. in a shared /tmp) is ignored.
 pub fn find() -> Option<PathBuf> {
+    find_from(std::env::current_dir().ok()?.canonicalize().ok()?)
+}
+
+fn find_from(mut dir: PathBuf) -> Option<PathBuf> {
     let home = dirs::home_dir().and_then(|h| h.canonicalize().ok());
-    let mut dir = std::env::current_dir().ok()?.canonicalize().ok()?;
     loop {
         let f = dir.join(FILE);
         if f.is_file() && owned_by_me(&f) {
@@ -70,9 +73,9 @@ pub fn read() -> Result<Option<DocumentMut>> {
 
 /// A setting is an environment variable: `PORT`, `APP_URL` (`app-url` is taken to mean `APP_URL`).
 fn check_name(name: &str) -> Result<String> {
-    let n = runner::env_name(name);
+    let n = pazz_core::env_name(name);
     if n.is_empty() || n.starts_with(|c: char| c.is_ascii_digit()) || !guard::env_allowed(&n) {
-        bail!("{:?} can't be a setting", guard::clean(name));
+        bail!("{:?} can't be a setting", pazz_core::clean(name));
     }
     Ok(n)
 }
@@ -179,7 +182,7 @@ fn for_env(doc: &DocumentMut, env: Option<&str>) -> Result<Vec<(String, String)>
     let mut put = |k: &str, v: &toml_edit::Value| -> Result<()> {
         let name = check_name(k)?;
         if name != k {
-            bail!("pazz.toml: write {} as {name}", guard::clean(k));
+            bail!("pazz.toml: write {} as {name}", pazz_core::clean(k));
         }
         let v = as_text(v).with_context(|| format!("pazz.toml: {name} must be a string, number or true/false"))?;
         if looks_secret(&v) && !is_forced(&name, &v) {
@@ -254,7 +257,7 @@ pub fn reviewed(cur: &Current) -> Result<()> {
         f.display()
     );
     for (k, v) in settings {
-        eprintln!("  {k}={}", guard::clean(v));
+        eprintln!("  {k}={}", pazz_core::clean(v));
     }
     if !crate::ops::confirm("Give these settings to the command?")? {
         bail!(
@@ -263,6 +266,23 @@ pub fn reviewed(cur: &Current) -> Result<()> {
         );
     }
     pin(d)
+}
+
+/// A container gets real values, tagged ones included, so its runs use a pazz.toml only once you
+/// have reviewed it with a direct run, as on this machine. Checked by the host for the container's
+/// directory `dir`; it can't ask, and names no host path, so a file it can't read counts as not
+/// reviewed and the direct run shows why.
+pub fn reviewed_at(dir: &Path, env: Option<&str>) -> Result<()> {
+    let Some(f) = find_from(dir.to_path_buf()) else {
+        return Ok(());
+    };
+    let ok = read_bytes(&f).and_then(|b| Ok(for_env(&parse(&f, &b)?, env)?.is_empty() || is_pinned(&digest(&f, &b))));
+    if ok.unwrap_or(false) {
+        return Ok(());
+    }
+    bail!(
+        "this project's {FILE} is new or has changed since you last ran with it; review it first: `pazz run -- true` in the project, in a terminal on the host"
+    )
 }
 
 fn pins() -> PathBuf {
@@ -323,7 +343,7 @@ fn append_line(p: &Path, line: &str) -> Result<()> {
 fn write_keeping_review(f: &Path, doc: &DocumentMut, was: bool) -> Result<()> {
     let text = doc.to_string();
     std::fs::write(f, &text)?;
-    if was && !guard::agent_session() {
+    if was && !crate::ctx::caller().is_agent() {
         pin(&digest(f, text.as_bytes()))?;
     }
     Ok(())
@@ -371,7 +391,6 @@ pub fn set(name: &str, v: &str, env: Option<&str>, force: bool) -> Result<()> {
                 name.to_ascii_lowercase().replace('_', "-")
             );
         }
-        guard::require_human("set --force")?;
         if !is_forced(&name, v) {
             append_line(&forced(), &forced_digest(&name, v))?;
         }
@@ -386,7 +405,7 @@ pub fn set(name: &str, v: &str, env: Option<&str>, force: bool) -> Result<()> {
     let settings = doc.entry("settings").or_insert(Item::Table(Table::new()));
     let table = match env {
         Some(e) => {
-            envs::validate(e)?;
+            pazz_core::check_env(e)?;
             let t = settings
                 .as_table_mut()
                 .context("[settings] in pazz.toml must be a table")?;
@@ -439,7 +458,7 @@ pub fn list(env: Option<&str>) -> Result<()> {
         bail!("no {FILE} here or above; `pazz set NAME VALUE` makes one");
     };
     for (k, v) in for_env(&load(&f)?, env)? {
-        println!("{k}={}", guard::clean(&v));
+        println!("{k}={}", pazz_core::clean(&v));
     }
     Ok(())
 }

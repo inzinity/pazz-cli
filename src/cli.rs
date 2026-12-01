@@ -427,6 +427,117 @@ pub enum Cmd {
     AgentServe { ttl: u64, vault: String },
 }
 
+impl Cmd {
+    /// The command's row in the policy table (`pazz_core::policy::COMMANDS`): the flag that
+    /// changes who may use it, where one does.
+    pub fn policy_name(&self) -> &'static str {
+        match self {
+            Cmd::Init { .. } => "init",
+            Cmd::Unlock { .. } => "unlock",
+            Cmd::Lock { .. } => "lock",
+            Cmd::Status => "status",
+            Cmd::Needs => "needs",
+            Cmd::Set { value, force: true, .. } if crate::settings::looks_secret(value) => "set --force",
+            Cmd::Set { .. } => "set",
+            Cmd::Unset { .. } => "unset",
+            Cmd::Settings => "settings",
+            Cmd::Doctor => "doctor",
+            Cmd::Vault { cmd } => match cmd {
+                VaultCmd::Add { .. } => "vault add",
+                VaultCmd::Pin { .. } => "vault pin",
+                VaultCmd::Ls => "vault ls",
+                VaultCmd::Rm { .. } => "vault rm",
+            },
+            Cmd::Bind { .. } => "bind",
+            Cmd::Unbind { .. } => "unbind",
+            Cmd::Which { .. } => "which",
+            Cmd::Env { cmd } => match cmd {
+                EnvCmd::Set { .. } => "env set",
+                EnvCmd::Unset { .. } => "env unset",
+                EnvCmd::Ls => "env ls",
+                EnvCmd::Protect { .. } => "env protect",
+                EnvCmd::Unprotect { .. } => "env unprotect",
+            },
+            Cmd::Allow { cmd } => match cmd {
+                AllowCmd::Host { .. } => "allow host",
+                AllowCmd::TlsCompat { .. } => "allow tls-compat",
+                AllowCmd::LocalPorts { .. } => "allow local-ports",
+                AllowCmd::Rm { .. } => "allow rm",
+                AllowCmd::Ls => "allow ls",
+            },
+            Cmd::RequestAccess { .. } => "request-access",
+            Cmd::Scope { cmd } => match cmd {
+                ScopeCmd::Set { .. } => "scope set",
+                ScopeCmd::Unset { .. } => "scope unset",
+                ScopeCmd::Ls => "scope ls",
+            },
+            Cmd::Ls { .. } => "ls",
+            Cmd::Show { .. } => "show",
+            Cmd::Find { .. } => "find",
+            Cmd::Insert { .. } => "insert",
+            Cmd::Import { .. } => "import",
+            Cmd::Push {
+                cmd: PushCmd::Github { .. },
+            } => "push github",
+            Cmd::Request { .. } => "request",
+            Cmd::Scan { .. } => "scan",
+            Cmd::History { restore: Some(_), .. } => "history --restore",
+            Cmd::History { .. } => "history",
+            Cmd::Log { .. } => "log",
+            Cmd::Edit { .. } => "edit",
+            Cmd::Generate { in_place: true, .. } => "generate -i",
+            Cmd::Generate { .. } => "generate",
+            Cmd::Tag { hosts, .. } if !hosts.is_empty() => "tag --host",
+            Cmd::Tag { reach, .. } if !reach.is_empty() => "tag --reach",
+            Cmd::Tag { expires: Some(_), .. } => "tag --expires",
+            Cmd::Tag { exposed: Some(_), .. } => "tag --exposed",
+            Cmd::Tag { remove: true, .. } => "tag --remove",
+            Cmd::Tag { .. } => "tag",
+            Cmd::Info { .. } => "info",
+            Cmd::Rm { recursive: true, .. } => "rm -r",
+            Cmd::Rm { .. } => "rm",
+            Cmd::Mv { .. } => "mv",
+            Cmd::Cp { .. } => "cp",
+            Cmd::Git { .. } => "git",
+            Cmd::Sync { prefer: Some(_), .. } => "sync --prefer",
+            Cmd::Sync { .. } => "sync",
+            Cmd::Autosync { cmd } => match cmd {
+                AutosyncCmd::On { .. } => "autosync on",
+                AutosyncCmd::Off => "autosync off",
+                AutosyncCmd::Status => "autosync status",
+            },
+            Cmd::Trust { cmd, .. } => match cmd {
+                None => "trust",
+                Some(TrustCmd::Fingerprint) => "trust fingerprint",
+                Some(TrustCmd::Verify) => "trust verify",
+                Some(TrustCmd::Resign { .. }) => "trust resign",
+                Some(TrustCmd::Window { .. }) => "trust window",
+            },
+            Cmd::Hook => "hook",
+            Cmd::AgentDocs { .. } => "agent-docs",
+            Cmd::Broker { .. } => "broker",
+            Cmd::Claude { .. } => "claude",
+            Cmd::Codex { .. } => "codex",
+            Cmd::Container { .. } => "container",
+            Cmd::Deploy { cmd } => match cmd {
+                DeployCmd::Add { .. } => "deploy add",
+                DeployCmd::Ls => "deploy ls",
+                DeployCmd::Rm { .. } => "deploy rm",
+                DeployCmd::Serve {
+                    allow_expired: true, ..
+                } => "deploy serve --allow-expired",
+                DeployCmd::Serve { .. } => "deploy serve",
+                DeployCmd::Run { .. } => "deploy run",
+            },
+            Cmd::Relay { .. } => "relay",
+            Cmd::Run { no_mask: true, .. } => "run --no-mask",
+            Cmd::Run { .. } => "run",
+            Cmd::Completions { .. } => "completions",
+            Cmd::AgentServe { .. } => "__agent",
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum TrustCmd {
     /// Who can read and sign this vault, as a code to compare with your other machines
@@ -438,6 +549,9 @@ pub enum TrustCmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Days each signed state of the vault stays valid (default 14): deployments won't start from an
+    /// older one, and sync renews it at half. Without DAYS, prints it
+    Window { days: Option<u32> },
 }
 
 #[derive(Subcommand)]
@@ -489,17 +603,23 @@ pub enum AllowCmd {
         /// Directory the grant covers, with everything below it (default: this project)
         #[arg(long)]
         path: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        lifetime: Lifetime,
     },
     /// Use Claude Code's weaker network isolation, so Go programs such as `gh` can verify TLS (macOS)
     TlsCompat {
         #[arg(long)]
         path: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        lifetime: Lifetime,
     },
     /// Let servers listen on local ports (a dev server). Commands can then also connect to any port on
     /// this machine, and other machines on the network to those servers
     LocalPorts {
         #[arg(long)]
         path: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        lifetime: Lifetime,
     },
     /// Remove a grant: `rm host NAME`, `rm tls-compat` or `rm local-ports`
     Rm {
@@ -510,6 +630,16 @@ pub enum AllowCmd {
     },
     /// All grants
     Ls,
+}
+
+#[derive(clap::Args)]
+pub struct Lifetime {
+    /// Days the grant lasts (default: 30)
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..), conflicts_with = "forever")]
+    pub days: Option<u32>,
+    /// Never expire
+    #[arg(long)]
+    pub forever: bool,
 }
 
 #[derive(Subcommand)]
@@ -554,7 +684,7 @@ pub enum DeployCmd {
     Serve {
         #[arg(long, default_value = "/run/pazz/broker.sock")]
         socket: std::path::PathBuf,
-        /// Only answer these uids (default: anyone who can reach the socket)
+        /// Only answer these users or uids, e.g. the agent container's (default: the sidecar's own uid)
         #[arg(long = "for")]
         users: Vec<String>,
         /// Pull the vault repo this often (`90s`, `5m`; a bare number is minutes) and serve the new
@@ -562,6 +692,10 @@ pub enum DeployCmd {
         /// be a git clone the sidecar can write
         #[arg(long, value_name = "INTERVAL", value_parser = parse_interval)]
         refresh: Option<std::time::Duration>,
+        /// Emergency only, by a person: start even though the vault's signed state has expired
+        /// (logged). A newer state fetched later must still be unexpired
+        #[arg(long)]
+        allow_expired: bool,
     },
     /// In the deployment: run a command with the folder's secrets, e.g. a CI step
     Run {
@@ -608,6 +742,8 @@ pub enum VaultCmd {
         #[arg(long = "backend-arg", requires = "backend")]
         backend_args: Vec<String>,
     },
+    /// Trust a vault's backend helper as it is now, after you have reviewed a change to it
+    Pin { name: String },
     /// Vaults and where they are stored
     Ls,
     /// Forget a vault (its repo and identity files are left in place)

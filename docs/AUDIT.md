@@ -32,6 +32,9 @@ Ten crates: `crates/pazz-core` holds what pazz decides and needs no git, sockets
 | Module | Responsibility | Security-relevant |
 |---|---|---|
 | `pazz-core` `policy.rs` | the caller classes (`Caller`), the command table (who may run what: gate, agents, broker op, deployment), the gate, the protected-environment check, reach and run floor | every allow/deny on who and what; a row missing or wrong widens access |
+| `pazz-core` `envs.rs` | environments: the protected list (yours or the defaults, plus the vault's), the directory default, selecting one, the protected heir of a shared entry and the refusal of an agent's write to it | agent reach into prod |
+| `pazz-core` `session.rs` | what a session or container may be served: a project's scope (never the whole vault or an `@env` level), `--allow-protected` only for protected environments, allowed environments | no whole-vault or `@env` scope, protected environments refused |
+| `pazz-core` `grants.rs` | per-project sandbox grants: kinds, parsing, host checks (no local names, IPs or shared suffixes), expiry, which apply to a project | an agent granting itself access, over-wide hosts |
 | `pazz-core` `store.rs` | the `Store` trait and `Guarded`: name checks, only what was asked for, metadata hosts, capabilities, agent write limits, the per-request cache | a store's answers reaching pazz unchecked; agents replacing or removing where no history can undo it |
 | `pazz-core` `name.rs`, `meta.rs` | name grammar, `clean`, text safe for a dialog, variable names, metadata type, host and date checks, no secrets in metadata (`check_meta`) | path traversal, terminal escapes, over-wide hosts |
 | `pazz-core` `mask.rs` | needles for every value and its encodings; the streaming masker | values in output |
@@ -47,7 +50,7 @@ Ten crates: `crates/pazz-core` holds what pazz decides and needs no git, sockets
 | `store/meta.rs` | metadata reads and writes through `Guarded` | credentials in plaintext metadata |
 | `agent.rs` | `pazz unlock` daemon holding the identity; decrypt/sign over a unix socket | socket perms, process hardening |
 | `pazz-broker` `lib.rs` | one request protocol for agent sessions, separate OS users, dev containers (path map) and deployments (one folder, read-only); approvals (terminal or the host's dialog), the quiet period and the session allow-list; each request in its own view of the vault, answered concurrently; which relay carries a tagged value, and tunnels dispatched by the relay's op; the request log | peer uid and session check, scope confinement, cwd canonicalisation |
-| `pazz-broker` `host.rs` | what the broker asks of the program around it: `Host` (open a request's vault, scope of a directory, deployment still valid, `pazz.toml` reviewed, the person's dialogs, grants) and `Vault` (one request's reads and writes) | a host answering for the wrong vault, scope or caller |
+| `pazz-broker` `host.rs` | what the broker asks of the program around it: `Host` (open a request's vault, scope of a directory, deployment still valid, `pazz.toml` reviewed, the person's dialogs, the grant dialog) and `Vault` (one request's reads and writes) | a host answering for the wrong vault, scope or caller |
 | `pazz-broker` `peer.rs` | who is on the other end of a socket: sandboxed or not (audit token / namespaces), process ancestry | sandbox detection, session binding |
 | `broker.rs` | the CLI as the broker's host (`Cli`), how `pazz broker` starts (flags to `Policy`, the session watchdog), and the client every brokered command uses | the vault and environment each request is answered from |
 | `launch.rs` | `pazz claude` / `pazz codex`: the session's `Plan` (private paths, git paths, the socket, held secrets, allowed hosts, grants), the per-session broker, refusing unsafe flags and asking about project settings the adapters report, the resume after new grants | what the sandbox denies, socket allowance, cleanup |
@@ -58,7 +61,7 @@ Ten crates: `crates/pazz-core` holds what pazz decides and needs no git, sockets
 | `pazz-sandbox-container` `lib.rs` | the engine, finding a dev container and its project mounts, the host's side of the exec pipe (`serve`) and `pazz relay` inside the container | path mapping, untrusted frames |
 | `agent_container.rs` | Windows `pazz claude` / `pazz codex`: refuses a project that holds home, the config or a store; serves the agent's container and runs the agent in it | a container that can see private files |
 | `pazz-sandbox-container` `agent.rs` | Windows' agent container: the image (built from the host's commit), a container that mounts only the project, its own home volume, removal | the container's mounts (the project and its own home volume only), image provenance (same commit as the host), cleanup |
-| `session.rs` | what a session or container may be served: project scope, allowed and protected environments | no whole-vault or `@env` scope, protected environments refused |
+| `session.rs` | a session's or container's project scope and environments from this machine's vault and config (rules in `pazz-core` `session.rs`) | the data the core decides on |
 | `deploy.rs` | machine keys for one folder, token format, pinned signers, sidecar and CI runner | key scope, trust pinning, revocation, vault binding, starting from an expired state |
 | `pazz-store-helper` `lib.rs` | vaults in another store: `Helper`, the `Store` that runs a helper (absolute path, one request per process, output caps, deadline, process group or job object, stderr kept from answers) or the built-in Vault/OpenBao KV v2 client | helper invocation, plain-http restriction |
 | `pazz-proxy` `lib.rs` | the `Relay` trait, the token registry (issue all or none, bind to the run, revoke), the broker's pools, the HTTP relay and its command environment | token checks, revocation, which relay a token is good for |
@@ -70,14 +73,14 @@ Ten crates: `crates/pazz-core` holds what pazz decides and needs no git, sockets
 | `guard.rs` | PreToolUse hook and prompt guard, `AGENTS.md` text, env-name denylist | best-effort controls |
 | `vault.rs` | config, directory to vault bindings, scope aliases | vault selection |
 | `ctx.rs` | what one command or one broker request works on: its caller (decided once: from markers at the start of a command, by the broker from how it was started), its vault, environment, what it read from the store, its git vault (`AgeGit`, holding the manifest and vault lock); built in `main` and per request by the broker's host (`broker::Cli`), passed down, nothing process-wide | one request's vault, environment or cached values reaching another |
-| `envs.rs` | environments, protected environments, shared values a protected one inherits | agent reach into prod |
+| `envs.rs` | environments from the user's config and the vault (rules in `pazz-core` `envs.rs`); asking a person before a shared write a protected environment inherits | the protected list failing closed, the vault listed for the shared-write check |
 | `dotenv.rs` | `pazz import` parser | errors never echo values |
 | `scan.rs` | `pazz scan`: stored values in files, staged changes, transcripts (where each agent adapter says it keeps them) | git in untrusted repos, human-only |
 | `push.rs` | `pazz push github`: values to `gh secret set` on stdin | human-only, never an argument, repo and environment names checked before they reach `gh` |
 | `settings.rs`, `needs.rs`, `doctor.rs` | `pazz.toml` (settings, `[needs]`), `pazz doctor` | untrusted project file; a secret written into a committed file (`looks_secret`, the checks in `run`); settings named like `PATH` or `LD_PRELOAD`; settings a direct run or a container uses only after review (`settings.reviewed` pin) |
 | `autosync.rs` | scheduled unattended sync (launchd, systemd user timer) | runs without a person; must never prompt, pick a side or accept trust changes |
 | `admin.rs` | init/clone, sync and manifest merge, `trust` (verify, resign), history and `--restore` | merge logic, TOFU, restoring only signed versions |
-| `grants.rs` | per-project sandbox grants (`allow`, `request-access`): hosts and weaker TLS isolation, kept in the user's config, approved in a dialog | an agent granting itself access, over-wide hosts, dialog text |
+| `grants.rs` | `pazz allow` and the `request-access` dialog: grants kept in the user's config (rules in `pazz-core` `grants.rs`) | dialog text, what is saved after the dialog |
 | `ops.rs` | secret commands (insert, generate, request, tag, rm, mv, cp, …), dialogs | agent scope confinement, dialog text |
 | `main.rs`, `cli.rs` | dispatch, argument definitions; each command's row in the policy table (`Cmd::policy_name`), gated once before it runs | the one gate for human-only and value-printing commands |
 

@@ -8,11 +8,12 @@
 //! never enter the sandbox at all: commands see a placeholder that the sandbox proxy replaces on
 //! requests to those hosts.
 use crate::ctx::Ctx;
-use crate::grants::{self, Grants};
+use crate::grants;
 use crate::session::{allowed_envs, check_protected, home_relative, project_scope};
 use crate::{agent, envs, guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use pazz_core::agent::{Agent, Finding, Held, Launch, Plan, Sandbox};
+use pazz_core::grants::Grants;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

@@ -686,10 +686,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 refuse!(Unsupported, "`request-access` works only inside `pazz claude`");
             }
             // a malformed ask is the agent's mistake, not the user's "no": it doesn't silence asking
-            policy
-                .host
-                .check_grants(&req.argv)
-                .map_err(|e| Code::BadRequest.on(e))?;
+            pazz_core::grants::parse_all(&req.argv).map_err(|e| Code::BadRequest.on(e))?;
             check_quiet(policy)?;
             eprintln!(
                 "[pazz broker] {who} asks for access: {:?}",

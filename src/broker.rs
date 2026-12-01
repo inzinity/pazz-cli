@@ -57,10 +57,6 @@ impl pazz_broker::Host for Cli {
         ops::ask_approval(msg, session_ok)
     }
 
-    fn check_grants(&self, words: &[String]) -> Result<()> {
-        grants::parse_all(words).map(drop)
-    }
-
     fn request_grants(&self, project: &Path, words: &[String], why: Option<&str>) -> Result<String> {
         grants::request(project, words, why)
     }

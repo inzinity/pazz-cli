@@ -96,9 +96,6 @@ impl Host for Fake {
         assert!(!a.is_empty(), "asked the person unexpectedly");
         a.remove(0)
     }
-    fn check_grants(&self, _: &[String]) -> Result<()> {
-        Ok(())
-    }
     fn request_grants(&self, _: &Path, _: &[String], _: Option<&str>) -> Result<String> {
         Ok("granted".into())
     }

@@ -21,8 +21,6 @@ pub trait Host: Sync {
     fn ask_value(&self, path: &str, description: Option<&str>) -> Result<Zeroizing<String>>;
     /// Asks the person to approve, in a dialog; `session_ok` also offers "for this session".
     fn ask_approval(&self, msg: &str, session_ok: bool) -> Approval;
-    /// Whether `request-access` words are well-formed grants.
-    fn check_grants(&self, words: &[String]) -> Result<()>;
     /// Asks the person to grant `project` what the words name; what was granted, for the agent.
     fn request_grants(&self, project: &Path, words: &[String], why: Option<&str>) -> Result<String>;
 }

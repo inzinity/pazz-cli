@@ -1,11 +1,15 @@
 //! What pazz decides, kept apart from how it reaches stores, sandboxes and the network: names and
-//! metadata, the store seam and its guard, who is calling and what each caller may do, masking,
-//! and the broker's wire types. Nothing here touches git, sockets, crypto or the CLI.
+//! metadata, the store seam and its guard, who is calling and what each caller may do,
+//! environments, what a session is served, sandbox grants, masking, and the broker's wire types.
+//! Nothing here touches git, sockets, crypto or the CLI.
 pub mod agent;
+pub mod envs;
+pub mod grants;
 mod mask;
 mod meta;
 mod name;
 pub mod policy;
+pub mod session;
 mod store;
 mod wire;
 

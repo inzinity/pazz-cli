@@ -1,6 +1,6 @@
 # Conformance coverage
 
-Maps the conformance items of the plugin protocol ([plugin-protocol.md §7.2](../docs/spec/plugin-protocol.md): store S, sandbox X, relay R, agent A) and of broker protocol v1 ([broker-protocol.md §1.12](../docs/spec/broker-protocol.md#112-conformance): broker B) to the tests that check them. The suites are `conformance_{store,sandbox,relay,agent,broker}.rs`; the other files named here are the area tests (`tests/<area>.rs`) or unit tests in the crates.
+Maps the conformance items of the plugin protocol ([plugin-protocol.md §7.2](../docs/spec/plugin-protocol.md#72-conformance-suites): store S, sandbox X, relay R, agent A) and of broker protocol v1 ([broker-protocol.md §1.12](../docs/spec/broker-protocol.md#112-conformance): broker B) to the tests that check them. The suites are `conformance_{store,sandbox,relay,agent,broker}.rs`; the other files named here are the area tests (`tests/<area>.rs`) or unit tests in the crates.
 
 Store items marked *each store* run once per store (`<test>::{age_git,dir,one_password,himitsu,vault_kv}`): age-git, the dir helper, the 1Password helper against `scripts/op-stub.py`, the Himitsu helper against `scripts/himitsu-stub.py`, and the built-in Vault client against the KV stub in `tests/common`. *core* items check how pazz treats a helper's answers, through `mangled` (the dir helper behind a wrapper that alters its answers).
 

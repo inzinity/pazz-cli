@@ -12,7 +12,7 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
-    for p in ["src", "build.rs", "Cargo.toml", "Cargo.lock"] {
+    for p in ["src", "crates", "build.rs", "Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={p}");
     }
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
@@ -37,6 +37,7 @@ fn main() {
                 "--untracked-files=no",
                 "--",
                 "src",
+                "crates",
                 "build.rs",
                 "Cargo.toml",
                 "Cargo.lock",

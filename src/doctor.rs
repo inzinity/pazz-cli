@@ -175,8 +175,9 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
             if pazz_agent_claude::masking_ok().unwrap_or(false) {
                 r.ok(&format!("Claude Code {ver}: `pazz claude` with host masking"));
             } else {
+                let (a, b, c) = pazz_agent_claude::MASKING;
                 r.warn(&format!(
-                    "Claude Code {ver}: update for host-tagged secrets (needs 2.1.224 or later)"
+                    "Claude Code {ver}: update for host-tagged secrets (needs {a}.{b}.{c} or later)"
                 ));
             }
         }

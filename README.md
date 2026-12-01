@@ -129,28 +129,27 @@ Organising secrets and vaults, settings, sessions, containers, deployments, sync
 
 ```mermaid
 flowchart LR
-    subgraph you["Your machine"]
-        unlock["Unlock agent<br/>key in memory"]
-        broker["Broker<br/>one per agent session"]
-        store[("Git vault: age files<br/>+ signed manifest")]
-        subgraph sandbox["Agent's OS sandbox"]
-            agent["Claude Code / Codex"] --> cmd["pazz run -- npm test"]
-        end
+    subgraph box["Agent's OS sandbox"]
+        agent["Claude Code / Codex"] --> cmd["pazz run -- npm test"]
     end
+    subgraph outside["pazz, outside the sandbox"]
+        broker["Broker<br/>checks every request"]
+        unlock["Unlock agent<br/>key in memory"]
+    end
+    vault[("Your git vault<br/>age files")]
+    store[("or your store<br/>Vault, 1Password, …")]
     remote[("Your git remote")]
-    backend[("Or: a backend store<br/>Vault, OpenBao, 1Password, helper")]
-    cmd -- "only route to secrets" --> broker
+    cmd -- "request" --> broker
+    broker -- "values, to this<br/>command only" --> cmd
     broker --> unlock
-    broker --> store
-    broker -.-> backend
-    store <-- "verified sync" --> remote
-    cmd -. "denied" .-x store
-    cmd -. "refused" .-x unlock
+    broker --> vault
+    broker -.-> store
+    vault <-- "signed sync" --> remote
 ```
 
 - **At rest:** by default every secret is an age file in a git repo you own, under a signed manifest. A backend vault leaves values in your store.
 - **In use:** `pazz run` hands values to one command as environment variables and masks them in its output as it streams.
-- **With agents:** the agent runs in its OS sandbox, and a per-session broker is the only way to secrets. It serves one project and its allowed environments, and never returns a value except to `pazz run`'s command. Host-tagged API keys and Postgres URLs reach the sandbox only as placeholders.
+- **With agents:** the agent runs in its OS sandbox, which denies it the vault, the key and pazz's config, so a per-session broker is the only way to secrets. It serves one project and its allowed environments, and never returns a value except to `pazz run`'s command. Host-tagged API keys and Postgres URLs reach the sandbox only as placeholders.
 - **In dev containers and deployments:** the same broker, served over the container engine's `exec` pipe or by a sidecar with a read-only machine key for one folder.
 
 Goals, diagrams and trust boundaries: [docs/architecture.md](docs/architecture.md).

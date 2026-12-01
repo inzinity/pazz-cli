@@ -46,22 +46,26 @@ Every limitation is written down ([SECURITY.md](../SECURITY.md#known-limitations
 ## The core and its plugins
 
 ```mermaid
-flowchart LR
-    agent["Agent's command<br/>pazz run, pazz request, …"]
-    subgraph core["Core (audited)"]
-        broker["pazz-broker<br/>socket, peer checks,<br/>answer, approvals, log"]
-        policy["pazz-core<br/>caller, command table, scope,<br/>environments, reach, Guarded"]
+flowchart TB
+    agent["Agent's command<br/>in its sandbox"]
+    subgraph core["Core: decides"]
+        direction LR
+        broker["pazz-broker<br/>applies the rules"]
+        policy["pazz-core<br/>the rules"]
     end
-    host["Root package (pazz CLI)<br/>config, vault, dialogs, Plan"]
-    stores[("Stores<br/>age-git, Vault/OpenBao,<br/>helpers")]
-    sandboxes["Sandboxes and agents<br/>Claude Code, Codex,<br/>container"]
-    injectors["Injectors<br/>env (pazz run), HTTP and<br/>Postgres relays"]
+    cli["pazz CLI<br/>config, dialogs, launch"]
+    subgraph plugins["Plugins: answer"]
+        direction LR
+        stores[("Stores")]
+        agents["Agent adapters"]
+        relays["Relays"]
+    end
     agent -- "broker protocol v1" --> broker
     broker --> policy
-    broker -- "Host, Vault" --> host
-    host -- "Store, behind Guarded" --> stores
-    host -- "one Plan to render" --> sandboxes
-    broker -- "released entries, tokens" --> injectors
+    broker -- "Host, Vault" --> cli
+    broker -- "tokens" --> relays
+    cli -- "Store, via Guarded" --> stores
+    cli -- "Plan" --> agents
 ```
 
 The core is `pazz-core`, which decides, and `pazz-broker`, which applies those decisions to every request an agent makes. The plugins:
@@ -85,29 +89,25 @@ Rules that still live in the root package rather than `pazz-core`: the env-name 
 
 ```mermaid
 flowchart BT
+    cli["pazz<br/>the CLI"]
+    container["pazz-sandbox-container"]
+    broker["pazz-broker"]
+    helper["pazz-store-helper"]
+    pg["pazz-pg"]
+    proxy["pazz-proxy"]
+    age["pazz-store-age"]
+    claude["pazz-agent-claude"]
+    codex["pazz-agent-codex"]
     core["pazz-core"]
-    proxy["pazz-proxy"] --> core
-    pg["pazz-pg"] --> proxy
-    pg --> core
-    helper["pazz-store-helper"] --> proxy
-    helper --> core
-    age["pazz-store-age"] --> core
-    broker["pazz-broker"] --> proxy
-    broker --> pg
-    broker --> core
-    claude["pazz-agent-claude"] --> core
-    codex["pazz-agent-codex"] --> core
-    container["pazz-sandbox-container"] --> broker
-    container --> core
-    cli["pazz (root package)"] --> broker
-    cli --> age
-    cli --> helper
-    cli --> claude
-    cli --> codex
-    cli --> container
+    cli --> container & broker & helper & age & claude & codex
+    container --> broker
+    broker --> pg & proxy
+    helper --> proxy
+    pg --> proxy
+    proxy & age & claude & codex --> core
 ```
 
-Arrows point at what a crate depends on. Nothing depends on the root package, and `pazz-core` depends on none of the others (nor on git, sockets, crypto or the CLI). `pazz-broker` reaches stores, the user's config and dialogs only through its `Host` and `Vault` traits, which the root package implements (`broker::Cli`, `ctx::Ctx`).
+Arrows point at what a crate depends on. Every crate depends on `pazz-core`; only the arrows from crates that depend on nothing else are drawn. Nothing depends on the root package, and `pazz-core` depends on none of the others (nor on git, sockets, crypto or the CLI). `pazz-broker` reaches stores, the user's config and dialogs only through its `Host` and `Vault` traits, which the root package implements (`broker::Cli`, `ctx::Ctx`).
 
 | Crate | Holds | Depends on |
 |---|---|---|
@@ -130,24 +130,30 @@ An agent in a sandboxed session runs `pazz run -- npm test`:
 
 ```mermaid
 sequenceDiagram
-    participant C as pazz run (in the sandbox)
-    participant B as pazz-broker (outside)
+    autonumber
+    participant C as pazz run<br/>(in the sandbox)
+    participant B as pazz-broker
     participant P as pazz-core
-    participant H as Root package (Host, Vault)
-    participant S as Store (behind Guarded)
-    participant I as Injector
-    C->>B: {"version":1,"op":"env","cwd":…} on the session's socket
-    B->>B: peer uid and session ancestry from the kernel, before reading the request
-    B->>P: caller; canonical cwd inside --allow; served scope; environment allowed, and not protected unless opened
-    B->>H: open this request's vault
-    H->>S: list names, read signed metadata (through Guarded)
-    B->>H: approval dialog if --confirm or a protected environment: names, environment, scope
-    H->>S: get only the values being released
-    B->>B: release: tagged keys withheld (Claude Code holds them) or issued as placeholders, all or none; log the names
-    B-->>C: env and placeholders (the connection stays open as the tokens' lease)
-    C->>I: start the command with the values, mask its output; tunnel placeholder traffic to the broker's relay
-    I->>I: the relay checks the token is this run's and connects only to the tagged host
+    participant S as Store
+    participant I as Relay
+    C->>B: env request
+    B->>B: who is calling?
+    B->>P: scope, environment, rules
+    B->>S: names and metadata
+    B->>B: approval, if needed
+    B->>S: values to release
+    B-->>C: values and placeholders
+    C->>I: placeholder traffic
 ```
+
+- **1.** `{"version":1,"op":"env","cwd":…}` on the session's socket.
+- **2.** The kernel gives the peer's uid and session ancestry before the request is read.
+- **3.** The caller's class; the canonical `cwd` must be inside `--allow`; the served scope; the environment must be allowed, and not protected unless opened.
+- **4.** Through the root package's `Vault`, every answer checked by `Guarded`.
+- **5.** A dialog if `--confirm` is set or the environment is protected: names, environment, scope.
+- **6.** Only the values being released are read.
+- **7.** Tagged keys are withheld (Claude Code holds them) or issued as placeholders, all or none; the names are logged. The connection stays open as the tokens' lease. `pazz run` starts the command with the values and masks its output.
+- **8.** The relay checks the token is this run's and connects only to its tagged host.
 
 Who, where, which environment and whether a person approved are all decided before any value is read. A direct `pazz run` decides in-process with the same core functions, for its own caller class.
 
@@ -178,13 +184,15 @@ This is the default git vault. A backend vault keeps values elsewhere ([Backend 
 ## Keys
 
 ```mermaid
-flowchart TD
-    pass["Your passphrase"] -- "scrypt (work factor 18)" --> wrapped[".identity.age"]
-    wrapped -- "pazz unlock" --> key["age X25519 identity<br/>(in the unlock agent's memory only)"]
+flowchart LR
+    pass["Your passphrase"] -- "scrypt" --> wrapped[".identity.age"]
+    wrapped -- "pazz unlock" --> key["age identity<br/>in memory only"]
     key -- "decrypts" --> entries["*.age entries"]
-    key -- "SHA-256('pazz-sign-v1' ‖ 0x00 ‖ key)" --> sign["Ed25519 signing key"]
+    key -- "derives" --> sign["Ed25519 key"]
     sign -- "signs" --> manifest[".pazz-manifest.sig"]
 ```
+
+The passphrase is stretched with scrypt (work factor 18). The signing key is `SHA-256("pazz-sign-v1" ‖ 0x00 ‖ key)`, so whoever can decrypt can sign, and nobody else.
 
 - The unlock agent receives the key over stdin, never through arguments, environment or disk.
 - It blocks core dumps and debugger attach, and expires on wall-clock time.
@@ -195,19 +203,23 @@ flowchart TD
 
 ```mermaid
 sequenceDiagram
+    autonumber
     participant U as You or the agent
     participant P as pazz run
     participant A as Unlock agent
     participant C as Your command
-    U->>P: pazz run -- npm test (in ~/Projects/myapp)
-    P->>P: scope = Projects/myapp, plus parents, with the environment overlaid
-    P->>P: verify each entry against the signed manifest
+    U->>P: pazz run -- npm test
+    P->>P: scope from the directory
+    P->>P: verify against the manifest
     P->>A: decrypt
-    A-->>P: plaintext (in memory)
-    P->>C: start with DB_URL=… in its environment
+    A-->>P: plaintext, in memory
+    P->>C: values in its environment
     C-->>P: output
-    P-->>U: output, streamed, with every value (and its base64, hex, URL and JSON forms) replaced by ***
+    P-->>U: output, values masked
 ```
+
+- **2.** In `~/Projects/myapp` the scope is `Projects/myapp` plus its parents, with the environment overlaid.
+- **8.** Every value, and its base64, hex, URL and JSON forms, is replaced by `***` as the output streams.
 
 The secret is exported as an environment variable named after it (`db-url` becomes `DB_URL`). Names that would change how programs run, such as `PATH`, `LD_*`, `NODE_OPTIONS` or proxy and CA variables, are never exported.
 
@@ -217,26 +229,32 @@ The secret is exported as an environment variable named after it (`db-url` becom
 
 ```mermaid
 sequenceDiagram
+    autonumber
     participant H as You
     participant L as pazz claude
-    participant B as Broker (outside sandbox)
-    participant S as Claude Code (sandboxed commands)
+    participant B as Broker
+    participant S as Claude Code<br/>(sandboxed)
     participant X as Sandbox proxy
     participant API as api.stripe.com
-    H->>L: pazz claude (in ~/Projects/myapp)
-    L->>L: unlock if needed (asks once, before the agent starts)
-    L->>B: start: --allow ~/Projects/myapp, --session, unprotected environments, --held (what Claude Code holds)
-    L->>S: start with --settings: deny vault/config/key, allow broker socket only,<br/>mask STRIPE_KEY for api.stripe.com, PAZZ_BROKER=socket
+    H->>L: pazz claude
+    L->>B: start, for this project
+    L->>S: start, with pazz's settings
     S->>B: pazz run -- npm test
-    B-->>S: this scope's values (never prod, never other projects)
-    S->>B: pazz generate -q session-secret
-    B-->>S: "stored Projects/myapp/session-secret" (no value)
-    S->>X: curl -H "Authorization: Bearer $STRIPE_KEY" (a placeholder)
-    X->>API: same request, real key swapped in
-    S--xB: pazz show db-url: not available through the broker
-    H->>L: quit the agent
-    L->>B: stop, then remove socket and settings
+    B-->>S: this scope's values
+    S->>X: request with a placeholder
+    X->>API: real key swapped in
+    S--xB: pazz show db-url
+    H->>L: quit
+    L->>B: stop, re-lock
 ```
+
+- **1.** In `~/Projects/myapp`. pazz unlocks the vault first if needed, asking once, before the agent starts.
+- **2.** `--allow ~/Projects/myapp --session`, the unprotected environments, and `--held` for what Claude Code holds itself.
+- **3.** `--settings` denies the vault, config and key, allows only the broker's socket, masks `STRIPE_KEY` for `api.stripe.com`, and sets `PAZZ_BROKER`.
+- **5.** Never prod, never other projects.
+- **6.** `curl -H "Authorization: Bearer $STRIPE_KEY"`: the agent only ever has the placeholder.
+- **8.** Refused: no broker op returns a value to the agent.
+- **10.** The socket and settings file are removed, and the vault is locked again if this session unlocked it.
 
 Settings (`pazz.toml`) aren't secrets and never pass through the broker: `pazz set`, `unset` and `settings` work on the project file directly, and a brokered `run` reads it itself. For a container, whose commands get tagged values as values, the host first checks that you accepted the file with a direct run. What the agent can do through the broker: `run` (optionally `--only` some names), `ls`, `find`, `info`, `needs`, `env ls`, `generate`, `insert`, `request`, `import`, `tag` (keywords and description) and `rm` (single entries); in `pazz claude` sessions also `request-access`, which asks you to widen the sandbox. These work only for its directory's scope and allowed environments, and only for processes of its own session. Only `run` returns values, to the command it runs.
 
@@ -253,17 +271,24 @@ A secret tagged with `pazz tag NAME --host H` never enters an agent's sandbox. T
 
 ```mermaid
 sequenceDiagram
-    participant C as Command (sandboxed)
-    participant R as pazz run (loopback port)
-    participant B as Broker (outside sandbox)
+    autonumber
+    participant C as Command<br/>(sandboxed)
+    participant R as pazz run<br/>loopback port
+    participant B as Broker
     participant API as api.stripe.com
-    C->>R: GET $STRIPE_KEY_BASE_URL/v1/charges, Authorization: token
-    R->>B: tunnel over the broker socket
-    B->>B: token issued to this run? strict HTTP parse, no smuggling
-    B->>API: TLS to the tagged host only, token replaced by the value
+    C->>R: request with a token
+    R->>B: tunnel
+    B->>B: this run's token?
+    B->>API: real key, over TLS
     API-->>B: response
-    B-->>C: response, any echo of the value masked
+    B-->>C: response, masked
 ```
+
+- **1.** `GET $STRIPE_KEY_BASE_URL/v1/charges` with the token in `Authorization`.
+- **2.** Over the broker's socket.
+- **3.** Only a token issued to this run counts; the HTTP is parsed strictly, so nothing can be smuggled after it.
+- **4.** TLS to the tagged host only, with the token replaced by the value.
+- **6.** Any echo of the value is masked.
 
 `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` are set when those keys are placeholders, so the SDKs work unchanged. Programs that honour `HTTPS_PROXY` don't need a base URL at all: `pazz run`'s port is also an HTTPS proxy that opens connections to tagged hosts with a certificate authority made for that run (its key stays in that process), sends the request to the broker as above, and passes every other host straight through. Claude Code's proxy re-signs a tagged AWS key pair; pazz's broker refuses tagged AWS keys.
 
@@ -277,19 +302,25 @@ A deployment is a machine key that is a recipient of exactly one folder. Nothing
 
 ```mermaid
 sequenceDiagram
-    participant H as You (pazz deploy add)
+    autonumber
+    participant H as You
     participant R as Vault repo
-    participant S as Sidecar (pazz deploy serve)
+    participant S as Sidecar
     participant A as Agent container
-    H->>H: new machine key, added to Projects/myapp/@prod/.age-recipients
-    H->>H: re-encrypt that folder, sign the manifest, write the token once
+    H->>H: pazz deploy add
     H->>R: pazz sync
-    R->>S: read-only checkout (PAZZ_DIR), with the token from the platform's secret store
-    S->>S: verify the manifest with the pinned signers, not the repo's list
-    A->>S: pazz run -- ./job   (PAZZ_BROKER)
-    S-->>A: that folder's values, into ./job only
-    A--xS: generate / insert / rm / show: refused, a deployment is read-only
+    R->>S: read-only checkout
+    S->>S: verify with pinned signers
+    A->>S: pazz run -- ./job
+    S-->>A: that folder's values
+    A--xS: pazz generate
 ```
+
+- **1.** A new machine key is added to `Projects/myapp/@prod/.age-recipients`, the folder is re-encrypted, the manifest signed, and the token written once.
+- **3.** `PAZZ_DIR`, with the token from the platform's secret store.
+- **4.** Against the signers pinned in the token, not the repo's own list.
+- **5.** Over `PAZZ_BROKER`. The values go into `./job` only.
+- **7.** Refused, like `insert`, `rm` and `show`: a deployment is read-only.
 
 Revoking (`pazz deploy rm`) removes the key and re-encrypts the folder. Details and examples: [deployed-agents.md](deployed-agents.md).
 
@@ -302,23 +333,22 @@ The helper or built-in client runs in your account or in the broker, always outs
 ## Sync
 
 ```mermaid
-sequenceDiagram
-    participant L as This machine
-    participant R as Git remote
-    L->>R: git fetch
-    L->>L: verify the remote manifest's signature (current signers)
-    L->>L: refuse if its clocks are older than what this machine already acknowledged (rollback)
-    L->>L: expected = three-way merge of base, local, remote manifests
-    L->>R: git rebase
-    L->>L: refuse if recipients, signers or .gitattributes changed (trust pin), or the wrapped key without a signature
-    L->>L: hash every file on disk, which must equal expected exactly
-    alt anything differs
-        L->>L: reset to the state before the sync, nothing changed
-    else all match
-        L->>L: sign the merged manifest
-        L->>R: git push
-    end
+flowchart TD
+    fetch["1. git fetch"] --> verify{"2. remote manifest<br/>signed, not older?"}
+    verify -- no --> stop["refuse"]
+    verify -- yes --> merge["3. merge the manifests"]
+    merge --> rebase["4. git rebase"]
+    rebase --> trust{"5. trust files<br/>unchanged or signed?"}
+    trust -- no --> undo["undo the sync,<br/>nothing changed"]
+    trust -- yes --> hash{"6. every file matches<br/>the merged manifest?"}
+    hash -- no --> undo
+    hash -- yes --> push["7. sign and git push"]
 ```
+
+- **2.** Signed by a current signer, and its clocks not older than what this machine has already seen (no rollback).
+- **3.** Three-way: base, local and remote manifests give the expected state.
+- **5.** A change to recipients, signers or `.gitattributes` stops for review (`pazz trust`), as does a wrapped key without a signature or a signed trust file that is gone.
+- **6.** Every file on disk must hash to exactly the expected state.
 
 The same secret changed differently on two machines is reported, never merged silently. `pazz sync --prefer local|remote` settles it.
 

@@ -251,40 +251,44 @@ pub trait Sandbox {
 | Mechanism | Where | Value location |
 |---|---|---|
 | Env + masking (`pazz run`) | `src/runner.rs:155` `run_with_secrets`, `:192` `exec`, `:240` `mask_needles`, `:292` `Masker` | in the command's env, output masked. **Core, not a seam** (one impl) |
-| HTTP placeholder via Claude Code proxy | `src/launch.rs:137-164` (hosted), `:612-617` (`credentials.envVars`), `:604-645` (AWS pairs); broker withholds `held` `src/broker.rs:888-904` | Claude Code's process, outside its command sandbox |
-| HTTP placeholder via pazz gateway | registry `src/proxy/mod.rs:99-160`, local side `src/proxy/local.rs:18`, broker side `src/proxy/gateway.rs:88`, echo masking `:408` | broker |
-| Postgres placeholder login | `src/pg.rs:445` `serve`, `:359` `login` (SCRAM, TLS), `:33` `is_url` | broker |
-| Dispatch | `src/broker.rs:401` (`op: "proxy" | "pg"`), `:445-486`; issue decisions `src/broker.rs:883-953` | |
+| HTTP placeholder via Claude Code proxy | `src/launch.rs:137-164` (hosted), `:612-617` (`credentials.envVars`), `:604-645` (AWS pairs); broker withholds `held` `src/broker.rs:899-912` | Claude Code's process, outside its command sandbox |
+| HTTP placeholder via pazz gateway | registry `crates/pazz-proxy/src/lib.rs:166-254`, relay `Http` `:121`, local side `crates/pazz-proxy/src/local.rs:61`, broker side `crates/pazz-proxy/src/gateway.rs:88`, echo masking `:408` | broker |
+| Postgres placeholder login | relay `Postgres` `crates/pazz-pg/src/lib.rs:107`, `:484` `serve`, `:398` `login` (SCRAM, TLS), `:34` `is_url` | broker |
+| Dispatch | `src/broker.rs:391` (the relay whose `op()` the request names), `:463-493`; issue decisions `src/broker.rs:894-961` | |
 
-Two seams fall out: **relays** (gateway, pg: same shape, both broker-side) and the **native proxy** (a `Sandbox` capability, 2.2). Which one carries a secret is decided by core in `release()` (`src/broker.rs:883`).
+Two seams fall out: **relays** (gateway, pg: same shape, both broker-side) and the **native proxy** (a `Sandbox` capability, 2.2). Which one carries a secret is decided by core in `release()` (`src/broker.rs:894`).
 
 ### 3.2 Trait
 
 ```rust
 // pazz-core
-pub struct Placeholder { pub var: String, pub token: String, pub host: String, pub extra: Option<String> }
+pub struct Placeholder { pub var: String, pub token: String, pub host: String, pub pg_database: Option<String> }
 
-/// Token -> (value, host). Core-owned: "a token goes only to its host" is policy.
-pub struct Registry { /* src/proxy/mod.rs:99 */ }
+// pazz-proxy
+/// Token -> (value, host, relay op, owning run). "A token goes only to its host" is policy.
+pub struct Registry { /* crates/pazz-proxy/src/lib.rs:166 */ }
 
 pub trait Relay: Send + Sync {
     fn op(&self) -> &'static str;                         // broker wire op: "proxy" | "pg"
-    fn claims(&self, value: &str) -> bool;                // pg: is_url; http: !pg::is_url
-    /// Refusals that are protocol facts, not policy: pg URL host != tagged host; AWS keys (need SigV4).
-    fn check(&self, var: &str, value: &str, host: &str) -> Result<()>;
+    fn claims(&self, value: &str) -> bool;                // pg: is_url; http: anything (asked last)
+    /// The host the value itself names (pg: the URL's); the broker refuses a tag that disagrees.
+    fn value_host(&self, value: &str) -> Result<Option<String>>;
     fn extra(&self, value: &str) -> Result<Option<String>>;   // pg: database name for the local URL
-    /// Broker side: authenticate by token, talk to `host` only, relay. Never returns the value.
-    fn serve(&self, conn: UnixStream, reg: &Registry) -> Result<()>;
+    fn pool(&self) -> &'static Pool;                      // the broker's slots for its tunnels
+    /// Broker side: authenticate by token for this run, talk to `host` only, relay. Never returns the value.
+    fn serve(&self, conn: UnixStream, reg: &Registry, owner: Owner) -> Result<()>;
     /// Command side: env for one placeholder given `pazz run`'s local port.
     fn command_env(&self, p: &Placeholder, port: u16) -> Vec<(String, Zeroizing<String>)>;
 }
 ```
 
-Core order in `release()`: hosts from meta → held by native proxy? withhold : refuse-if-other-held → wildcard-only? refuse → exactly one relay `claims` → `check` → all checks pass → issue tokens (revoke all on any failure, `src/broker.rs:943-950`).
+*Done (step 7): `crates/pazz-proxy/src/lib.rs:93-109` as above, with impls `pazz_proxy::Http` and `pazz_pg::Postgres`. Differences from the draft: `Registry` lives in `pazz-proxy`, not core (it is relay plumbing, holds values and needs randomness; core stays without either); `check` became `value_host`, and the AWS refusal stays in the broker since it keys on the variable, not the value; `pool` and `owner` were added for what dispatch already did; `Placeholder` keeps the wire field `pg_database` rather than `extra`, so the broker protocol is unchanged, and the client picks a placeholder's relay by it (`src/broker.rs:452`). The broker keeps its relays in one list (`src/broker.rs:447`).*
+
+Core order in `release()`: hosts from meta → held by native proxy? withhold : refuse-if-other-held → AWS? refuse → wildcard-only? refuse → first relay that `claims` → `value_host` ≠ tag? refuse → all checks pass → issue tokens (`Registry::issue_all` revokes all on any failure, `crates/pazz-proxy/src/lib.rs:197-209`).
 
 ### 3.3 MUST / MUST NOT
 
-- A relay MUST connect only to the token's host, verify TLS against Mozilla roots (pg: per `sslmode`), and mask echoes of the value in responses (`gateway.rs:408`).
+- A relay MUST connect only to the token's host, verify TLS against Mozilla roots (pg: per `sslmode`), and mask echoes of the value in responses (`crates/pazz-proxy/src/gateway.rs:408`).
 - A relay MUST NOT be out-of-process or third-party: it holds values by design. No relay protocol is defined.
 - A relay MUST NOT choose which secrets become placeholders, nor fall back to releasing a value when it can't relay.
 - Tokens MUST be random (≥128 bit), bound to one host, revoked when the `pazz run` ends.
@@ -294,11 +298,11 @@ Core order in `release()`: hosts from meta → held by native proxy? withhold : 
 | Failure | Result |
 |---|---|
 | no relay claims a tagged value | refuse release (not plain env) |
-| wildcard-only tag | refuse `src/broker.rs:910-916` |
-| tagged AWS key outside Claude | refuse `src/broker.rs:905-908` |
+| wildcard-only tag | refuse `src/broker.rs:920-927` |
+| tagged AWS key outside Claude | refuse `src/broker.rs:915-919` |
 | Claude Code older than `CLAUDE_MASKING` with hosted secrets | refuse `src/launch.rs:962-968` |
 | issuing token N fails | tokens 1..N-1 revoked |
-| pool full | refused, agent retries (`src/proxy/mod.rs:56-57,111-113`) |
+| pool full | refused, agent retries (`src/broker.rs:482-484`, `crates/pazz-proxy/src/lib.rs:181-183`) |
 
 ---
 
@@ -493,11 +497,11 @@ Covered today by `tests/broker.rs`, `tests/launch.rs:347,946,1452`, `scripts/e2e
 
 | Crate | Contains | Depends on |
 |---|---|---|
-| `pazz-core` | `Name`, `Meta`, `Store`/`Sandbox`/`Relay`/`Agent` traits, `Guarded<S>`, `Registry`, `Placeholder`, policy (scope, envs, grants, guard rules), masking, config types, broker wire types `Req`/`Resp` | none of the below |
+| `pazz-core` | `Name`, `Meta`, `Store`/`Sandbox`/`Agent` traits, `Guarded<S>`, `Placeholder`, policy (scope, envs, grants, guard rules), masking, config types, broker wire types `Req`/`Resp` | none of the below |
 | `pazz-store-age` | age-git store, crypto, manifest, trust pin, git, unlock agent, autosync | core |
 | `pazz-store-helper` | protocol v1 runner, process groups/jobs, built-in vault-kv | core, proxy (`http`) |
-| `pazz-proxy` | HTTP/TLS client, gateway relay, `pazz run` local port | core |
-| `pazz-pg` | Postgres relay | core, proxy (`tcp_connect`) |
+| `pazz-proxy` | `Relay` trait, `Registry`, pools, HTTP/TLS client, gateway relay (`Http`), `pazz run` local port | core |
+| `pazz-pg` | Postgres relay | core, proxy (`Relay`, `Registry`, `tcp_connect`) |
 | `pazz-broker` | server, peer checks, `answer`, `release`, approvals, audit log | core (relays/stores injected as trait objects) |
 | `pazz-agent-claude` | `Agent` + `claude-native` `Sandbox` (settings JSON, native credentials) | core |
 | `pazz-agent-codex` | `Agent` + `codex-native` `Sandbox` | core |
@@ -521,9 +525,9 @@ Claude/Codex sandbox and agent stay in one crate each: both render into one conf
 | `envs.rs`, `session.rs`, `grants.rs` | core | — | |
 | `guard.rs` | core (rules, `clean`, `check_text`, `hook`), agent crates (`AGENT_ENV` entries) | Agent | `AGENT_DOC` stays core: one text |
 | `runner.rs` | core (masking, scope entries), bin (`exec`) | — | env injection is not a seam |
-| `proxy/mod.rs` | core (`Registry`, `Placeholder`, pools), proxy (`command_env`) | Relay | `Registry::issue` loses its `pg::is_url` call: relay `extra()` |
-| `proxy/gateway.rs`, `local.rs`, `http.rs` | proxy | Relay | |
-| `pg.rs` | pg | Relay | |
+| `proxy/mod.rs` | *done:* proxy (`Relay`, `Registry`, pools, `Http`); `Placeholder` was already core | Relay | `Registry::issue` lost its `pg::is_url` call: relay `extra()` |
+| `proxy/gateway.rs`, `local.rs`, `http.rs` | *done:* proxy | Relay | |
+| `pg.rs` | *done:* pg | Relay | |
 | `broker.rs` | broker; `Req`/`Resp` → core; `client*` → bin | — | |
 | `peer.rs` | broker | — | |
 | `launch.rs` | bin (orchestration, `Plan`, broker start, `Session`); `claude_settings`, `check_claude_settings`, `CLAUDE_MASKING`, resume → agent-claude; `codex_args`, `check_codex_config` → agent-codex | Sandbox, Agent | |
@@ -543,8 +547,8 @@ Each step is one PR; `scripts/ci.sh` and the e2e scripts touching that area stay
 | 3 | *Done in part with steps 5 and 6: the root `Cargo.toml` is a workspace with members `crates/*`; the root package stays where it is (moving it to `crates/pazz` is left for when concurrent branches allow).* Workspace skeleton: root `[workspace]`, move crate to `crates/pazz` unchanged | CI green; coordinate with concurrent branches (large move) |
 | 4 | *Done.* Replace ambient globals on the store path (`vault::current()`, backend `CACHE`, `envs::set`) with an explicit context: `ctx::Ctx` (vault, environment, backend and manifest cache, vault lock), built per command in `main` and per request in `broker::answer`; the broker's `ANSWER` lock is gone | full suite |
 | 5 | *Done: `pazz_core::Store` and `Guarded` (names, only what was asked for, metadata hosts, capabilities, the per-request cache, agent write limits by caller); impls `store::AgeGit` and `backend::Helper`, which also covers the built-in Vault/OpenBao client (it speaks the same requests in-process, so no separate `VaultKv`). The broker's repeated write checks are gone (RT12).* `Store` trait in-tree; `AgeGit`, `Helper`, `VaultKv` impls; `Guarded` takes agent write rules from `backend.rs:400-446` | S*, `tests/backend.rs`, `tests/vaults.rs`, `tests/rollback.rs` |
-| 6 | *Done in part: `crates/pazz-core` holds names, meta, masking, wire types (`Req`, `Resp`, `Placeholder`), the `Store` trait and `Guarded`, and the policy (`Caller`, the command table, the gate, the protected-environment check, reach, run floor). Still in the root crate: envs and session (they read the user config), grants, guard's text rules and hook, `Registry`.* Extract `pazz-core` (names, meta, envs, session, grants, guard rules, masking, `Registry`, wire types, traits) | full suite |
-| 7 | Extract `pazz-proxy`, then `pazz-pg`; introduce `Relay`; broker dispatch by `op()` | R*, `e2e-postgres.sh` |
+| 6 | *Done in part: `crates/pazz-core` holds names, meta, masking, wire types (`Req`, `Resp`, `Placeholder`), the `Store` trait and `Guarded`, and the policy (`Caller`, the command table, the gate, the protected-environment check, reach, run floor). Still in the root crate: envs and session (they read the user config), grants, guard's text rules and hook. `Registry` went to `pazz-proxy` in step 7.* Extract `pazz-core` (names, meta, envs, session, grants, guard rules, masking, `Registry`, wire types, traits) | full suite |
+| 7 | *Done: `crates/pazz-proxy` and `crates/pazz-pg`, the `Relay` trait (3.2), broker dispatch by `op()`; R6 now has unit tests on `Registry::issue_all`. Two crates, not one (open question 8).* Extract `pazz-proxy`, then `pazz-pg`; introduce `Relay`; broker dispatch by `op()` | R*, `e2e-postgres.sh` |
 | 8 | Extract `pazz-store-helper`, then `pazz-store-age` | S*, `e2e-backend.sh`, `e2e-sync.sh`, `interop.rs` |
 | 9 | Extract `pazz-broker` | `tests/broker.rs`, `tests/audit.rs` |
 | 10 | `Agent` + `Sandbox` traits in `launch.rs`; then `pazz-agent-claude`, `pazz-agent-codex`, `pazz-sandbox-container` | X*, A*, `e2e-agents.sh`, `e2e-container.sh/.ps1` |
@@ -581,6 +585,6 @@ Steps 7–9 are independent of 10 once 6 lands.
 5. **Persistent helpers.** Himitsu's 120 req/min limit and 1Password's per-process prompts may push for a long-lived helper per broker. If adopted: `hello.persistent:true`, newline-delimited requests, same limits per request. Wait for a measured problem?
 6. **Where does `AGENT_DOC` live** once `Agent` exists — one core text (current) or per-agent? Today the text is identical for both.
 7. **`Caps.history`**: agents may overwrite in a git vault but not in a store. Is "has history" the right predicate, or should overwrite be refused for agents everywhere for uniformity?
-8. **Crate count.** `pazz-proxy` + `pazz-pg` could be one `pazz-relay` crate; `pazz-store-helper` pulls `pazz-proxy` only for the HTTP client used by vault-kv. Split HTTP client into core-free `pazz-http`, or accept the edge?
+8. *Decided (step 7): two crates. `pazz-pg` uses only `tcp_connect`, `Registry`, `Pool` and `Relay` from `pazz-proxy`; everything else in it (startup parsing, SCRAM, its own TLS policy per `sslmode`) is its own, so one crate would join two protocols that share nothing else. The local port's first-byte sniff names the `pg` op, which is wire, not code.* **Crate count.** `pazz-proxy` + `pazz-pg` could be one `pazz-relay` crate; `pazz-store-helper` pulls `pazz-proxy` only for the HTTP client used by vault-kv. Split HTTP client into core-free `pazz-http`, or accept the edge?
 9. ~~**Global state (step 4)**: before or after the workspace move?~~ Done before it: `ctx::Ctx`.
 10. **Deployments and backend vaults.** Deployments are age-only (`#35`). Should the `Store` trait be usable by the sidecar, or does deploy stay explicitly `AgeGit`?

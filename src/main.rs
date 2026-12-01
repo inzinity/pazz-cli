@@ -24,8 +24,6 @@ mod needs;
 mod ops;
 #[cfg(unix)]
 mod peer;
-mod pg;
-mod proxy;
 mod push;
 mod runner;
 mod scan;

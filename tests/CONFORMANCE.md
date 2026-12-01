@@ -56,12 +56,12 @@ Fake agent binaries check what pazz hands each sandbox; that the real sandboxes 
 | # | Tests |
 |---|---|
 | R1 | `r1_tagged_values_are_nowhere_in_the_commands_environment` (HTTP and Postgres in one run); `broker.rs::host_tagged_secrets_reach_the_command_only_as_placeholders`, `a_database_placeholder_logs_in_only_at_its_tagged_host` |
-| R2 | `broker.rs::through_the_proxy_a_value_goes_only_to_its_own_host_and_other_hosts_pass_untouched`, `a_database_placeholder_logs_in_only_at_its_tagged_host`; unit test `proxy::only_tokens_this_broker_issued_are_accepted_until_revoked` |
-| R3 | unit tests `proxy::echoes_are_masked_in_any_form_and_across_reads`, `chunked_responses_are_unframed_before_masking`, `echoes_in_other_writers_encodings_are_masked_too`, `interim_responses_and_chunk_framing_cannot_split_an_echo_past_the_mask`; through the binary: e2e-backend.sh (httpbin.org echo), since the gateway always dials port 443 with a verified certificate |
+| R2 | `broker.rs::through_the_proxy_a_value_goes_only_to_its_own_host_and_other_hosts_pass_untouched`, `a_database_placeholder_logs_in_only_at_its_tagged_host`; unit test `pazz-proxy` `tests::only_tokens_this_broker_issued_are_accepted_until_revoked` |
+| R3 | unit tests in `pazz-proxy`: `echoes_are_masked_in_any_form_and_across_reads`, `chunked_responses_are_unframed_before_masking`, `echoes_in_other_writers_encodings_are_masked_too`, `interim_responses_and_chunk_framing_cannot_split_an_echo_past_the_mask`; through the binary: e2e-backend.sh (httpbin.org echo), since the gateway always dials port 443 with a verified certificate |
 | R4 | `r4_a_database_placeholder_is_unusable_once_its_run_has_ended`; HTTP: `broker.rs::host_tagged_secrets_reach_the_command_only_as_placeholders` |
 | R5 | `r5_a_secret_tagged_only_with_wildcards_is_refused_and_nothing_else_is_released`; `broker.rs::tagged_aws_keys_are_refused_where_nothing_can_re_sign_them`, `a_database_placeholder_logs_in_only_at_its_tagged_host` (host mismatch) |
-| R6 | partial: the R5 test pins that every check runs before any token is issued. Revoking after a failed issue is only reachable at the 10,000-token cap; needs a unit test once `Registry` is extracted (spec step 7) |
-| R7 | `r7_a_database_relay_verifies_the_servers_certificate_when_the_url_says_so` (self-signed refused with `verify-full`, accepted with `require` as libpq does); HTTP upstream TLS: e2e-backend.sh (success path only), `src/proxy/http.rs` |
+| R6 | unit tests in `pazz-proxy`: `a_failed_issue_revokes_the_tokens_issued_before_it` (a relay refusing a value part-way), `at_the_cap_a_partly_issued_run_leaves_no_token_behind` (the 10,000-token cap); the R5 test pins that every check runs before any token is issued |
+| R7 | `r7_a_database_relay_verifies_the_servers_certificate_when_the_url_says_so` (self-signed refused with `verify-full`, accepted with `require` as libpq does); HTTP upstream TLS: e2e-backend.sh (success path only), `crates/pazz-proxy/src/http.rs` |
 
 Real upstreams: `scripts/e2e-postgres.sh`, `scripts/e2e-backend.sh`.
 

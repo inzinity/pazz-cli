@@ -45,14 +45,6 @@ fn executable(path: &Path, body: &str) {
     fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn dir_helper() -> String {
     root().join("contrib/backends/pazz-backend-dir").display().to_string()
 }
@@ -97,16 +89,17 @@ impl Store {
                 )
             }
             Kind::Himitsu => {
-                port = free_port();
+                let file = e.home.join("himitsu.port");
                 server = Some(Stub(
                     Command::new("python3")
                         .arg("-I")
                         .arg(root().join("scripts/himitsu-stub.py"))
-                        .args([port.to_string(), HIMITSU_PROJECT.into()])
+                        .args(["0", HIMITSU_PROJECT])
+                        .arg(&file)
                         .spawn()
                         .unwrap(),
                 ));
-                wait_for(|| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+                port = stub_port(&file).parse().unwrap();
                 envs.push(("HIMITSU_TOKEN".into(), "himi_test_secret".into()));
                 (
                     root()

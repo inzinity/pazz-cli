@@ -1,0 +1,24 @@
+[package]
+name = "pazz-proxy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+authors = ["Stefan Zvonar"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/inzinity/pazz-cli"
+publish = false
+description = "pazz's HTTP placeholders: the token registry, the relay seam, the broker's gateway, pazz run's local port and a small HTTPS client"
+
+[dependencies]
+pazz-core = { path = "../pazz-core" }
+anyhow = "1.0.104"
+base64 = "0.23.1"
+libc = "0.2.191"
+memchr = "2.8.3"
+rand = "0.10.3"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+webpki-roots = "1.0.12"
+zeroize = { version = "1.9.1", features = ["serde"] }

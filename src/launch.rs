@@ -726,7 +726,8 @@ fn codex_args(private: &[PathBuf], project: &Path, sock: &Path, env: Option<&str
 
 /// Where the boundary is already in place (a dev container served by `pazz container`, or an agent
 /// account served by `pazz broker`): no sandbox to set up and no vault here, only the hook and
-/// pre-approved pazz commands so the agent works without prompts.
+/// pre-approved pazz commands so the agent works without prompts, and pazz's instructions, given
+/// with the session as in a sandboxed one rather than written into the project.
 pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
     crate::broker::call(
         sock,
@@ -777,7 +778,9 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
             });
             store::write_private(&settings, &serde_json::to_vec_pretty(&s)?)?;
             let mut c = Command::new("claude");
-            c.arg("--settings").arg(&settings).args(&args);
+            c.arg("--settings").arg(&settings);
+            c.arg("--append-system-prompt").arg(guard::AGENT_DOC);
+            c.args(&args);
             c
         }
         Kind::Codex => {
@@ -787,6 +790,8 @@ pub fn run_brokered(kind: Kind, sock: &Path, args: &[String]) -> Result<()> {
                 .filter(|a| ["exec", "e", "review", "resume", "fork"].contains(&a.as_str()));
             c.args(sub);
             c.args([
+                "-c".to_string(),
+                format!("developer_instructions={}", toml_str(guard::AGENT_DOC)),
                 "-c".to_string(),
                 format!(
                     "hooks.PreToolUse=[{{matcher=\"*\", hooks=[{{type=\"command\", command={}}}]}}]",

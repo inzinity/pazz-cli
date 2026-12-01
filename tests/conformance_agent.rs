@@ -18,7 +18,7 @@ fn seeded() -> Env {
 }
 
 #[test]
-fn a3_brokered_sessions_get_the_hook_but_no_instructions() {
+fn a3_brokered_sessions_get_the_hook_and_the_instructions() {
     let e = seeded();
     let dir = tempfile::Builder::new().prefix("pzb").tempdir_in("/tmp").unwrap();
     let sock = dir.path().join("b.sock");
@@ -90,10 +90,11 @@ fn a3_brokered_sessions_get_the_hook_but_no_instructions() {
         codex.contains("hooks.PreToolUse") && codex.contains("hooks.UserPromptSubmit"),
         "{codex}"
     );
-    // pins current behaviour: unlike the native sandboxes, a session behind `pazz container` or
-    // `pazz broker` is not given pazz's instructions (no append-system-prompt / developer_instructions)
-    assert!(!claude.contains("--append-system-prompt"), "{claude}");
-    assert!(!codex.contains("developer_instructions"), "{codex}");
+    // as in the native sandboxes, a session behind `pazz container` or `pazz broker` is given
+    // pazz's instructions with the session, not through a file in the project
+    assert!(claude.contains("--append-system-prompt\n## Secrets (pazz)"), "{claude}");
+    assert!(codex.contains("developer_instructions=\"## Secrets (pazz)"), "{codex}");
+    assert!(!e.dir("proj/app/AGENTS.md").exists() && !e.dir("proj/app/CLAUDE.md").exists());
 }
 
 #[test]

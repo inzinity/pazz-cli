@@ -615,6 +615,21 @@ fn a_clone_refuses_trust_files_or_a_wrapped_key_the_manifest_doesnt_sign() {
 }
 
 #[test]
+fn a_remote_that_deletes_the_wrapped_key_is_refused_at_sync() {
+    let (a, bare) = machine_a();
+    a.ok(&["insert", "/x"], Some("v"));
+    a.ok(&["sync"], None);
+    let t = attacker(&bare);
+    let r = t.path().join("r");
+    git(&r, &["rm", "-q", ".identity.age"]);
+    git(&r, &["commit", "-qm", "cleanup"]);
+    git(&r, &["push", "-q"]);
+    let err = a.fail(&["sync"], None);
+    assert!(err.contains(".identity.age without the vault's signature"), "{err}");
+    assert!(a.store().join(".identity.age").exists());
+}
+
+#[test]
 fn a_wrapped_key_that_isnt_the_vaults_is_never_unlocked() {
     let (a, _bare) = Env::format1();
     let other = Env::ready();
@@ -656,12 +671,48 @@ fn trust_changes_pazz_makes_are_signed_and_a_hand_edit_is_signed_once_reviewed()
 }
 
 #[test]
+fn restoring_the_merge_driver_lines_keeps_the_vault_signed() {
+    let (a, _bare) = machine_a();
+    let attrs = a.store().join(".gitattributes");
+    let stripped: String = fs::read_to_string(&attrs)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.contains("merge=pazz-manifest"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&attrs, stripped).unwrap();
+    a.ok(&["trust", "--yes"], None);
+    a.ok(&["sync"], None);
+    assert!(fs::read_to_string(&attrs).unwrap().contains("merge=pazz-manifest"));
+    a.ok(&["trust", "verify"], None);
+}
+
+#[test]
 fn a_manifest_naming_another_vault_is_refused() {
     let (a, _bare) = machine_a();
     a.ok(&["insert", "/x"], Some("v"));
     fs::write(a.config().join("vault.id"), "0".repeat(32)).unwrap();
     let err = a.fail(&["show", "/x"], None);
     assert!(err.contains("belongs to another vault"), "{err}");
+}
+
+#[test]
+fn damaged_rollback_or_vault_id_state_is_an_error_not_first_use() {
+    let (a, _bare) = machine_a();
+    a.ok(&["insert", "/x"], Some("v"));
+    a.ok(&["sync"], None);
+    for f in ["manifest.acked", "vault.id"] {
+        let p = a.config().join(f);
+        let good = fs::read(&p).unwrap();
+        fs::write(&p, b"\xff").unwrap();
+        let err = a.fail(&["show", "/x"], None);
+        assert!(err.contains("damaged") && err.contains(f), "{f}: {err}");
+        fs::write(&p, good).unwrap();
+    }
+    // a missing file is first use
+    fs::remove_file(a.config().join("manifest.acked")).unwrap();
+    fs::remove_file(a.config().join("vault.id")).unwrap();
+    assert_eq!(a.ok(&["show", "/x"], None), "v");
 }
 
 /// Two machines sharing a device id (a copied config dir) make different states with equal clocks.

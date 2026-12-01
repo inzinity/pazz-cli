@@ -182,7 +182,7 @@ Manifests read from git history (the remote, the merge base, a restore) get step
 ### 5.4 Version clock and rollback rule
 
 - `covers(a, b)` ⇔ for every `(d, n)` in `b`: `a.get(d, 0) ≥ n` (`manifest::covers`). `merge(a, b)` = pointwise max (`manifest::merge_clocks`).
-- **Sealing** (`manifest::seal`): a writer increments its own device's counter by 1 (inserting 0 first if absent), sets the format 2 fields (§5.6, §5.7), serialises, signs, and only then writes the entry files and the manifest (`manifest::store_sealed`).
+- **Sealing** (`manifest::seal`): a writer increments its own device's counter by 1 (inserting 0 first if absent; a counter at `u64::MAX` fails the seal, never wraps), sets the format 2 fields (§5.6, §5.7), serialises, signs, and only then writes the entry files and the manifest (`manifest::store_sealed`).
 - **Acked clock** (local, §8): the merge of every manifest clock this machine accepted at clone, saw on the remote during sync, or served as a deployment (`manifest::ack`). It only grows.
 - **Rollback rule**: a manifest whose clock does not `cover` the acked clock MUST be rejected (`manifest::check_not_rolled_back`). This applies to the local manifest on every load and to the remote one before sync.
 - **Equal clocks**: two manifests with equal clocks are the same state only if their `entries` are equal too. Equal clocks with different entries (two machines sharing a `device.id`) are concurrent: sync three-way merges them (§10 step 6) and a deployment refresh refuses (§11.3).
@@ -197,9 +197,9 @@ Manifests read from git history (the remote, the merge base, a restore) get step
 ### 5.6 Signed trust state and vault id
 
 **Trust map** (`pazz_store_age::trust_map`): for every trust file selected as in §7.1, plus root `.identity.age` if present, `trust[path] = hex(SHA-256(item))`, with `item` the tagged encoding of §7.2. A writer computes it from disk at every seal. Every load of a format 2 manifest MUST check that `trust` equals the map computed from disk, or refuse ("review with `pazz trust`"). So a clone with no pin yet still refuses a reader, signer, protected list or wrapped key that no signer signed, and so does a deployment.
-- pazz's own trust edits (`init -p`, `deploy add`/`rm`, `env protect --team`, removing a folder that has its own recipients) re-pin and re-seal (`pazz_store_age::trust_and_reseal`). `pazz trust resign` re-pins and re-seals from disk (`reseal_from_disk`).
+- pazz's own trust edits (`init -p`, git setup adding the merge-driver lines to a pinned `.gitattributes`, `deploy add`/`rm`, `env protect --team`, removing a folder that has its own recipients) re-pin and re-seal (`pazz_store_age::trust_and_reseal`). `pazz trust resign` re-pins and re-seals from disk (`reseal_from_disk`).
 - `pazz trust` re-pins after confirmation, then, if the signed map differs from disk, lists the differing paths, asks, and re-seals (`src/admin.rs` `trust`).
-- Sync, after the rebase and the pin check, refuses if any trust file on disk (including `.identity.age`) hashes to a value that neither `L.trust` nor `R.trust` lists, whenever at least one of them is format 2. Only files present on disk are checked; see W18.
+- Sync, after the rebase and the pin check, whenever at least one of `L` and `R` is format 2, refuses unless every path on disk or in `L.trust` or `R.trust` (including `.identity.age`) is, on disk, as some format 2 side lists it. Absent counts as a value: a deletion passes only if one side signed the file absent (W18).
 
 **Vault id**: `vault` names the vault.
 - At a seal, `vault` is carried from the manifest being sealed, else the locally recorded id, else a new one: `hex(SHA-256("pazz-vault-id\0" || root_commit_sha))[0..32]`, where `root_commit_sha` is the lowest line of `git rev-list --max-parents=0 HEAD`, so every machine upgrading the same format 1 vault derives the same id. Without git history (a new vault at `init`) it is 16 random bytes (`manifest::new_vault_id`).
@@ -289,7 +289,7 @@ Stored in the pazz config dir (`<config>/pazz`) for the default vault, or `vault
 | `vault.id` | §5.6 |
 | `vault.lock` | `flock` held while writing or syncing (`vault_lock`) |
 
-A compatible verifier MUST keep equivalents of `manifest.acked`, `recipients.pin` and `vault.id`. Without them, rollback, trust-change and vault-swap detection do not exist. pazz reads a missing or malformed `manifest.acked` as an empty clock, and a missing or empty `vault.id` as no recorded id.
+A compatible verifier MUST keep equivalents of `manifest.acked`, `recipients.pin` and `vault.id`. Without them, rollback, trust-change and vault-swap detection do not exist. pazz reads a missing `manifest.acked` as an empty clock and a missing `vault.id` as no recorded id (first use). One that can't be read or parsed (`vault.id` must be 32 hex chars) is an error, never read as empty; deleting it is the recovery, and accepts the remote's current signed state as on first use.
 
 ## 9. Git requirements
 
@@ -321,7 +321,7 @@ The working tree changes only at step 7. Steps 8–10 undo it on any failure.
 
 ### 10.1 Restoring from history
 
-`pazz history <name> --restore <rev>` (`src/admin.rs` `restore`). `rev` MUST NOT start with `-` or contain `:`. A past version is accepted only if the manifest at `rev`, verified with the **current** signers (`manifest_at`), maps `P` to `hash(ct@rev, meta@rev)`. The value is then written as a new version: encrypted to the current recipients, with the entry's current metadata, and sealed with a new clock.
+`pazz history <name> --restore <rev>` (`src/admin.rs` `restore`). `rev` MUST NOT start with `-` or contain `:`. The `.age` and `.meta` blobs at `rev` are size-checked with `git cat-file -s` against the caps of §12 before reading. A past version is accepted only if the manifest at `rev`, verified with the **current** signers (`manifest_at`), maps `P` to `hash(ct@rev, meta@rev)`. The value is then written as a new version: encrypted to the current recipients, with the entry's current metadata, and sealed with a new clock.
 
 ## 11. Deployments
 
@@ -365,7 +365,7 @@ The token is a bearer secret and is not signed or MACed. It is read from `PAZZ_D
 6. At **start** only (`deploy run`, `deploy serve`): refuse if `now ≥ expires`. `deploy serve --allow-expired` starts anyway, with a logged warning; it is human-only in the command table (`pazz_core::policy`), so refused in an agent session, and `deploy run` has no such option. Log a warning, at most hourly, if under 3 days are left.
 7. A running sidecar repeats steps 2–5 before every answer (`serving_still_valid`, called by the broker).
 8. Reading: any signed entry under the folder (at any depth) missing from the checkout is an error; only entries directly in the folder are served, each verified per §5.5 (`src/runner.rs` `folder_entries`).
-9. Refresh (`deploy serve --refresh`): `git fetch origin HEAD`; check the sizes of `FETCH_HEAD`'s manifest and signature (§12) with `git cat-file -s`, then verify the manifest with the token signers (steps 1–4 of §5.3). If its clock and entries equal the current ones, do nothing. If the clocks are equal but the entries differ, or it doesn't cover the current clock, refuse. Apply step 3, and refuse it if `now ≥ expires`; then `git reset --hard FETCH_HEAD`. A failed refresh leaves the checkout as it was, so a sidecar never moves to an expired or older state. The fetched tree itself (entries, trust files) is checked only by the next answer's step 7 (W19).
+9. Refresh (`deploy serve --refresh`): `git fetch origin HEAD`; check the sizes of `FETCH_HEAD`'s manifest and signature (§12) with `git cat-file -s`, then verify the manifest with the token signers (steps 1–4 of §5.3). If its clock and entries equal the current ones, do nothing. If the clocks are equal but the entries differ, or it doesn't cover the current clock, refuse. Apply step 3, and refuse it if `now ≥ expires`; then, with requests held, `git reset --hard FETCH_HEAD`, load the manifest per step 2 (including the trust map against the checkout) and require the checkout to be consistent with it (§5.5); if not, `git reset --hard` back to the previous commit and refuse (W19). A failed refresh leaves the checkout as it was, so a sidecar never moves to an expired, older or tampered state.
 
 Deployments are read-only and hold no signing key.
 
@@ -417,7 +417,7 @@ Severity is a rough guide: **H** = an attacker with push access can affect confi
 
 **W1 (M). Trust-file digest not injective.** *Fixed in format 2*: the digest is tagged and length-prefixed (§7.2); `digest_v1` only migrates old pins and fingerprints.
 
-**W2 (M). `.identity.age` unauthenticated.** *Mostly fixed in format 2*: the manifest signs it (clone and sync refuse an unsigned one) and unlocking refuses a key that isn't the vault's (§4.1, any format). Still open: it is not pinned or fingerprinted; a fresh clone of a format 1 state copies it unverified (the unlock check then catches a swapped key); its deletion slips through sync (W18). Offline passphrase guessing against it is by design.
+**W2 (M). `.identity.age` unauthenticated.** *Mostly fixed in format 2*: the manifest signs it (clone and sync refuse an unsigned one) and unlocking refuses a key that isn't the vault's (§4.1, any format). Still open: it is not pinned or fingerprinted; a fresh clone of a format 1 state copies it unverified (the unlock check then catches a swapped key). Its deletion is refused at sync (W18, fixed). Offline passphrase guessing against it is by design.
 
 **W3 (M). The trust root is TOFU.** *Narrowed in format 2*: the manifest vouches for recipients, the protected list and the wrapped key, so a clone trusts only the signers (and what they signed) on first use. Still open: `init --remote` without `--fingerprint` pins whatever signers the remote has; the fingerprint is optional, shows 128 bits, and covers every trust file rather than the signers alone (P3 remainder).
 
@@ -447,15 +447,15 @@ Severity is a rough guide: **H** = an attacker with push access can affect confi
 
 **W14 (L). Armor is accepted on read but never written** for entries (`crypto::decrypt` vs `crypto::encrypt`). Hashing is over file bytes, so the armored and binary forms of one ciphertext are different entries. This is harmless, but it is a second encoding a reimplementation must support or reject explicitly. The wrapped identity is the reverse: written armored, binary accepted.
 
-**W15 (L). Unbounded read on refresh.** *Fixed*: the deployment refresh checks `git cat-file -s` against the caps before reading. `history --restore` still reads the old `.age` and `.meta` blobs with `git show` and no size cap (`src/admin.rs` `restore`).
+**W15 (L). Unbounded read on refresh.** *Fixed*: the deployment refresh and `history --restore` check `git cat-file -s` against the caps before reading (§11.3, §10.1).
 
 **W16 (L). Only the root `.gitattributes` is pinned or signed.** A nested `.gitattributes` can assign attributes to entry files, such as `filter=lfs` (where git-lfs is configured globally) or `merge=pazz-manifest` (keep-ours). The `* -text` override and the step-9 hash check make this fail closed (refuse), not open, but it is an easy DoS.
 
-**W17 (L). Clock arithmetic.** `+= 1` on `u64` has no overflow check (`manifest::seal`); a release build wraps to 0. Unreachable in practice; counters SHOULD stay below 2^63 (P7 remainder).
+**W17 (L). Clock arithmetic.** *Fixed*: `manifest::seal` uses checked addition and fails instead of wrapping to 0 (§5.4). Still open: the 2^63 cap (P7 remainder).
 
-**W18 (L). Sync's signed-trust check sees only files on disk.** It refuses a trust file whose hash neither side signed, but not a signed trust file that the rebase deleted. Pinned files are covered by the pin check; `.identity.age` is not. A remote that deletes `.identity.age` makes the on-disk manifest fail its trust check, so sync re-seals (§10 step 10) and signs the deletion whenever it can sign. Effect: new clones fail ("remote store has no identity"); existing machines keep their local copy.
+**W18 (L). Sync's signed-trust check saw only files on disk.** *Fixed*: a signed trust file missing after the rebase must be signed absent by one side (§5.6). It refused a trust file whose hash neither side signed, but not a signed trust file that the rebase deleted. Pinned files are covered by the pin check; `.identity.age` is not. A remote that deletes `.identity.age` makes the on-disk manifest fail its trust check, so sync re-seals (§10 step 10) and signs the deletion whenever it can sign. Effect: new clones fail ("remote store has no identity"); existing machines keep their local copy.
 
-**W19 (L). Refresh moves to a tree it hasn't checked.** `refresh_checkout` verifies only the fetched manifest before `reset --hard`. If the fetched tree doesn't match it (tampered entries or trust files), the next answer's checks refuse every request until a later refresh reaches a good state, instead of the sidecar staying on the last good checkout. Fails closed (DoS only).
+**W19 (L). Refresh moved to a tree it hadn't checked.** *Fixed*: after `reset --hard` and before any request sees it, the checkout must load and be consistent with its manifest, or the refresh resets back (§11.3). `refresh_checkout` verified only the fetched manifest before `reset --hard`. If the fetched tree doesn't match it (tampered entries or trust files), the next answer's checks refuse every request until a later refresh reaches a good state, instead of the sidecar staying on the last good checkout. Fails closed (DoS only).
 
 ## 17. Proposed changes
 
@@ -480,7 +480,7 @@ The proposals below are **not implemented**.
 
 **P7 remainder. Device ids and counters** (W5, W17).
 - Device ids MUST be 16 hex chars, generated randomly, and never copied between machines. A machine that detects a duplicate id regenerates `device.id`.
-- Counters are below 2^63; a seal that would exceed it fails.
+- Counters are below 2^63; a seal that would exceed it fails. (Overflow of `u64` already fails, W17.)
 
 **P8. Freeze line endings and armor** (W14).
 - Entries MUST be binary age and readers MUST reject armored entries.

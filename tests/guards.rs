@@ -670,25 +670,10 @@ fn plain_agents_get_a_warning_on_a_new_install_and_what_the_config_says_after() 
             .unwrap()
             .lines()
             .filter(|l| !l.starts_with("plain_agents"))
-            .map(|l| {
-                format!(
-                    "{l}
-"
-                )
-            })
+            .map(|l| format!("{l}\n"))
             .collect()
     };
-    let set = |mode: &str| {
-        fs::write(
-            &cfg,
-            format!(
-                "plain_agents = \"{mode}\"
-{}",
-                without_key()
-            ),
-        )
-        .unwrap()
-    };
+    let set = |mode: &str| fs::write(&cfg, format!("plain_agents = \"{mode}\"\n{}", without_key())).unwrap();
     let warned = || pz(&e, &["ls"], None, AGENT).err.contains("wasn't started by pazz");
 
     assert!(warned(), "a new install warns");

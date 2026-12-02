@@ -1,0 +1,55 @@
+name: e2e
+# The end-to-end scripts that need a machine with no pazz vault: a fresh runner is one. By hand
+# only (Actions -> e2e -> Run workflow). The agents job runs a short real session per agent and
+# needs the ANTHROPIC_API_KEY and OPENAI_API_KEY secrets; without them it is skipped. Agents run on
+# macOS: on Linux, Claude Code's sandbox blocks the broker socket (docs/sandboxed-agents.md).
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked
+      - run: bash scripts/e2e-container.sh
+      - run: bash scripts/e2e-deploy.sh
+  sync:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # a runner has no login session, so no systemd user manager until lingering starts one
+      - if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          until [ -S "/run/user/$(id -u)/bus" ]; do sleep 1; done
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - run: cargo build --locked
+      - run: bash scripts/e2e-sync.sh
+  agents:
+    runs-on: macos-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - if: env.ANTHROPIC_API_KEY == '' || env.OPENAI_API_KEY == ''
+        run: echo "::notice::agents e2e skipped: set the ANTHROPIC_API_KEY and OPENAI_API_KEY secrets"
+      - if: env.ANTHROPIC_API_KEY != '' && env.OPENAI_API_KEY != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: env.ANTHROPIC_API_KEY != '' && env.OPENAI_API_KEY != ''
+        run: |
+          npm install -g @anthropic-ai/claude-code @openai/codex@0.159.1
+          printenv OPENAI_API_KEY | codex login --with-api-key
+          cargo build --locked
+          bash scripts/e2e-agents.sh

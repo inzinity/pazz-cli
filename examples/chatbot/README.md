@@ -16,6 +16,8 @@ Anthropic API code with nothing pazz-specific in it.
                                               └──> api.anthropic.com, with the real key
 ```
 
+Production apps more often get their keys from the platform: a cloud secrets manager, Kubernetes secrets, or workload identity with no stored key at all. This demo shows the other shape, a key held outside the app's container; [when to use which](../../docs/deployed-agents.md#when-to-use-something-else).
+
 ## Run it
 
 You need pazz installed, podman or docker, and an Anthropic API key. Use a fresh key with a low

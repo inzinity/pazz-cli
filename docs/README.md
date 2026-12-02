@@ -28,6 +28,7 @@ Start with the [README](../README.md): what pazz does, who it's for, installing 
 |---|---|
 | [SECURITY.md](../SECURITY.md) | How to report a vulnerability, the model in brief, known limitations. |
 | [Threat model](spec/threat-model.md) | Assets, actors, trust boundaries and every control in detail. |
+| [Peer review brief](peer-review.md) | A few hours' review before release: is it useful, how much it depends on the agent vendors, do the claims hold. |
 | [Audit package](AUDIT.md) | Material for an external security review: scope, modules and questions. |
 | [Security reviews](security-reviews.md) | The maintainer's own review rounds and what they fixed (not an audit). |
 

@@ -50,6 +50,12 @@ pazz deploy add myapp-prod --path @prod --out myapp-prod.token
 pazz sync
 ```
 
+## When to use something else
+
+Production apps and agents are usually built on an SDK and deployed as services, and most platforms already have a way to give them credentials: a cloud secrets manager (AWS Secrets Manager, Google Secret Manager, Azure Key Vault, HashiCorp Vault), Kubernetes secrets, or workload identity (IAM roles, OIDC federation, Anthropic's Workload Identity Federation), where there is no stored key at all. Use those where you have them: they bring the platform's access control, rotation and audit, and are reviewed far more widely than pazz.
+
+A pazz deployment fits when the agent should use the same vault and rules as your own machines, when you want an API key held outside the agent's container as a placeholder, or when you have no secrets manager to hand: a VM, a small server, CI on a personal project.
+
 ## Examples
 
 ### Kubernetes: agent with a sidecar

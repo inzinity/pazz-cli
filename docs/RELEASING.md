@@ -10,6 +10,7 @@ pazz follows [semantic versioning](https://semver.org). Before 1.0, a minor vers
    scripts/ci.sh
    cargo build && scripts/e2e-agents.sh && scripts/e2e-container.sh && scripts/e2e-deploy.sh && scripts/e2e-sync.sh && scripts/e2e-backend.sh && scripts/e2e-postgres.sh
    ```
+   The e2e scripts refuse in an account with a vault: run them from another user account, or run the `e2e` workflow by hand for container, deploy and sync ([CONTRIBUTING](../CONTRIBUTING.md#development)).
 3. **Windows build.** Run the `ci` workflow by hand (Actions → ci → Run workflow).
 4. **Release pull request.** Open a pull request with the version and notes (`chore: release vX.Y.Z`) and squash-merge it.
 5. **Tag the merged commit:**

@@ -99,6 +99,8 @@ pub enum Confirm {
 }
 
 pub struct Policy<H> {
+    /// Kernel uids answered on the socket; none answers nobody (a container relay never comes
+    /// through the socket).
     #[cfg(unix)]
     pub uids: Vec<u32>,
     pub allow: Vec<PathBuf>,
@@ -106,7 +108,7 @@ pub struct Policy<H> {
     /// Entries (store paths, so environment and scope included) approved "for this session" in the
     /// dialog; a release of only these needs no new answer.
     pub approved: std::sync::Mutex<Vec<String>>,
-    /// After a "no" (denied, cancelled, timed out), no new dialog until then: an agent can't wear the
+    /// After a "no" (denied or cancelled; not a dialog left unanswered), no new dialog until then: an agent can't wear the
     /// person down with repeated prompts.
     pub quiet_until: std::sync::Mutex<Option<Instant>>,
     /// Also release secrets from scopes above the allowed directories (e.g. shared parent credentials).
@@ -239,17 +241,23 @@ pub fn read_request(conn: &mut UnixStream, deadline: Instant, max: usize) -> Res
         if left.is_zero() {
             bail!("request timed out");
         }
-        conn.set_read_timeout(Some(left))?;
+        // macOS refuses socket options once the peer has closed, though what it sent is still
+        // there to read
+        if let Err(e) = conn.set_read_timeout(Some(left))
+            && e.raw_os_error() != Some(libc::EINVAL)
+        {
+            return Err(e.into());
+        }
         let n = conn.read(&mut *chunk)?;
         if n == 0 {
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if chunk[..n].contains(&b'\n') {
-            break;
-        }
         if buf.len() > max {
             bail!("request too large");
+        }
+        if chunk[..n].contains(&b'\n') {
+            break;
         }
     }
     match String::from_utf8(std::mem::take(&mut *buf)) {
@@ -288,7 +296,7 @@ fn handle<H: Host>(mut conn: UnixStream, policy: &Policy<H>) -> Result<()> {
             Code::Refused,
             "this broker serves another agent session; a process detached from it (`( cmd &)`, `nohup`, `setsid`) is refused too, so start a long-running command with the tool's own background mode".into(),
         ).into())
-    } else if policy.uids.is_empty() || policy.uids.contains(&uid) {
+    } else if policy.uids.contains(&uid) {
         match read_request(&mut conn, Instant::now() + Duration::from_secs(5), MAX_REQUEST)
             .and_then(|line| serde_json::from_str::<Req>(&line).context("bad request"))
             .map_err(|e| Code::BadRequest.on(e))
@@ -483,11 +491,12 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
     // may gain new entries the user approves one by one, so credentials can get into it, but nothing
     // in it is replaced or removed: that would let an agent quietly redirect production. Checked
     // against this request's vault: the start-up check knew only the vault resolved there, if any
+    let protected = cx.protected()?;
     let protected_env = match cx.env() {
         Some(e) => pazz_core::policy::check_env(
             policy.caller(),
             e,
-            cx.is_protected(e),
+            protected.iter().any(|p| p == e),
             Some((&policy.envs, &policy.opened)),
         )
         .map_err(|e| Code::Refused.on(e))?
@@ -546,7 +555,16 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                     .map_err(|e| Code::Refused.on(e))?;
             }
             // decided before anything is decrypted
-            if !approved(cx, policy, who, &scope, &req.argv, &names, &paths)? {
+            if !approved(
+                cx,
+                policy,
+                who,
+                &scope,
+                &req.argv,
+                &names,
+                &paths,
+                protected_env.is_some(),
+            )? {
                 refuse!(Declined, "the user declined");
             }
             cx.guarded().prefetch(&paths)?;
@@ -584,7 +602,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "ls" => Ok(Resp {
             ok: true,
-            names: cx.names(&scope),
+            names: listed(cx, &scope),
             ..Default::default()
         }),
         // what this session may use, and what exists here that it may not
@@ -594,15 +612,14 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 cx.env().unwrap_or("shared values only (choose one with --env)")
             )];
             for e in &policy.envs {
-                let note = if cx.is_protected(e) {
+                let note = if protected.contains(e) {
                     " (run, and add new entries; each approved)"
                 } else {
                     ""
                 };
                 names.push(format!("allowed  {e}{note}"));
             }
-            let present: std::collections::BTreeSet<String> = cx
-                .names(&scope)
+            let present: std::collections::BTreeSet<String> = listed(cx, &scope)
                 .iter()
                 .filter_map(|p| pazz_core::env_of(p).map(String::from))
                 .collect();
@@ -617,8 +634,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "find" => Ok(Resp {
             ok: true,
-            names: cx
-                .names(&scope)
+            names: listed(cx, &scope)
                 .into_iter()
                 .filter(|s| read_meta(cx, s).matches(s, &req.name))
                 .map(|s| format!("{}{}", pazz_core::clean(&s), read_meta(cx, &s).describe()))
@@ -629,7 +645,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             let p = existing(cx, &scope, &req.name)?;
             let leaf = p.rsplit('/').next().unwrap_or(&p).to_string();
             let mut names = vec![format!("{}{}", pazz_core::clean(&p), read_meta(cx, &p).describe())];
-            for o in cx.names(&scope) {
+            for o in listed(cx, &scope) {
                 if o != p && o.ends_with(&format!("/{leaf}")) && strip_env(&o) == strip_env(&p) {
                     names.push(format!("  also: {}", pazz_core::clean(&o)));
                 }
@@ -642,7 +658,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "request" => {
             let t = target(cx.env(), &scope, &req.name)?;
-            cx.check_shared_write(&t).map_err(|e| Code::Refused.on(e))?;
+            pazz_core::envs::check_shared_write(&t, &protected, || cx.guarded().names())
+                .map_err(|e| Code::Refused.on(e))?;
             if cx.exists(&t) && !req.force {
                 refuse!(
                     Exists,
@@ -653,21 +670,16 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             if protected_env.is_some() {
                 still_free(cx, &scope, &req.name, &t)?;
             }
-            check_quiet(policy)?;
-            eprintln!("[pazz broker] {who} asks the user for {}", pazz_core::clean(&t));
             pazz_core::check_meta(&req.keywords, req.description.as_deref(), None)
                 .map_err(|e| Code::BadRequest.on(e))?;
-            let v = match dialog(cx, || policy.host.ask_value(&t, req.description.as_deref())) {
-                Ok(v) => v,
-                Err(e) => {
-                    set_quiet(policy);
-                    return Err(e);
-                }
-            };
+            check_quiet(policy)?;
+            eprintln!("[pazz broker] {who} asks the user for {}", pazz_core::clean(&t));
+            let v = dialog(cx, || policy.host.ask_value(&t, req.description.as_deref()))
+                .inspect_err(|e| quiet_after(policy, e))?;
             if protected_env.is_some() {
                 still_free(cx, &scope, &req.name, &t)?;
             }
-            cx.store_requested(&t, &v, &req.keywords, req.description.clone())?;
+            cx.write(&t, &v, &req.keywords, req.description.clone(), "add")?;
             eprintln!("[pazz broker] {who} request {}: stored", pazz_core::clean(&t));
             Ok(Resp {
                 ok: true,
@@ -686,10 +698,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 refuse!(Unsupported, "`request-access` works only inside `pazz claude`");
             }
             // a malformed ask is the agent's mistake, not the user's "no": it doesn't silence asking
-            policy
-                .host
-                .check_grants(&req.argv)
-                .map_err(|e| Code::BadRequest.on(e))?;
+            pazz_core::grants::parse_all(&req.argv).map_err(|e| Code::BadRequest.on(e))?;
             check_quiet(policy)?;
             eprintln!(
                 "[pazz broker] {who} asks for access: {:?}",
@@ -700,14 +709,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                     .host
                     .request_grants(&project_of(&cwd), &req.argv, req.description.as_deref())
             });
-            let msg = match granted {
-                Ok(m) => m,
-                Err(e) if Code::of(&e) == Code::NoAnswer => return Err(e),
-                Err(e) => {
-                    set_quiet(policy);
-                    return Err(e);
-                }
-            };
+            let msg = granted.inspect_err(|e| quiet_after(policy, e))?;
             Ok(Resp {
                 ok: true,
                 names: vec![msg],
@@ -716,7 +718,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "generate" | "insert" => {
             let t = target(cx.env(), &scope, &req.name)?;
-            cx.check_shared_write(&t).map_err(|e| Code::Refused.on(e))?;
+            pazz_core::envs::check_shared_write(&t, &protected, || cx.guarded().names())
+                .map_err(|e| Code::Refused.on(e))?;
             if cx.exists(&t) && !req.force {
                 refuse!(Exists, "{} exists (use -f to overwrite)", pazz_core::clean(&t));
             }
@@ -732,6 +735,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 };
                 v
             };
+            pazz_core::check_meta(&req.keywords, req.description.as_deref(), Some(&value))
+                .map_err(|e| Code::BadRequest.on(e))?;
             if let Some(e) = &protected_env {
                 still_free(cx, &scope, &req.name, &t)?;
                 if !approved_write(cx, policy, who, e, &t)? {
@@ -739,7 +744,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 }
                 still_free(cx, &scope, &req.name, &t)?;
             }
-            cx.store_value(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
+            cx.write(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
             eprintln!("[pazz broker] {who} {} {}", req.op, pazz_core::clean(&t));
             Ok(Resp {
                 ok: true,
@@ -749,6 +754,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "tag" => {
             let p = existing(cx, &scope, &req.name)?;
+            pazz_core::check_meta(&req.keywords, req.description.as_deref(), None)
+                .map_err(|e| Code::BadRequest.on(e))?;
             cx.tag(&p, &req.keywords, req.description.clone())?;
             eprintln!("[pazz broker] {who} tag {}", pazz_core::clean(&p));
             Ok(Resp {
@@ -758,7 +765,8 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "rm" => {
             let p = existing(cx, &scope, &req.name)?;
-            cx.check_shared_write(&p).map_err(|e| Code::Refused.on(e))?;
+            pazz_core::envs::check_shared_write(&p, &protected, || cx.guarded().names())
+                .map_err(|e| Code::Refused.on(e))?;
             cx.remove(&p)?;
             eprintln!("[pazz broker] {who} rm {}", pazz_core::clean(&p));
             Ok(Resp {
@@ -781,6 +789,33 @@ fn check_version(req: &Req) -> Result<()> {
             pazz_core::VERSION
         ),
     }
+}
+
+/// Entries under `prefix`. A store that can't be listed lists nothing: whoever must know, such as
+/// a release, reads the store itself and fails.
+fn listed(cx: &impl Vault, prefix: &str) -> Vec<String> {
+    match cx.guarded().names() {
+        Ok(v) => v
+            .into_iter()
+            .filter(|p| prefix.is_empty() || p.starts_with(&format!("{prefix}/")))
+            .collect(),
+        Err(e) => {
+            eprintln!("[pazz broker] {e:#}");
+            Vec::new()
+        }
+    }
+}
+
+/// A value, or none for an entry the store lists but holds nothing readable.
+fn value(cx: &impl Vault, path: &str) -> Result<Option<Zeroizing<String>>> {
+    let v = cx.guarded().text(path)?;
+    if v.is_none() {
+        eprintln!(
+            "[pazz broker] {} is listed in the store but has no value pazz can read (it reads the field `value`, or the only field); skipped",
+            pazz_core::clean(path)
+        );
+    }
+    Ok(v)
 }
 
 /// For display: metadata a store failed to give reads as empty.
@@ -839,8 +874,7 @@ fn answer_fixed<H: Host>(cx: &H::Vault, who: &str, req: &Req, folder: &str, poli
         }),
         "ls" => Ok(Resp {
             ok: true,
-            names: cx
-                .names(folder)
+            names: listed(cx, folder)
                 .into_iter()
                 .filter(|s| !s[folder.len() + 1..].contains('/'))
                 .collect(),
@@ -871,7 +905,7 @@ fn release<H: Host>(
         let hosts = cx.guarded().meta(p)?.hosts;
         // in a Claude session its own proxy holds tagged API keys; only databases come from here
         if (policy.no_hosted || policy.held.is_some()) && !hosts.is_empty() {
-            match cx.value(p)? {
+            match value(cx, p)? {
                 Some(v) if pazz_pg::is_url(&v) => {}
                 _ if policy.held.as_ref().is_some_and(|h| !h.contains(p)) => refuse!(
                     Refused,
@@ -900,7 +934,7 @@ fn release<H: Host>(
                         pazz_core::clean(p)
                     );
                 };
-                if let Some(v) = cx.value(p)? {
+                if let Some(v) = value(cx, p)? {
                     let relay = *RELAYS
                         .iter()
                         .find(|r| r.claims(&v))
@@ -915,7 +949,7 @@ fn release<H: Host>(
                     issue.push((k.clone(), v, host.clone(), relay));
                 }
             }
-            _ => env.extend(cx.value(p)?.map(|v| (k.clone(), v))),
+            _ => env.extend(value(cx, p)?.map(|v| (k.clone(), v))),
         }
     }
     // asked for by name, a secret Claude Code holds is reported, not silently left out
@@ -1047,12 +1081,21 @@ fn check_quiet<H>(policy: &Policy<H>) -> Result<()> {
     Ok(())
 }
 
+/// Only a "no" silences asking: no answer (the person away) or no desktop is not one.
+fn quiet_after<H>(policy: &Policy<H>, e: &anyhow::Error) {
+    if Code::of(e) == Code::Declined {
+        set_quiet(policy);
+    }
+}
+
 fn set_quiet<H>(policy: &Policy<H>) {
     *policy.quiet_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(60));
 }
 
-/// `paths` are what would be released (their names shown as `names`).
+/// `paths` are what would be released (their names shown as `names`); `protected`: from an opened
+/// protected environment, so never for the session.
 #[cfg_attr(not(unix), allow(unused_variables))]
+#[allow(clippy::too_many_arguments)]
 fn approved<H: Host>(
     cx: &H::Vault,
     policy: &Policy<H>,
@@ -1061,8 +1104,8 @@ fn approved<H: Host>(
     argv: &[String],
     names: &[&str],
     paths: &[&str],
+    protected: bool,
 ) -> Result<bool> {
-    let protected = policy.confirm != Confirm::Off && cx.env().is_some_and(|e| cx.is_protected(e));
     approve(policy, paths, protected, |session_ok| match policy.confirm {
         Confirm::Off => Ok(Approval::Once),
         #[cfg(unix)]
@@ -1095,7 +1138,9 @@ fn approve<H>(
     if policy.confirm == Confirm::Off {
         return Ok(true);
     }
-    {
+    // a protected environment's runs inherit shared entries, which may have been allowed for the
+    // session elsewhere: they are asked all the same
+    if !protected {
         let ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
         if paths.iter().all(|p| ok.iter().any(|a| a == p)) {
             return Ok(true);
@@ -1126,13 +1171,7 @@ fn approved_write<H: Host>(cx: &H::Vault, policy: &Policy<H>, who: &str, env: &s
         // unreachable: `--allow-protected` forces approval on
         Confirm::Off => return Ok(false),
         #[cfg(unix)]
-        Confirm::Terminal => {
-            let yes = dialog(cx, || ask_write(who, env, path))?;
-            if !yes {
-                set_quiet(policy);
-            }
-            return Ok(yes);
-        }
+        Confirm::Terminal => dialog(cx, || ask_write(who, env, path))?,
         Confirm::Dialog => {
             let msg = format!(
                 "An agent session wants to add a new secret to protected environment {}:\n  {}\n\nThe agent supplies the value, so treat it as seen by the agent. It adds a variable runs didn't have, overriding nothing, but code that reads it will use the agent's value: allow it only if you expect it.\n\nAllowing stores it in the vault.",
@@ -1180,16 +1219,41 @@ fn still_free(cx: &impl Vault, scope: &str, name: &str, path: &str) -> Result<()
 }
 
 #[cfg(unix)]
-fn ask_write(who: &str, env: &str, path: &str) -> Result<bool> {
+fn ask_write(who: &str, env: &str, path: &str) -> Result<Approval> {
     let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     write!(
         tty,
         "[pazz broker] {who} wants to add {} to protected environment {env:?}; the agent supplies the value. Allow? [y/N] ",
         pazz_core::clean(path)
     )?;
+    Ok(match tty_line(tty, TTY_WAIT)? {
+        Some(l) if l.trim().eq_ignore_ascii_case("y") => Approval::Once,
+        Some(_) => Approval::Deny,
+        None => Approval::NoAnswer,
+    })
+}
+
+/// As long as a dialog waits (`NO_ANSWER`).
+#[cfg(unix)]
+const TTY_WAIT: Duration = Duration::from_secs(300);
+
+/// A line typed at the broker's terminal, or none once `wait` has passed.
+#[cfg(unix)]
+fn tty_line(tty: std::fs::File, wait: Duration) -> Result<Option<String>> {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: tty.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    match unsafe { libc::poll(&mut fd, 1, wait.as_millis() as libc::c_int) } {
+        0 => return Ok(None),
+        n if n < 0 => return Err(std::io::Error::last_os_error().into()),
+        _ => {}
+    }
     let mut l = String::new();
     BufReader::new(tty).read_line(&mut l)?;
-    Ok(l.trim().eq_ignore_ascii_case("y"))
+    Ok(Some(l))
 }
 
 #[cfg(unix)]
@@ -1203,8 +1267,9 @@ fn ask(cx: &impl Vault, who: &str, scope: &str, argv: &[String], names: &[&str],
         argv.iter().map(|a| pazz_core::clean(a)).collect::<Vec<_>>(),
         if session_ok { ", a = for this session" } else { "" }
     )?;
-    let mut l = String::new();
-    BufReader::new(tty).read_line(&mut l)?;
+    let Some(l) = tty_line(tty, TTY_WAIT)? else {
+        return Ok(Approval::NoAnswer);
+    };
     Ok(match l.trim() {
         a if a.eq_ignore_ascii_case("y") => Approval::Once,
         a if session_ok && a.eq_ignore_ascii_case("a") => Approval::Session,
@@ -1263,6 +1328,37 @@ mod tests {
             .unwrap()
         );
         assert!(approve(&p, &["a"], false, never).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_request_line_over_the_limit_is_refused_even_with_its_newline_in_the_last_chunk() {
+        for (len, ok) in [(MAX_REQUEST, true), (MAX_REQUEST + 1, false)] {
+            let (mut a, mut b) = UnixStream::pair().unwrap();
+            let line = format!("{}\n", "a".repeat(len - 1));
+            let w = std::thread::spawn(move || {
+                let _ = b.write_all(line.as_bytes());
+            });
+            let r = read_request(&mut a, Instant::now() + Duration::from_secs(5), MAX_REQUEST);
+            assert_eq!(r.is_ok(), ok, "{len}: {:?}", r.err());
+            drop(a);
+            w.join().unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_terminal_stops_waiting_as_a_dialog_does() {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let (r, mut w) = unsafe {
+            use std::os::fd::FromRawFd;
+            (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1]))
+        };
+        let r2 = r.try_clone().unwrap();
+        assert_eq!(tty_line(r, Duration::from_millis(50)).unwrap(), None);
+        w.write_all(b"y\n").unwrap();
+        assert_eq!(tty_line(r2, Duration::from_millis(50)).unwrap().as_deref(), Some("y\n"));
     }
 }
 

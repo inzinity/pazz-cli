@@ -2,7 +2,7 @@
 
 # pazz documentation
 
-Start with the [README](../README.md): what pazz does, installing it and the quick start. [Using pazz](usage.md) covers the rest of day-to-day use: organising secrets and vaults, settings, the ways to run an agent, syncing, recovery, every command and environment variable.
+Start with the [README](../README.md): what pazz does, who it's for, installing it, the quick start and the principles it is built to. [Using pazz](usage.md) covers the rest of day-to-day use: organising secrets and vaults, settings, the ways to run an agent, syncing, recovery, every command and environment variable.
 
 ## Using pazz with agents
 
@@ -19,8 +19,8 @@ Start with the [README](../README.md): what pazz does, installing it and the qui
 
 | Document | What's in it |
 |---|---|
-| [Architecture](architecture.md) | Goals, components, data flows (including placeholders and backend vaults) and trust boundaries, with diagrams; the best practices followed, with sources; the target core/plugin architecture. |
-| [Agents and credentials: the 2026 norm](agents-and-credentials-2026.md) | What has become standard practice, the full comparison with Bitwarden Agent Access, 1Password, Infisical Agent Vault and OneCLI, and the roadmap. |
+| [Architecture](architecture.md) | Goals, components, data flows (including placeholders and backend vaults) and trust boundaries, with diagrams; the core and its plugin crates; the best practices followed, with sources. |
+| [Agents and credentials: the 2026 norm](agents-and-credentials-2026.md) | What has become standard practice, the full comparison with Bitwarden Agent Access, 1Password, Infisical Agent Vault and OneCLI, and what isn't built yet. |
 
 ## Security
 
@@ -33,15 +33,15 @@ Start with the [README](../README.md): what pazz does, installing it and the qui
 
 ## Specifications
 
-Drafts for review, describing the code today and the target core/plugin structure. Index, status and order of work: [spec/README.md](spec/README.md).
+The exact rules, formats and protocols, as drafts for review. Index and status: [spec/README.md](spec/README.md); the tests that pin each plugin seam: [tests/CONFORMANCE.md](../tests/CONFORMANCE.md).
 
 | Spec | What's in it |
 |---|---|
 | [Threat model](spec/threat-model.md) | Assets, actors, trust boundaries, controls, invariants. |
 | [Core policy](spec/core-policy.md) | Every decision the core owns, per operation and caller. |
 | [Broker protocol](spec/broker-protocol.md) | pazz broker protocol v1: the broker's wire protocol. |
-| [Plugin protocol](spec/plugin-protocol.md) | Stores, sandboxes, injectors and agents as plugins; the step order. |
-| [Git vault format](spec/age-git-format.md) | The age-git vault on disk, exactly. |
+| [Plugin protocol](spec/plugin-protocol.md) | Stores, sandboxes, injectors and agents as plugins: traits, store helper protocol v1, failure rules. |
+| [Git vault format](spec/age-git-format.md) | The git vault on disk, exactly (vault format 2). |
 
 ## The project
 

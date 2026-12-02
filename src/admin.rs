@@ -65,7 +65,7 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             for d in &cfg.envdefault {
                 println!("default {} -> {}", d.path, d.env);
             }
-            println!("protected on this machine: {}", envs::local_protected(&cfg).join(", "));
+            println!("protected on this machine: {}", envs::protected(&cfg, None).join(", "));
             if let Ok(v) = vault::resolve(None, false) {
                 let cx = &Ctx::new(v, None);
                 if !store::on_backend(cx) {
@@ -205,6 +205,35 @@ pub fn status() -> Result<()> {
     Ok(())
 }
 
+/// The variables a helper gets beyond the base list: `wanted`, and what it declares it reads
+/// (`hello`'s `env` and `private_env`, asked with `wanted` only). None for the built-in client,
+/// which runs inside pazz.
+fn helper_env(name: &str, b: &pazz_store_helper::Backend, wanted: Vec<String>) -> Result<Vec<String>> {
+    if let Some(v) = wanted.iter().find(|v| v.starts_with("PAZZ_")) {
+        bail!("{v}: pazz's own variables never reach a helper");
+    }
+    if b.command == "vault" {
+        return Ok(Vec::new());
+    }
+    let asking = pazz_store_helper::Backend {
+        env: wanted.clone(),
+        ..b.clone()
+    };
+    let caps = pazz_store_helper::hello(name, &asking, &crate::agents::markers())?;
+    let mut all: Vec<String> = wanted.into_iter().chain(caps.env).chain(caps.private_env).collect();
+    all.sort();
+    all.dedup();
+    Ok(all)
+}
+
+fn passed_env(env: &[String]) -> String {
+    if env.is_empty() {
+        "it gets only the base environment (PATH, HOME, locale, proxies, ...); add more with `pazz vault pin NAME --pass-env VAR`".into()
+    } else {
+        format!("it gets the base environment and {}", env.join(", "))
+    }
+}
+
 pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
     match cmd {
         VaultCmd::Add {
@@ -212,12 +241,13 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             path,
             backend,
             backend_args,
+            pass_env,
         } => {
             vault::validate_name(&name)?;
             if vault::load()?.vaults.contains_key(&name) {
                 bail!("vault {name} already exists");
             }
-            let backend = backend
+            let mut backend = backend
                 .map(|c| pazz_store_helper::resolve_command(&c))
                 .transpose()?
                 .map(|command| {
@@ -227,10 +257,12 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                             .transpose()?,
                         command,
                         args: backend_args,
+                        env: Vec::new(),
                     })
                 })
                 .transpose()?;
-            if let Some(b) = &backend {
+            if let Some(b) = &mut backend {
+                b.env = helper_env(&name, b, pass_env)?;
                 // reach the store once now, so a wrong address or a missing sign-in shows here
                 let cx = &Ctx::new(
                     vault::build(
@@ -245,6 +277,7 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 let caps = crate::store::guarded(cx).caps()?;
                 let n = crate::store::guarded(cx).names()?.len();
                 let third_party = (b.command != "vault").then(|| b.command.clone());
+                let b_env = b.env.clone();
                 vault::register(&name, vault::VaultCfg { path: None, backend })?;
                 eprintln!(
                     "registered {name}: {n} secrets in its store, {}{}; bind a directory with `pazz bind {name} <dir>`",
@@ -255,13 +288,14 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     eprintln!(
                         "note: {helper} sees every value and the metadata of {name}; it runs only while its sha256 matches the pin"
                     );
+                    eprintln!("{}", passed_env(&b_env));
                 }
             } else {
                 vault::register(&name, vault::VaultCfg { path, backend: None })?;
                 eprintln!("registered {name}; create it with `pazz init --vault {name}`");
             }
         }
-        VaultCmd::Pin { name } => {
+        VaultCmd::Pin { name, pass_env } => {
             let mut cfg = vault::load()?;
             let b = cfg
                 .vaults
@@ -272,8 +306,14 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 .filter(|b| b.command != "vault")
                 .with_context(|| format!("vault {name} has no backend helper to pin"))?;
             let h = pazz_store_helper::sha256(&b.command)?;
-            let msg = format!("pinned {name}'s backend helper {} (sha256 {h})", b.command);
-            b.sha256 = Some(h);
+            b.sha256 = Some(h.clone());
+            let wanted = b.env.iter().cloned().chain(pass_env).collect();
+            b.env = helper_env(&name, b, wanted)?;
+            let msg = format!(
+                "pinned {name}'s backend helper {} (sha256 {h})\n{}",
+                b.command,
+                passed_env(&b.env)
+            );
             vault::save(&cfg)?;
             eprintln!("{msg}");
         }
@@ -450,7 +490,7 @@ pub fn init(
     // production is kept from agents for everyone who will use this vault, not only on this machine
     store::write_private(
         &dir.join(store::PROTECTED),
-        (envs::defaults().join("\n") + "\n").as_bytes(),
+        (pazz_core::envs::defaults().join("\n") + "\n").as_bytes(),
     )?;
     if !dir.join(".git").exists() {
         store::git(&cx.age, &["init", "-q", "-b", "main"])?;
@@ -554,6 +594,17 @@ fn git_bytes(cx: &Ctx, args: &[&str]) -> Result<Vec<u8>> {
     Ok(o.stdout)
 }
 
+/// A file at a revision, if it has one; size-checked before reading, as the remote controls it.
+fn git_blob(cx: &Ctx, spec: &str, cap: u64) -> Result<Option<Vec<u8>>> {
+    let Ok(size) = git_out(cx, &["cat-file", "-s", spec]) else {
+        return Ok(None);
+    };
+    if size.trim().parse::<u64>().unwrap_or(u64::MAX) > cap {
+        bail!("{} is too large", pazz_core::clean(spec));
+    }
+    git_bytes(cx, &["show", spec]).map(Some)
+}
+
 fn entry_path(cx: &Ctx, name: &str) -> Result<String> {
     crate::ops::scoped(cx, store::resolve_any(cx, name).or_else(|_| store::target(cx, name))?)
 }
@@ -592,8 +643,9 @@ pub fn restore(cx: &Ctx, name: &str, rev: &str) -> Result<()> {
         bail!("not a commit: {}", pazz_core::clean(rev));
     }
     let p = entry_path(cx, name)?;
-    let ct = git_bytes(cx, &["show", &format!("{rev}:{p}.age")]).context("that commit has no such secret")?;
-    let meta = git_bytes(cx, &["show", &format!("{rev}:{p}.meta")]).unwrap_or_default();
+    let ct = git_blob(cx, &format!("{rev}:{p}.age"), pazz_store_age::MAX_SECRET_FILE)?
+        .context("that commit has no such secret")?;
+    let meta = git_blob(cx, &format!("{rev}:{p}.meta"), pazz_store_age::MAX_META_FILE)?.unwrap_or_default();
     let m = manifest_at(cx, rev)?.context("that commit has no signed manifest")?;
     if m.entries.get(&p) != Some(&manifest::entry_hash(&ct, &meta)) {
         bail!(
@@ -719,7 +771,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     }
     let remote = match manifest_at(cx, "@{u}")? {
         Some(r) => r,
-        None if manifest::acked(&cx.age).is_empty() => manifest::Manifest::default(),
+        None if manifest::acked(&cx.age)?.is_empty() => manifest::Manifest::default(),
         None => bail!("the remote no longer has a signed manifest (tampered?). Not syncing"),
     };
     manifest::check_not_rolled_back(&cx.age, &remote)?;
@@ -776,16 +828,18 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
         )));
     }
     // the pin doesn't cover the wrapped key, and the merge below would sign whatever is on disk:
-    // each trust file must be as one side signed it
+    // each trust file must be as one side signed it, and absent only if one side signed it absent
     let signed: Vec<_> = [&local.trust, &remote.trust].into_iter().flatten().collect();
+    let trust_now = store::trust_map(&cx.age);
     if !signed.is_empty()
-        && let Some((k, _)) = store::trust_map(&cx.age)
-            .into_iter()
-            .find(|(k, v)| !signed.iter().any(|t| t.get(k) == Some(v)))
+        && let Some(k) = trust_now
+            .keys()
+            .chain(signed.iter().flat_map(|t| t.keys()))
+            .find(|k| !signed.iter().any(|t| t.get(*k) == trust_now.get(*k)))
     {
         return Err(restore(anyhow::anyhow!(
             "the remote changes {} without the vault's signature. Nothing was changed",
-            pazz_core::clean(&k)
+            pazz_core::clean(k)
         )));
     }
     let mut disk = std::collections::BTreeMap::new();

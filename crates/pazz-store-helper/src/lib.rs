@@ -32,6 +32,63 @@ pub struct Backend {
     /// isn't run. None for the built-in client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// The variables the helper gets beyond `BASE_ENV` (`NAME_*` for a prefix): what it declared
+    /// and `--pass-env` added when it was added or pinned
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
+}
+
+/// What every helper gets of the caller's environment: finding programs, the user and locale,
+/// temporary files, proxies and CA certificates, and Windows' own variables.
+const BASE_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_*",
+    "TZ",
+    "TMPDIR",
+    "TERM",
+    "XDG_*",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "USERNAME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "TEMP",
+    "TMP",
+];
+
+/// `name` is one of `patterns`, a `NAME_*` one by prefix; Windows' names ignore case.
+fn matches(name: &str, patterns: &[impl AsRef<str>]) -> bool {
+    let fold = |s: &str| if cfg!(windows) { s.to_uppercase() } else { s.to_string() };
+    let name = fold(name);
+    patterns.iter().any(|p| {
+        let p = fold(p.as_ref());
+        match p.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == p,
+        }
+    })
 }
 
 /// The sha256 of a helper file, as `Backend.sha256` keeps it.
@@ -150,7 +207,10 @@ impl Drop for Group {
     }
 }
 
-fn call_with(vault: &str, b: &Backend, req: Value) -> Result<Value> {
+/// The helper is told neither who is asking nor from where (spec 1.4): it gets only `BASE_ENV` and
+/// its pinned `env` of the caller's environment, never a `PAZZ_*` or `markers` (the variables that
+/// mark an agent), and runs in the home directory.
+fn call_with(vault: &str, b: &Backend, markers: &[&str], req: Value) -> Result<Value> {
     if b.command == "vault" {
         return vault_kv::handle(&b.args, &req);
     }
@@ -173,8 +233,18 @@ fn call_with(vault: &str, b: &Backend, req: Value) -> Result<Value> {
     }
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
-    let mut c = Group::command(&b.command)?
+    let mut c = Group::command(&b.command)?;
+    c.env_clear();
+    for (k, v) in std::env::vars_os() {
+        if k.to_str().is_some_and(|k| {
+            (matches(k, BASE_ENV) || matches(k, &b.env)) && !k.starts_with("PAZZ_") && !markers.contains(&k)
+        }) {
+            c.env(k, v);
+        }
+    }
+    let mut c = c
         .args(&b.args)
+        .current_dir(dirs::home_dir().context("no home directory")?)
         .env("PAZZ_BACKEND_PROTOCOL", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -244,8 +314,9 @@ fn call_with(vault: &str, b: &Backend, req: Value) -> Result<Value> {
     serde_json::from_slice(&out).with_context(|| format!("backend helper {} gave no JSON answer", b.command))
 }
 
-fn hello(vault: &str, b: &Backend) -> Result<Caps> {
-    let v = call_with(vault, b, json!({"op": "hello"}))?;
+/// What the helper says it can do and reads.
+pub fn hello(vault: &str, b: &Backend, markers: &[&str]) -> Result<Caps> {
+    let v = call_with(vault, b, markers, json!({"op": "hello"}))?;
     if v["version"] != 1 {
         bail!("the backend speaks protocol {}, pazz speaks 1", v["version"]);
     }
@@ -257,18 +328,26 @@ fn hello(vault: &str, b: &Backend) -> Result<Caps> {
 
 /// What a sandbox must keep from agents for this backend: its credential and data paths (with
 /// `~/` expanded) and its credential variables. Asks the helper, so an unreachable one is an error.
-pub fn private(vault: &str, b: &Backend) -> Result<(Vec<std::path::PathBuf>, Vec<String>)> {
-    let c = hello(vault, b)?;
+pub fn private(vault: &str, b: &Backend, markers: &[&str]) -> Result<(Vec<std::path::PathBuf>, Vec<String>)> {
+    let c = hello(vault, b, markers)?;
     let home = dirs::home_dir().unwrap_or_default();
     let paths = c
         .private_paths
         .iter()
-        .map(|p| match p.strip_prefix("~/") {
-            Some(r) => home.join(r),
-            None => std::path::PathBuf::from(p),
+        .map(|p| {
+            let path = match p.strip_prefix("~/") {
+                Some(r) => home.join(r),
+                None => std::path::PathBuf::from(p),
+            };
+            if !path.is_absolute() {
+                bail!(
+                    "vault {vault}'s backend names a private path that isn't absolute: {}",
+                    pazz_core::clean(p)
+                );
+            }
+            Ok(path)
         })
-        .filter(|p| p.is_absolute())
-        .collect();
+        .collect::<Result<_>>()?;
     Ok((paths, c.private_env))
 }
 
@@ -277,15 +356,16 @@ pub fn private(vault: &str, b: &Backend) -> Result<(Vec<std::path::PathBuf>, Vec
 pub struct Helper<'a> {
     pub vault: &'a str,
     pub backend: &'a Backend,
+    pub markers: Vec<&'static str>,
 }
 
 impl Store for Helper<'_> {
     fn caps(&self) -> Result<Caps> {
-        hello(self.vault, self.backend)
+        hello(self.vault, self.backend, &self.markers)
     }
 
     fn list(&self) -> Result<Vec<String>> {
-        let v = call_with(self.vault, self.backend, json!({"op": "list"}))?;
+        let v = call_with(self.vault, self.backend, &self.markers, json!({"op": "list"}))?;
         Ok(v["paths"]
             .as_array()
             .context("backend list: no paths")?
@@ -297,7 +377,12 @@ impl Store for Helper<'_> {
 
     fn get(&self, names: &[Name]) -> Result<BTreeMap<Name, Zeroizing<Vec<u8>>>> {
         let paths: Vec<&str> = names.iter().map(Name::as_str).collect();
-        let v = call_with(self.vault, self.backend, json!({"op": "get", "paths": paths}))?;
+        let v = call_with(
+            self.vault,
+            self.backend,
+            &self.markers,
+            json!({"op": "get", "paths": paths}),
+        )?;
         let values = v["values"].as_object().context("backend get: no values")?;
         Ok(names
             .iter()
@@ -313,20 +398,31 @@ impl Store for Helper<'_> {
         call_with(
             self.vault,
             self.backend,
+            &self.markers,
             json!({"op": "put", "path": name.as_str(), "value": value.as_str()}),
         )?;
         Ok(())
     }
 
     fn delete(&self, name: &Name) -> Result<()> {
-        call_with(self.vault, self.backend, json!({"op": "delete", "path": name.as_str()}))?;
+        call_with(
+            self.vault,
+            self.backend,
+            &self.markers,
+            json!({"op": "delete", "path": name.as_str()}),
+        )?;
         Ok(())
     }
 
     /// No entry means no metadata; anything else must parse, or a tagged secret reads as untagged.
     fn meta_get(&self, names: &[Name]) -> Result<BTreeMap<Name, Meta>> {
         let paths: Vec<&str> = names.iter().map(Name::as_str).collect();
-        let v = call_with(self.vault, self.backend, json!({"op": "meta-get", "paths": paths}))?;
+        let v = call_with(
+            self.vault,
+            self.backend,
+            &self.markers,
+            json!({"op": "meta-get", "paths": paths}),
+        )?;
         let mut out = BTreeMap::new();
         for n in names {
             let m = &v["meta"][n.as_str()];
@@ -344,6 +440,7 @@ impl Store for Helper<'_> {
         call_with(
             self.vault,
             self.backend,
+            &self.markers,
             json!({"op": "meta-put", "path": name.as_str(), "meta": meta}),
         )?;
         Ok(())
@@ -610,6 +707,80 @@ mod vault_kv {
     }
 }
 
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn helper(dir: &std::path::Path, body: &str) -> Backend {
+        let p = dir.join("pazz-backend-test");
+        std::fs::write(&p, format!("#!/bin/sh\nread -r req\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = p.display().to_string();
+        Backend {
+            sha256: Some(sha256(&command).unwrap()),
+            command,
+            args: vec![],
+            env: vec![],
+        }
+    }
+
+    #[test]
+    fn a_helper_gets_only_the_base_environment_and_its_pinned_variables() {
+        // SAFETY: names no other test reads; std serialises its own environment access
+        unsafe {
+            std::env::set_var("TEST_ALLOW_UNLISTED", "1");
+            std::env::set_var("TEST_ALLOW_LISTED", "1");
+            std::env::set_var("TEST_ALLOW_PREFIX_ONE", "1");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let mut b = helper(
+            d.path(),
+            r#"printf '{"version":1,"unlisted":"%s","listed":"%s","prefix":"%s","home":"%s"}' "$TEST_ALLOW_UNLISTED" "$TEST_ALLOW_LISTED" "$TEST_ALLOW_PREFIX_ONE" "${HOME:+kept}""#,
+        );
+        b.env = vec!["TEST_ALLOW_LISTED".into(), "TEST_ALLOW_PREFIX_*".into()];
+        let v = call_with("test", &b, &[], json!({"op": "hello"})).unwrap();
+        assert_eq!(v["unlisted"], "", "{v}");
+        assert_eq!(v["listed"], "1", "{v}");
+        assert_eq!(v["prefix"], "1", "{v}");
+        assert_eq!(v["home"], "kept", "{v}");
+    }
+
+    #[test]
+    fn a_helper_is_not_told_who_asks_or_from_where() {
+        // SAFETY: names no other test reads; std serialises its own environment access
+        unsafe {
+            std::env::set_var("PAZZ_TEST_HELPER_ENV", "1");
+            std::env::set_var("TEST_AGENT_MARKER", "1");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let mut b = helper(
+            d.path(),
+            r#"printf '{"version":1,"pazz":"%s","marker":"%s","proto":"%s","cwd":"%s","path":"%s"}' "$PAZZ_TEST_HELPER_ENV" "$TEST_AGENT_MARKER" "$PAZZ_BACKEND_PROTOCOL" "$(pwd -P)" "${PATH:+kept}""#,
+        );
+        // even when a pinned pattern names them
+        b.env = vec!["PAZZ_*".into(), "TEST_AGENT_*".into()];
+        let v = call_with("test", &b, &["TEST_AGENT_MARKER"], json!({"op": "hello"})).unwrap();
+        assert_eq!(v["pazz"], "", "{v}");
+        assert_eq!(v["marker"], "", "{v}");
+        assert_eq!(v["proto"], "1", "{v}");
+        assert_eq!(v["path"], "kept", "{v}");
+        let home = dirs::home_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(v["cwd"], home.display().to_string(), "{v}");
+    }
+
+    #[test]
+    fn a_relative_private_path_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        let b = helper(
+            d.path(),
+            r#"echo '{"version":1,"private_paths":["~/.token","relative/token"]}'"#,
+        );
+        let e = private("test", &b, &[]).unwrap_err().to_string();
+        assert!(e.contains("relative/token"), "{e}");
+    }
+}
+
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
@@ -627,6 +798,7 @@ mod windows_tests {
             sha256: Some(sha256(&command).unwrap()),
             command,
             args: vec!["k=v".into()],
+            env: vec![],
         }
     }
 
@@ -638,7 +810,7 @@ mod windows_tests {
             r#"req = json.loads(sys.stdin.readline())
 print(json.dumps({"version": 1, "write": sys.argv[1:] == ["k=v"], "op": req["op"], "proto": os.environ.get("PAZZ_BACKEND_PROTOCOL")}))"#,
         );
-        let v = call_with("test", &b, json!({"op": "hello"})).unwrap();
+        let v = call_with("test", &b, &[], json!({"op": "hello"})).unwrap();
         assert_eq!(v["op"], "hello");
         assert_eq!(v["write"], true, "{v}");
         assert_eq!(v["proto"], "1");
@@ -654,7 +826,7 @@ print(json.dumps({"version": 1, "write": sys.argv[1:] == ["k=v"], "op": req["op"
 print(json.dumps({"version": 1}))"#,
         );
         let start = Instant::now();
-        let v = call_with("test", &b, json!({"op": "hello"})).unwrap();
+        let v = call_with("test", &b, &[], json!({"op": "hello"})).unwrap();
         assert_eq!(v["version"], 1);
         assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
     }
@@ -663,6 +835,6 @@ print(json.dumps({"version": 1}))"#,
     fn a_failing_helper_is_an_error() {
         let d = tempfile::tempdir().unwrap();
         let b = helper(d.path(), r#"sys.exit("no token")"#);
-        assert!(call_with("test", &b, json!({"op": "hello"})).is_err());
+        assert!(call_with("test", &b, &[], json!({"op": "hello"})).is_err());
     }
 }

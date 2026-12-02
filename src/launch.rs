@@ -8,11 +8,12 @@
 //! never enter the sandbox at all: commands see a placeholder that the sandbox proxy replaces on
 //! requests to those hosts.
 use crate::ctx::Ctx;
-use crate::grants::{self, Grants};
+use crate::grants;
 use crate::session::{allowed_envs, check_protected, home_relative, project_scope};
 use crate::{agent, envs, guard, ops, runner, store, vault};
 use anyhow::{Context, Result, bail};
 use pazz_core::agent::{Agent, Finding, Held, Launch, Plan, Sandbox};
+use pazz_core::grants::Grants;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -67,7 +68,7 @@ fn private_paths(cx: &Ctx) -> Result<Vec<PathBuf>> {
         ];
         if let Some(b) = &vt.backend {
             ps.extend(
-                pazz_store_helper::private(&vt.name, b)
+                pazz_store_helper::private(&vt.name, b, &crate::agents::markers())
                     .with_context(|| format!("asking vault {}'s backend", vt.name))?
                     .0,
             );
@@ -564,6 +565,19 @@ pub fn run<T: Agent + Sandbox>(
             hook_command: &hook,
             config_file: &settings,
         };
+        if let Some(mut probe) = agent.probe(&plan)? {
+            let status = probe
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .status()
+                .with_context(|| format!("could not start {} (is it installed and on PATH?)", agent.name()))?;
+            if !status.success() {
+                bail!(
+                    "{}'s sandbox didn't keep pazz's files from a test command; pazz won't start a session it can't keep sandboxed",
+                    agent.product()
+                );
+            }
+        }
         let Launch { command: mut c, config } = agent.launch(&plan, args)?;
         if let Some(config) = config {
             store::write_private(&settings, &config)?;
@@ -572,7 +586,7 @@ pub fn run<T: Agent + Sandbox>(
         // a backend's credentials in this environment (a store token) stay out of the agent's
         for vt in vault::all()? {
             if let Some(b) = &vt.backend {
-                for e in pazz_store_helper::private(&vt.name, b)?.1 {
+                for e in pazz_store_helper::private(&vt.name, b, &crate::agents::markers())?.1 {
                     c.env_remove(e);
                 }
             }

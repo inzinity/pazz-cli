@@ -11,23 +11,12 @@ To see it run, [examples/chatbot](../examples/chatbot) deploys a web chatbot thi
 
 ```mermaid
 flowchart LR
-    subgraph you["Your machine"]
-        add["pazz deploy add app-prod --path @prod"]
+    add["You<br/>pazz deploy add"] -- "re-encrypt, sign" --> repo[("Vault repo")]
+    repo -- "read-only clone" --> checkout
+    subgraph pod["The deployment: pod, VM or CI runner"]
+        checkout[("Checkout<br/>PAZZ_DIR")] --> serve["Sidecar<br/>pazz deploy serve"]
+        agent["Agent container<br/>no key, no vault"] -- "PAZZ_BROKER socket" --> serve
     end
-    repo[("Vault repo<br/>(git)")]
-    subgraph pod["The deployment (pod, VM, CI runner)"]
-        checkout[("Read-only checkout<br/>PAZZ_DIR")]
-        subgraph side["Sidecar"]
-            serve["pazz deploy serve<br/>machine key from PAZZ_DEPLOY"]
-        end
-        subgraph app["Agent container"]
-            agent["Agent: pazz run -- …<br/>PAZZ_BROKER=/run/pazz/broker.sock<br/>no key, no vault"]
-        end
-    end
-    add -- "re-encrypts the folder to the<br/>machine key; you sign" --> repo
-    repo -- "git clone (read-only)" --> checkout
-    checkout --> serve
-    agent -- "shared socket" --> serve
 ```
 
 1. **`pazz deploy add`** (on your machine) creates a machine key and adds it as a recipient of **one folder**, then re-encrypts that folder. You sign the change; the machine key never can. You get a **token**: the machine key, the folder, and the signer keys the deployment will trust.
@@ -155,7 +144,7 @@ When you rotate a secret in the vault, a deployment gets the new value only once
 
 So rotate with overlap: create the new credential, store it (`pazz --env prod insert -f stripe-key`), `pazz sync`, wait for the refresh interval or restart long-running processes, and only then revoke the old credential at the provider. Most providers allow two active keys for exactly this.
 
-A vault in another store (HashiCorp Vault, Himitsu) can't be deployed with `pazz deploy` yet; a deployment there uses the store's own client and credentials.
+`pazz deploy` works with pazz's own git vault only. A deployment from a vault in another store (HashiCorp Vault, Himitsu) uses the store's own client and credentials.
 
 ## Running a fleet
 
@@ -186,7 +175,7 @@ What to plan for:
 5. **Logs.** Each sidecar logs releases (names, never values) locally; ship them to your logging system for one audit trail.
 6. **Maturity.** pazz is pre-1.0 and not yet independently audited, and the deployment path is verified with containers and `podman kube play`, not yet on a real cluster. Pilot it on a few sites of your real infrastructure first.
 
-For very large fleets, or where credentials should be short-lived and issued per session (dynamic database users), a secrets server built for fleets, such as HashiCorp Vault, is the usual choice; deployments from a vault in another store aren't supported by pazz yet.
+For very large fleets, or where credentials should be short-lived and issued per session (dynamic database users), a secrets server built for fleets, such as HashiCorp Vault, used with its own client, is the usual choice.
 
 ## Security notes
 

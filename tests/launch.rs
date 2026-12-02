@@ -578,8 +578,10 @@ fn codex_sandbox_reaches_the_broker_but_not_the_vault() {
         &e,
         "codex",
         &format!(
-            r#"exec "{}" sandbox "$@" -- sh -c 'pazz run -- sh -c "[ \"\$DB_URL\" = app-db ] && echo db-ok" > {o}/run 2>&1
-cat "{}" > /dev/null 2> {o}/cat || echo denied >> {o}/cat
+            // pazz's own check before the session goes to the real sandbox as it is
+            r#"[ "$1" = sandbox ] && exec "{0}" "$@"
+exec "{0}" sandbox "$@" -- sh -c 'pazz run -- sh -c "[ \"\$DB_URL\" = app-db ] && echo db-ok" > {o}/run 2>&1
+cat "{1}" > /dev/null 2> {o}/cat || echo denied >> {o}/cat
 env -u PAZZ_BROKER pazz run -- sh -c "[ -z \"\$DB_URL\" ] && echo nothing" > {o}/nobroker 2>&1; true'"#,
             real.display(),
             entry.display()
@@ -613,6 +615,11 @@ fn flags_and_settings_that_would_open_the_sandbox_are_refused() {
         &["codex", "--", "-ppermissive"],
         &["codex", "--", "-csandbox_mode=\"danger-full-access\""],
         &["codex", "--", "--sandbox=danger-full-access"],
+        &["claude", "--", "--add-dir", "/"],
+        &["codex", "--", "--add-dir=/"],
+        &["codex", "--", "exec", "-C", "/", "hi"],
+        &["codex", "--", "-c", "profile=\"open\""],
+        &["codex", "--", "-c", "profiles.open.sandbox_mode=\"danger-full-access\""],
     ] {
         let r = launch(&e, &bin, args);
         assert!(!r.ok && r.err.contains("sandbox"), "{args:?}: {}", r.err);

@@ -1,10 +1,10 @@
 # Conformance coverage
 
-Maps the conformance items of the plugin protocol spec (§7.2: store S, sandbox X, relay R, agent A) and of broker protocol v1 ([broker-protocol.md §1.12](../docs/spec/broker-protocol.md#112-conformance): broker B) to the tests that pin today's behaviour, so the split into core plus plugins can be checked against them. New tests are in `conformance_{store,sandbox,relay,agent,broker}.rs`; the rest already existed.
+Maps the conformance items of the plugin protocol ([plugin-protocol.md §7.2](../docs/spec/plugin-protocol.md#72-conformance-suites): store S, sandbox X, relay R, agent A) and of broker protocol v1 ([broker-protocol.md §1.12](../docs/spec/broker-protocol.md#112-conformance): broker B) to the tests that check them. The suites are `conformance_{store,sandbox,relay,agent,broker}.rs`; the other files named here are the area tests (`tests/<area>.rs`) or unit tests in the crates.
 
 Store items marked *each store* run once per store (`<test>::{age_git,dir,one_password,himitsu,vault_kv}`): age-git, the dir helper, the 1Password helper against `scripts/op-stub.py`, the Himitsu helper against `scripts/himitsu-stub.py`, and the built-in Vault client against the KV stub in `tests/common`. *core* items check how pazz treats a helper's answers, through `mangled` (the dir helper behind a wrapper that alters its answers).
 
-Tests marked "pins current behaviour, see core-policy.md RTn" in their comments pin behaviour the refactor is expected to change.
+A test commented "pins current behaviour" fixes a choice the spec doesn't make (some are open questions in plugin-protocol.md), so changing it takes a deliberate edit.
 
 ## Store
 
@@ -24,10 +24,10 @@ Tests marked "pins current behaviour, see core-policy.md RTn" in their comments 
 | S12 | core: `s12_a_store_without_metadata_cannot_be_tagged` |
 | S13 | core: `s13_a_failing_list_is_an_error_not_an_empty_vault`; `backend.rs::a_failing_helper_is_an_error_not_an_empty_vault` |
 | S14 | core: `s14_an_answer_that_is_not_json_is_an_error` |
-| S15 | core: `s15_what_a_helper_leaves_running_is_stopped`; the 2-minute deadline: `s15_a_helper_that_never_answers_is_stopped_after_two_minutes` (ignored, slow: `cargo test --features fast-kdf --test conformance_store -- --ignored s15`); Windows job object: unit tests `pazz_store_helper::windows_tests` |
+| S15 | core: `s15_what_a_helper_leaves_running_is_stopped`; the 2-minute deadline: `s15_a_helper_that_never_answers_is_stopped_after_two_minutes` (ignored, slow: `cargo test --features fast-kdf --test conformance_store -- --ignored s15`); Windows job object: unit tests in `pazz-store-helper` (`windows_tests`) |
 | S16 | core: `s16_a_helper_s_error_never_reaches_an_agent_through_the_broker` |
 | S17 | `backend.rs::an_agent_session_cannot_reach_the_store_s_data_or_credentials` (Claude); `conformance_sandbox.rs::x5_codex_is_denied_the_store_s_data_and_credentials` (Codex) |
-| S18 | each store: `s18_agents_cannot_delete_move_or_overwrite` (age-git allows it, pinned, plugin-protocol.md open question 7; the rule itself moved to `Guarded`, RT12); `backend.rs::agents_cannot_remove_from_a_store`, `agents_cannot_move_or_overwrite_in_a_store`, `agents_cannot_overwrite_a_store_value_through_another_case` |
+| S18 | each store: `s18_agents_cannot_delete_move_or_overwrite` (age-git allows it, pinned, plugin-protocol.md open question 7; the rule is `Guarded`'s); `backend.rs::agents_cannot_remove_from_a_store`, `agents_cannot_move_or_overwrite_in_a_store`, `agents_cannot_overwrite_a_store_value_through_another_case` |
 | S19 | `backend.rs::a_store_cannot_send_a_tagged_secret_to_any_host` |
 | S20 | path: `s20_a_helper_not_kept_by_absolute_path_is_refused`, `backend.rs::the_helper_is_kept_by_absolute_path`; hash pin: `s20_a_helper_that_changed_since_it_was_pinned_is_refused_until_re_pinned` (pinned at `vault add`, a changed helper never runs, agents can't re-pin, `vault pin` re-pins), `s20_a_helper_without_a_pin_is_refused` |
 
@@ -46,7 +46,7 @@ Fake agent binaries check what pazz hands each sandbox; that the real sandboxes 
 | X5 | `x5_codex_is_denied_the_store_s_data_and_credentials`; `backend.rs::an_agent_session_cannot_reach_the_store_s_data_or_credentials` |
 | X6 | `launch.rs::flags_and_settings_that_would_open_the_sandbox_are_refused` |
 | X7 | `launch.rs::a_project_cannot_widen_the_sandbox_without_asking`, `a_project_env_that_changes_how_hooks_run_needs_asking`, `a_project_codex_config_that_runs_or_widens_needs_asking` |
-| X8 | `x8_claude_s_sandbox_must_fail_rather_than_run_unsandboxed`, `x8_a_missing_agent_is_an_error_and_leaves_nothing_behind`, `x8_a_store_that_cannot_say_what_to_hide_stops_the_session`; `launch.rs::masking_needs_a_claude_code_that_supports_it`; a real sandbox failing to start: e2e-agents.sh; WSL refusal: unit test `only_a_wsl_drive_mount_counts_as_a_windows_program` |
+| X8 | `x8_claude_s_sandbox_must_fail_rather_than_run_unsandboxed`, `x8_codex_starts_only_after_its_sandbox_kept_a_test_command_out`; with a real Codex, `launch.rs::codex_sandbox_reaches_the_broker_but_not_the_vault`; `x8_a_missing_agent_is_an_error_and_leaves_nothing_behind`, `x8_a_store_that_cannot_say_what_to_hide_stops_the_session`; `launch.rs::masking_needs_a_claude_code_that_supports_it`; a real sandbox failing to start: e2e-agents.sh; WSL refusal: unit test `only_a_wsl_drive_mount_counts_as_a_windows_program` |
 | X9 | `x9_a_codex_session_cleans_up_and_relocks`; `launch.rs::claude_runs_sandboxed_with_a_private_broker_and_masked_hosted_secrets`, `a_session_that_unlocked_the_vault_locks_it_again`, `a_session_refused_after_unlocking_leaves_the_vault_locked`, `a_session_that_unlocked_leaves_the_vault_unlocked_for_another_still_running`; `broker.rs::a_session_broker_stops_and_removes_its_socket_when_the_session_ends` |
 | X10 | `launch.rs::a_session_never_gets_an_environment_the_vault_protects`, `hosted_tokens_of_protected_environments_and_parent_scopes_stay_out_of_the_session` |
 | X11 | `x11_without_held_secrets_the_network_is_not_narrowed` (pinned); `launch.rs::claude_runs_sandboxed_with_a_private_broker_and_masked_hosted_secrets`, `reach_hosts_open_the_network_without_receiving_the_credential`, `grants_widen_the_sandbox_for_the_project_and_only_when_you_set_them`; egress: e2e-agent.sh "token injected on egress" |

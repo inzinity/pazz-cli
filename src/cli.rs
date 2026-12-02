@@ -741,9 +741,19 @@ pub enum VaultCmd {
         /// `vault`; passed as is to a helper
         #[arg(long = "backend-arg", requires = "backend")]
         backend_args: Vec<String>,
+        /// Variable a backend helper may read beyond the base list and what it declares, repeatable
+        /// (`NAME_*` for a prefix)
+        #[arg(long = "pass-env", requires = "backend")]
+        pass_env: Vec<String>,
     },
     /// Trust a vault's backend helper as it is now, after you have reviewed a change to it
-    Pin { name: String },
+    Pin {
+        name: String,
+        /// Variable the helper may read beyond the base list and what it declares, repeatable
+        /// (`NAME_*` for a prefix)
+        #[arg(long = "pass-env")]
+        pass_env: Vec<String>,
+    },
     /// Vaults and where they are stored
     Ls,
     /// Forget a vault (its repo and identity files are left in place)

@@ -57,10 +57,6 @@ impl pazz_broker::Host for Cli {
         ops::ask_approval(msg, session_ok)
     }
 
-    fn check_grants(&self, words: &[String]) -> Result<()> {
-        grants::parse_all(words).map(drop)
-    }
-
     fn request_grants(&self, project: &Path, words: &[String], why: Option<&str>) -> Result<String> {
         grants::request(project, words, why)
     }
@@ -83,12 +79,8 @@ impl pazz_broker::Vault for Ctx {
         store::guarded(self)
     }
 
-    fn is_protected(&self, env: &str) -> bool {
-        envs::is_protected(Some(self), env)
-    }
-
-    fn check_shared_write(&self, path: &str) -> Result<()> {
-        envs::check_shared_write(self, path)
+    fn protected(&self) -> Result<Vec<String>> {
+        Ok(envs::protected(&vault::load()?, Some(self)))
     }
 
     fn scope_entries(&self, scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
@@ -99,19 +91,11 @@ impl pazz_broker::Vault for Ctx {
         runner::folder_entries(self, folder)
     }
 
-    fn names(&self, prefix: &str) -> Vec<String> {
-        store::all_secrets(self, prefix)
-    }
-
     fn exists(&self, path: &str) -> bool {
         store::exists(self, path)
     }
 
-    fn value(&self, path: &str) -> Result<Option<Zeroizing<String>>> {
-        runner::value_if_readable(self, path)
-    }
-
-    fn store_value(
+    fn write(
         &self,
         path: &str,
         value: &str,
@@ -119,11 +103,7 @@ impl pazz_broker::Vault for Ctx {
         description: Option<String>,
         verb: &str,
     ) -> Result<()> {
-        ops::store_value(self, path, value, keywords, description, verb)
-    }
-
-    fn store_requested(&self, path: &str, value: &str, keywords: &[String], description: Option<String>) -> Result<()> {
-        ops::store_requested(self, path, value, keywords, description)
+        ops::write_value(self, path, value, keywords, description, verb)
     }
 
     fn tag(&self, path: &str, keywords: &[String], description: Option<String>) -> Result<()> {
@@ -302,7 +282,7 @@ fn call_open(sock: &Path, mut req: Req) -> Result<(Resp, UnixStream)> {
     let sent = s.write_all(line.as_bytes());
     let mut buf = Zeroizing::new(String::new());
     let _ = BufReader::new((&s).take(MAX_RESPONSE as u64)).read_line(&mut buf);
-    if buf.len() >= MAX_RESPONSE {
+    if !buf.ends_with('\n') && buf.len() >= MAX_RESPONSE {
         bail!("the pazz broker's answer is too large");
     }
     let r: Resp = match serde_json::from_str(&buf) {
@@ -388,8 +368,25 @@ pub fn client(sock: &Path, mut req: Req) -> Result<()> {
 }
 
 #[cfg(all(test, unix))]
-mod hint_tests {
-    use super::connect_hint;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_takes_every_answer_the_broker_may_send() {
+        let t = tempfile::tempdir().unwrap();
+        let sock = t.path().join("s");
+        let l = UnixListener::bind(&sock).unwrap();
+        // the broker sends a line of at most `MAX_RESPONSE` bytes, its newline included
+        let head = r#"{"ok":true,"names":[""#;
+        let pad = pazz_broker::MAX_RESPONSE - head.len() - r#""]}"#.len() - 1;
+        let line = format!(r#"{head}{}"]}}"#, "x".repeat(pad)) + "\n";
+        assert_eq!(line.len(), pazz_broker::MAX_RESPONSE);
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            c.write_all(line.as_bytes()).unwrap();
+        });
+        call(&sock, Req::default()).unwrap();
+    }
 
     #[test]
     fn only_a_refused_socket_gets_the_sandbox_hint() {

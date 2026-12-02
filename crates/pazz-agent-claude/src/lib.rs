@@ -44,6 +44,8 @@ impl Agent for Claude {
             "--setting-sources",
             "--dangerously-skip-permissions",
             "--allow-dangerously-skip-permissions",
+            // more writable directories for the sandbox and the file tools
+            "--add-dir",
         ]
     }
 
@@ -200,6 +202,11 @@ impl Sandbox for Claude {
         cfg!(target_os = "linux").then_some(
             "note: Claude Code's Linux sandbox blocks unix sockets and ignores per-socket allowances, so `pazz run` in this session may not reach the broker (docs/sandboxed-agents.md#limitations)",
         )
+    }
+
+    /// `failIfUnavailable` makes Claude Code end the session itself
+    fn probe(&self, _plan: &Plan) -> Result<Option<Command>> {
+        Ok(None)
     }
 
     fn launch(&self, plan: &Plan, args: &[String]) -> Result<Launch> {

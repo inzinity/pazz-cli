@@ -129,28 +129,27 @@ Organising secrets and vaults, settings, sessions, containers, deployments, sync
 
 ```mermaid
 flowchart LR
-    subgraph you["Your machine"]
-        unlock["Unlock agent<br/>key in memory"]
-        broker["Broker<br/>one per agent session"]
-        store[("Git vault: age files<br/>+ signed manifest")]
-        subgraph sandbox["Agent's OS sandbox"]
-            agent["Claude Code / Codex"] --> cmd["pazz run -- npm test"]
-        end
+    subgraph box["Agent's OS sandbox"]
+        agent["Claude Code / Codex"] --> cmd["pazz run -- npm test"]
     end
+    subgraph outside["pazz, outside the sandbox"]
+        broker["Broker<br/>checks every request"]
+        unlock["Unlock agent<br/>key in memory"]
+    end
+    vault[("Your git vault<br/>age files")]
+    store[("or your store<br/>Vault, 1Password, …")]
     remote[("Your git remote")]
-    backend[("Or: a backend store<br/>Vault, OpenBao, 1Password, helper")]
-    cmd -- "only route to secrets" --> broker
+    cmd -- "request" --> broker
+    broker -- "values, to this<br/>command only" --> cmd
     broker --> unlock
-    broker --> store
-    broker -.-> backend
-    store <-- "verified sync" --> remote
-    cmd -. "denied" .-x store
-    cmd -. "refused" .-x unlock
+    broker --> vault
+    broker -.-> store
+    vault <-- "signed sync" --> remote
 ```
 
 - **At rest:** by default every secret is an age file in a git repo you own, under a signed manifest. A backend vault leaves values in your store.
 - **In use:** `pazz run` hands values to one command as environment variables and masks them in its output as it streams.
-- **With agents:** the agent runs in its OS sandbox, and a per-session broker is the only way to secrets. It serves one project and its allowed environments, and never returns a value except to `pazz run`'s command. Host-tagged API keys and Postgres URLs reach the sandbox only as placeholders.
+- **With agents:** the agent runs in its OS sandbox, which denies it the vault, the key and pazz's config, so a per-session broker is the only way to secrets. It serves one project and its allowed environments, and never returns a value except to `pazz run`'s command. Host-tagged API keys and Postgres URLs reach the sandbox only as placeholders.
 - **In dev containers and deployments:** the same broker, served over the container engine's `exec` pipe or by a sidecar with a read-only machine key for one folder.
 
 Goals, diagrams and trust boundaries: [docs/architecture.md](docs/architecture.md).
@@ -159,18 +158,29 @@ Goals, diagrams and trust boundaries: [docs/architecture.md](docs/architecture.m
 
 Password managers with agent access (1Password, Bitwarden Agent Access) are the better place to store, share and audit secrets, but don't stand between an agent and the vault. Credential gateways (Infisical Agent Vault, OneCLI) keep API keys out of the agent, but don't set up its sandbox or keep production from it. Encrypted files in git give no boundary at run time. pazz brings the boundary together: the agent's sandbox set up for you, a broker as the only route to secrets, production out of reach, and placeholders for API keys and Postgres for any agent, over your own vault or in front of the store you run. The established tools are audited and have teams behind them; pazz is young and not yet audited. Full comparison and sources: [docs/agents-and-credentials-2026.md](docs/agents-and-credentials-2026.md).
 
-## Direction
+## How pazz is built
 
-pazz is a small audited core plus plugins, each in its own crate. The core owns every decision (scope, environments, protection, approvals, what is released, the audit log); plugins answer narrow questions and never decide. What exists today, by plugin kind:
+pazz is opinionated. These are the rules it is built to:
 
-| Kind | Does | Today |
-|---|---|---|
-| Stores | hold values and metadata | git vault (age-git, the default), HashiCorp Vault and OpenBao built in; 1Password and Himitsu as helpers; any store through a helper |
-| Sandboxes | turn the core's rules into a sandbox configuration | Claude Code's and Codex's own sandboxes; a container on native Windows |
-| Injectors | deliver released values to one command | environment variables; HTTP and Postgres placeholders |
-| Agents | describe an agent's flags, settings and project files | Claude Code, Codex; any other agent through `PAZZ_BROKER` |
+1. **Agents use secrets, never see them.** Values go to the command that needs them, never into the conversation; host-tagged API keys and Postgres logins not even to that command.
+2. **The core decides, plugins answer.** Who is calling, scope, environments, protection, approvals, what is released and the log are the core's: `pazz-core` holds the rules and `pazz-broker` applies them to every request. Stores, sandboxes, relays and agent adapters only answer narrow questions, and their answers are checked.
+3. **Fail closed.** A store that fails or answers garbage, a helper that changed, a sandbox that isn't available, an agent too old to mask, a deployment's expired vault state: each stops the operation rather than guess.
+4. **Convenient by default.** `pazz claude` needs no setup per project. Unprotected environments such as dev and test are open to agents without prompts; a protected one such as prod opens only for one session you start, with each release approved.
+5. **Build on what exists.** The agent's own OS sandbox, the secrets store you already run, plain age and git.
+6. **Your data stays yours.** Plain age files you can decrypt without pazz, or values that never leave your store.
+7. **Least privilege, time-bound.** One project per session, one folder per deployment. Sandbox grants expire after 30 days, signed vault states after 14, deployment tokens after 90; a placeholder is worth something only on requests to its hosts, and a broker's only to the run it was issued to.
+8. **Open, versioned formats.** Vault format 2, store helper protocol v1 and pazz broker protocol v1 are written down in [docs/spec/](docs/spec/README.md), so other tools can read a vault or talk to pazz.
 
-Planned first-party stores: age-git (the default), HashiCorp Vault/OpenBao, 1Password, macOS Keychain (not built yet) and Himitsu; others through helpers. The broker protocol is to be published in this repo as an open spec, "pazz broker protocol v1", so other sandboxes and tools can speak it. None of this changes what pazz does today; the draft specs, for review, are in [docs/spec/](docs/spec/README.md).
+The core is small and meant to be audited on its own; everything else is a plugin in its own crate:
+
+| Part | Answers | Crates | Today |
+|---|---|---|---|
+| Core | every decision | `pazz-core`, `pazz-broker` | the rules, and the broker that serves sessions, other sandboxes, dev containers and deployments |
+| Stores | which names exist, their values and metadata | `pazz-store-age`, `pazz-store-helper` | the git vault (default); HashiCorp Vault and OpenBao built in; 1Password, Himitsu and any other store through a [helper](docs/backends.md) |
+| Agents and sandboxes | the agent's sandbox config for the core's plan; which flags would open it | `pazz-agent-claude`, `pazz-agent-codex`, `pazz-sandbox-container` | Claude Code's and Codex's own sandboxes; a container on native Windows and in dev containers; any other agent through `PAZZ_BROKER` |
+| Injectors | carry a released value to where it is used | `pazz-proxy`, `pazz-pg` | HTTP and Postgres placeholders; environment variables for one command (`pazz run`, in the CLI) |
+
+The CLI (the root package) is the program around them: commands, the unlock agent, sync and deployments. How the parts fit: [docs/architecture.md](docs/architecture.md); exact rules, formats and protocols: [docs/spec/](docs/spec/README.md).
 
 ## Use with care
 
@@ -210,7 +220,7 @@ scripts/ci.sh                         # format, lint, cargo deny, all tests; thi
 git config core.hooksPath .githooks   # run it before every push
 ```
 
-Tests never touch your real vaults: each gets its own HOME, sockets and git remotes. GitHub CI adds the Windows build and runs when a pull request to `main` is approved, or by hand. [CONTRIBUTING.md](CONTRIBUTING.md) maps tests to areas and lists the end-to-end checks; [docs/AUDIT.md](docs/AUDIT.md#architecture) describes every module.
+Tests never touch your real vaults. [CONTRIBUTING.md](CONTRIBUTING.md) covers GitHub CI, maps tests to areas and lists the end-to-end checks; [docs/AUDIT.md](docs/AUDIT.md#architecture) describes every module.
 
 ## License
 

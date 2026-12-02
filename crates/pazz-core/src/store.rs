@@ -25,6 +25,10 @@ pub struct Caps {
     /// Environment variables holding the store's credentials, kept from agents
     #[serde(default)]
     pub private_env: Vec<String>,
+    /// Further variables a helper reads to reach and sign in to its store (`NAME_*` for a
+    /// prefix), passed to it beyond the base list
+    #[serde(default)]
+    pub env: Vec<String>,
 }
 
 pub trait Store {
@@ -215,6 +219,18 @@ impl<'a, S: Store> Guarded<'a, S> {
             self.store.get(std::slice::from_ref(&n))?.remove(&n)
         };
         found.with_context(|| format!("{} not found", clean(name)))
+    }
+
+    /// A listed entry's value as text, without trailing newlines; none when the store gives no
+    /// value for it.
+    pub fn text(&self, name: &str) -> Result<Option<Zeroizing<String>>> {
+        if !self.readable(name)? {
+            return Ok(None);
+        }
+        let v = self.get(name)?;
+        Ok(Some(Zeroizing::new(
+            String::from_utf8_lossy(&v).trim_end_matches('\n').to_string(),
+        )))
     }
 
     /// The entry's metadata; none when the store keeps none.

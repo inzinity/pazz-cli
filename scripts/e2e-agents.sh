@@ -5,6 +5,7 @@
 # It creates a throwaway vault, starts each agent sandboxed, has the agent run e2e-agent.sh, checks
 # every result, scans the agent's transcripts for the secret values and removes everything again.
 # Needs: a built pazz (cargo build), logged-in claude and/or codex, network for the egress check.
+# CLAUDE_MODEL=<model id> overrides claude-haiku-5-5 (a full id: your settings may remap the aliases);
 # CODEX_MODEL=<model> overrides the model from your Codex config.
 # Refuses to run if you already have a pazz vault, so it can never touch real secrets.
 set -uo pipefail
@@ -86,7 +87,7 @@ for a in "${AGENTS[@]}"; do
   echo "== $a"
   case $a in
     # unattended: the one command and its output file are approved up front (the sandbox still applies)
-    claude) pazz claude -- -p "${PROMPT/OUT/out-claude.txt}" --model haiku --permission-mode acceptEdits --allowedTools "Bash(sh e2e-agent.sh:*)" </dev/null 2>&1 | tail -3 | sed 's/^/  agent: /'
+    claude) pazz claude -- -p "${PROMPT/OUT/out-claude.txt}" --model "${CLAUDE_MODEL:-claude-haiku-5-5}" --permission-mode acceptEdits --allowedTools "Bash(sh e2e-agent.sh:*)" </dev/null 2>&1 | tail -3 | sed 's/^/  agent: /'
             check out-claude.txt claude; leaks "$CLAUDE_PROJ" ;;
     codex)  pazz codex -- exec --skip-git-repo-check -c 'approval_policy="never"' ${CODEX_MODEL:+-m "$CODEX_MODEL"} "${PROMPT/OUT/out-codex.txt}" </dev/null 2>&1 | tail -3 | sed 's/^/  agent: /'
             check out-codex.txt codex; leaks ~/.codex/sessions ;;

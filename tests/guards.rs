@@ -658,3 +658,32 @@ fn short_passphrase_gets_a_warning_but_still_works() {
     let r = pz(&e, &["init"], Some("short\nshort\n"), &[]);
     assert!(r.ok && r.err.contains("12+"));
 }
+
+// ---- agents pazz didn't start
+
+#[test]
+fn plain_agents_are_allowed_silently_unless_the_config_says_otherwise() {
+    let e = seeded();
+    let set = |mode: &str| {
+        let cfg = e.config().join("config.toml");
+        let rest = fs::read_to_string(&cfg).unwrap_or_default();
+        let rest: String = rest
+            .lines()
+            .filter(|l| !l.starts_with("plain_agents"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        fs::write(&cfg, format!("plain_agents = \"{mode}\"\n{rest}")).unwrap();
+    };
+    let r = pz(&e, &["ls"], None, AGENT);
+    assert!(r.ok && !r.err.contains("wasn't started by pazz"), "{}", r.err);
+
+    set("warn");
+    let r = pz(&e, &["ls"], None, AGENT);
+    assert!(r.ok && r.err.contains("wasn't started by pazz"), "{}", r.err);
+    assert!(!pz(&e, &["ls"], None, &[]).err.contains("wasn't started by pazz"));
+
+    set("refuse");
+    let r = pz(&e, &["ls"], None, AGENT);
+    assert!(!r.ok && r.err.contains("pazz claude"), "{}", r.err);
+    assert!(pz(&e, &["ls"], None, &[]).ok, "the person is never refused");
+}

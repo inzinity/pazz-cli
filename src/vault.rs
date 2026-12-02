@@ -33,6 +33,19 @@ pub struct Config {
     /// What a project's sandboxed sessions may do beyond the defaults (`pazz allow`).
     #[serde(default)]
     pub grant: Vec<Grant>,
+    #[serde(default)]
+    pub plain_agents: PlainAgents,
+}
+
+/// What pazz does when an agent it didn't start calls it: such an agent runs as you, outside the
+/// sandbox or container `pazz claude` and `pazz codex` give it.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum PlainAgents {
+    #[default]
+    Allow,
+    Warn,
+    Refuse,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

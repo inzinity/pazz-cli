@@ -80,6 +80,11 @@ fn run() -> Result<()> {
     if !in_boundary {
         policy::gate(ctx::caller(), command)?;
     }
+    // inside a session or container pazz started, pazz is reached through PAZZ_BROKER (unix only)
+    let started_by_pazz = cfg!(unix) && std::env::var_os("PAZZ_BROKER").is_some();
+    if ctx::caller() == pazz_core::Caller::PlainAgent && !started_by_pazz {
+        agents::check_plain(vault::load()?.plain_agents)?;
+    }
     // settings live in the project, not a vault: the same with or without a broker. They are written
     // for an environment only when --env is given, not for the directory's or session's default
     let env_given = std::env::args().any(|a| a == "--env" || a.starts_with("--env="));

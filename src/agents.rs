@@ -1,4 +1,6 @@
 //! The coding agents pazz knows. Any other agent works behind `PAZZ_BROKER` without an adapter.
+use crate::vault::PlainAgents;
+use anyhow::{Result, bail};
 use pazz_agent_claude::Claude;
 use pazz_agent_codex::Codex;
 use pazz_core::agent::Agent;
@@ -13,6 +15,23 @@ pub fn markers() -> Vec<&'static str> {
         .copied()
         .chain(ALL.iter().flat_map(|a| a.session_markers().iter().copied()))
         .collect()
+}
+
+/// `plain_agents` in config.toml, for a caller whose markers show an agent pazz didn't start.
+pub fn check_plain(mode: PlainAgents) -> Result<()> {
+    const START: &str = "start it with `pazz claude` or `pazz codex`";
+    match mode {
+        PlainAgents::Allow => {}
+        PlainAgents::Warn => {
+            eprintln!(
+                "[pazz] this agent wasn't started by pazz: it runs as you and can read the vault's files; {START}"
+            )
+        }
+        PlainAgents::Refuse => {
+            bail!("this agent wasn't started by pazz, and config.toml sets plain_agents = \"refuse\"; {START}")
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

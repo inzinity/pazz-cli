@@ -45,7 +45,7 @@ scripts/e2e-agents.sh       # real Claude Code and Codex sessions
 scripts/e2e-container.sh    # a real dev container (podman or docker)
 scripts/e2e-deploy.sh       # a real sidecar + agent pair, and the Kubernetes pod (podman kube play)
 scripts/e2e-sync.sh         # several machines: fingerprints, sync summary, autosync with the real scheduler
-scripts/e2e-backend.sh      # a vault in a real OpenBao dev server (brew install openbao), with placeholders
+scripts/e2e-backend.sh      # a vault in a real OpenBao dev server (brew install openbao), with placeholders (scripts\e2e-backend.ps1 on native Windows)
 scripts/e2e-himitsu.sh      # the Himitsu helper against a stand-in for its API (scripts\e2e-himitsu.ps1 on native Windows)
 scripts/e2e-postgres.sh     # database placeholders against a real Postgres (podman), and the HTTPS proxy
 ```
@@ -69,6 +69,8 @@ Add tests to the file that matches the area you changed:
 | import, request, scan, prompt guard, needs, expiry and exposure, doctor, history | `tests/features.rs` |
 | Security regressions | `tests/audit.rs` |
 | Policy core: callers, the command table, protected environments, the store guard | unit tests in `crates/pazz-core` (a new command needs a row in `pazz_core::policy::COMMANDS` and in `Cmd::policy_name`) |
+| Plugin seams and the broker protocol: what any store, sandbox, relay or agent must do | `tests/conformance_{store,sandbox,relay,agent,broker}.rs`, mapped to the spec items in [tests/CONFORMANCE.md](tests/CONFORMANCE.md) |
+| The vault format: signing key, manifest signature, trust digest; reading a vault made by the previous release | unit tests in `crates/pazz-store-age` against `tests/vectors/`; `tests/rollback.rs` and `tests/deploy.rs` against `tests/fixtures/format1/` |
 | Compatibility with the reference `age` tool | `tests/interop.rs` |
 
 ## Guidelines
@@ -76,7 +78,7 @@ Add tests to the file that matches the area you changed:
 - **Security-relevant changes come with a test that fails without them.** That covers anything touching crypto, the manifest, sync, the agent or broker sockets, path handling, or the agent guards.
 - **Keep [SECURITY.md](SECURITY.md) and the [threat model](docs/spec/threat-model.md) honest.** If a change alters what is or isn't protected, update them in the same pull request.
 - **Specs change with the code.** A change to the broker protocol, the vault format, the plugin protocol or the core's policy updates the matching spec in [docs/spec/](docs/spec/README.md) in the same pull request.
-- **Every pull request updates the docs it affects, in the same change.** A change to behaviour, commands, flags, limits or output updates the README or [docs/usage.md](docs/usage.md), and the guide that describes it. A change to what works on a platform also updates its row and date in [docs/compatibility.md](docs/compatibility.md), with the check that supports it. A change that needs neither says so in the pull request description on a line `No doc change: <reason>`. The `docs` check fails a pull request that changes `src/` without touching `docs/`, `README.md` or `SECURITY.md` and has no such line; it cannot tell whether the docs it sees are the right ones, so a reviewer does not approve until they match the code.
+- **Every pull request updates the docs it affects, in the same change.** A change to behaviour, commands, flags, limits or output updates the README or [docs/usage.md](docs/usage.md), and the guide that describes it. A change to what works on a platform also updates its row and date in [docs/compatibility.md](docs/compatibility.md), with the check that supports it. A change that needs neither says so in the pull request description on a line `No doc change: <reason>`. The `docs` check fails a pull request that changes `src/` or `crates/` without touching `docs/`, `README.md` or `SECURITY.md` and has no such line; it cannot tell whether the docs it sees are the right ones, so a reviewer does not approve until they match the code.
 - **Never print, log or embed secret values,** including in error messages and test output.
 - **Prefer small, direct code.** Comments explain *why*, not *what*.
 - **Use conventional commit messages** (`feat:`, `fix:`, `docs:` and so on), with a first line under 72 characters.

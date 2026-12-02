@@ -519,12 +519,32 @@ fn a_refreshing_sidecar_serves_rotated_values_but_never_an_older_or_unsigned_sta
     git(&["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qam", "forge"]);
     std::thread::sleep(Duration::from_secs(3));
     assert!(serves("prod-db-2"));
+    // a newer signed state pushed with a file it doesn't sign: the last good checkout stays.
+    // Through a bare remote, so the sidecar never fetches the signed state without the forgery
+    let bare = tempfile::tempdir().unwrap();
+    git(&["clone", "-q", "--bare", ".", bare.path().to_str().unwrap()]);
+    git(&[
+        "-C",
+        m.vault.to_str().unwrap(),
+        "remote",
+        "set-url",
+        "origin",
+        bare.path().to_str().unwrap(),
+    ]);
+    git(&["reset", "-q", "--hard", "HEAD~1"]);
+    e.ok(&["--env", "prod", "insert", "-f", "db-url"], Some("prod-db-3"));
+    std::fs::write(e.store().join("proj/app/@prod/api-key.age"), b"forged").unwrap();
+    git(&["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qam", "forge"]);
+    git(&["push", "-q", "-f", bare.path().to_str().unwrap(), "HEAD"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(serves("prod-db-2"));
     let _ = sidecar.kill();
     let log = String::from_utf8_lossy(&sidecar.wait_with_output().unwrap().stderr).to_string();
     assert!(
         log.contains("serving the vault repo as it is now") && log.contains("rolled back"),
         "{log}"
     );
+    assert!(log.contains("don't match its signed manifest"), "{log}");
 }
 
 #[test]

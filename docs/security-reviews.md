@@ -3,7 +3,25 @@
 > [!NOTE]
 > These are the maintainer's own reviews, carried out with AI review agents and checked by a human. They are not an independent audit, and no third party has reviewed pazz. Read them as a record of what was looked at and fixed, not as assurance. [AUDIT.md](AUDIT.md) prepares the independent audit pazz still needs.
 
-Each round reviewed recent changes against [SECURITY.md](../SECURITY.md): a finding counts when it breaks a stated boundary or claim. Every fix in the rounds below came with a regression test. The commit history holds the details.
+Each round reviewed recent changes against [SECURITY.md](../SECURITY.md), and the last one against the [specs](spec/README.md): a finding counts when it breaks a stated boundary or claim. Every fix in the rounds below came with a regression test. The commit history and [CHANGELOG.md](../CHANGELOG.md) hold the details.
+
+## 2026-11-30 to 2026-12-01: specs
+
+Scope: writing down, as specs, the threat model, every policy decision, the broker protocol, the plugin seams and the vault format, at the commit before the core/plugin split; every place where the code and the written rule disagreed, or a rule lived in more than one place, was a finding. The split into `pazz-core` and plugin crates followed, behind conformance tests written first.
+
+- A broker served any protected environment whenever approvals were on, not only one a person opened for the session; and checked `--allow-env` against this machine's protected list only, so an environment protected only in the vault could be released without approval.
+- A broker's `names` decrypted host-tagged values, without approval, to tell Postgres URLs apart.
+- A container's `run` used a project's `pazz.toml` nobody had reviewed, although host-tagged secrets reach containers as values.
+- Signed metadata that didn't parse read as empty, so a host-tagged secret went to agents as its value; hosts and reach from a backend store weren't checked like `pazz tag --host`; the built-in Vault client dropped `reach`. A refused `pazz tag` still saved `--expires` and `--exposed`.
+- A deployment sidecar without `--for` answered any uid, didn't check its socket directory, and kept its rollback mark in memory only.
+- A malformed frame stopped `pazz container` serving; a reply over the frame limit killed the relay.
+- Session binding walked the peer's ancestry by bare pid, so a reused pid could pass; a placeholder token worked on any tunnel while its run lasted; terminal `--confirm` had no quiet period after a no; the client read an answer of any size; the unlock agent had no read deadline, and on Windows its pipe kept default security.
+- Grants lasted until `pazz allow rm`.
+- A brokered `request -f` could replace a value in a store without history.
+- Vault format: the trust-pin digest wasn't injective, so a folder's own recipients file could disappear without the pin noticing; the wrapped key wasn't signed; a manifest didn't name its vault; equal clocks with different entries read as tampering; nothing showed a remote withholding newer states. Fixed by vault format 2 (signed trust files and wrapped key, vault id, expiring signed states).
+- The broker protocol had no version and no error codes, so `pazz import` matched error text. Fixed by broker protocol v1.
+
+Still open, each listed in its spec: approvals for a direct `pazz request` have no quiet period; settings in a session broker's runs aren't reviewed (tagged keys stay placeholders there); strict JSON and a path profile for the vault format; see [core-policy.md](spec/core-policy.md#refactor-targets) and each spec's open questions.
 
 ## 2026-11-26: second pass over the whole repository
 
@@ -32,7 +50,7 @@ Not changed, documented: the token is swapped in the path, query and headers, so
 
 ## 2026-11-25: sandbox grants, project settings, worktrees
 
-Scope: changes since the last round (#41–#62): `pazz allow` and `request-access` grants, resuming with grants, local ports and file events in `pazz claude`, settings in `pazz.toml`, linked worktrees, `pazz push github`. Each finding was reproduced with the real binary in an isolated home, and the macOS sandbox rules under `sandbox-exec`.
+Scope: changes since the last round: `pazz allow` and `request-access` grants, resuming with grants, local ports and file events in `pazz claude`, settings in `pazz.toml`, linked worktrees, `pazz push github`. Each finding was reproduced with the real binary in an isolated home, and the macOS sandbox rules under `sandbox-exec`.
 
 | Finding | Severity | Fix |
 |---|---|---|

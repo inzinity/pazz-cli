@@ -179,7 +179,11 @@ impl Registry {
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         // tokens go when their run ends; this only bounds a flood of runs held open at once
         if m.len() >= 10_000 {
-            bail!("too many runs with placeholders at once; try again when some have finished");
+            return Err(pazz_core::Coded(
+                pazz_core::Code::Busy,
+                "too many runs with placeholders at once; try again when some have finished".into(),
+            )
+            .into());
         }
         let pg_database = relay.extra(&value)?;
         // unusable until bound to the caller, before it learns the token
@@ -362,6 +366,18 @@ mod tests {
 
     fn len(reg: &Registry) -> usize {
         reg.0.lock().unwrap().len()
+    }
+
+    #[test]
+    fn a_full_registry_answers_busy() {
+        let reg = Registry::default();
+        for _ in 0..10_000 {
+            reg.issue("K", Zeroizing::new("v".into()), "h", &Http).unwrap();
+        }
+        let Err(e) = reg.issue("K", Zeroizing::new("v".into()), "h", &Http) else {
+            panic!("issued")
+        };
+        assert_eq!(pazz_core::Code::of(&e), pazz_core::Code::Busy);
     }
 
     #[test]

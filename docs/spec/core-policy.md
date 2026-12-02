@@ -1,8 +1,6 @@
 # Core policy
 
-Status: draft spec. Describes the policy the core owns, as data: inputs → decision per operation. "Current" columns state behaviour at `ddf0de0` with `file:line` citations. Refactor targets fixed since then say so, citing the current code by function. ⚠ marks a place where behaviour is inconsistent across callers or where the rule lives outside one place; each ⚠ has an entry in [Refactor targets](#refactor-targets). Threats and boundaries: [threat-model.md](threat-model.md).
-
-Normative words (MUST, MUST NOT, SHOULD) describe the restructured core.
+Status: normative. Describes the policy the shipped core enforces, as data: inputs → decision per operation. References name functions (`pazz_core::policy::reach`, `pazz_broker::answer`, `ops::tag`); unqualified modules are the CLI's `src/`. Where the code still differs from a rule, the rule says so and points to an open item in [Refactor targets](#refactor-targets). Threats and boundaries: [threat-model.md](threat-model.md).
 
 ## 1. Model
 
@@ -10,200 +8,201 @@ Normative words (MUST, MUST NOT, SHOULD) describe the restructured core.
 decide(caller, op, request) -> Allow(effects) | Ask(approval) -> Allow | Deny(reason)
 ```
 
-- The core MUST compute every decision from the inputs in §2 alone, in one function (or one table), before any value is decrypted.
-- Plugins (store, sandbox, injector, agent) supply facts (§2 "plugin" rows); they MUST NOT return verdicts.
-- Default is Deny. An op/caller pair not listed in §4 is denied.
+- Every decision is computed from the inputs in §2, before any value is decrypted. The decision functions live in `pazz_core::policy` (`allows`, `gate`, `check_env`, `reach`, `floor`, `may_list`), `pazz_core::envs`, `pazz_core::session`, `pazz_core::grants` and `pazz_core::Guarded`; the broker applies them per request in `pazz_broker::answer` (and `answer_fixed` for deployments).
+- Plugins (store, sandbox, injector, agent) supply facts (§2 "plugin" rows); they do not return verdicts. A store never learns the caller (`pazz_core::Guarded`).
+- Default is Deny. A command not in `pazz_core::policy::COMMANDS` is denied to every agent class; an op/caller pair not listed in §4 is denied.
 
 ## 2. Inputs
 
-| Input | Values | Source (current) | Trusted? |
+| Input | Values | Source | Trusted? |
 |---|---|---|---|
-| **Caller class** | `human`, `plain-agent`, `session` (sandboxed `pazz claude`/`codex`), `broker-client` (`pazz broker --for`: other uid or other sandbox), `container`, `deployment`, `unattended` (autosync) | ⚠ three mechanisms: env markers `guard.rs:5-20` (direct CLI); kernel uid + pid ancestry `broker.rs:388-397`, `peer.rs:120`; sandbox check `peer.rs:42`/`peer.rs:74` (unlock agent only). Class for brokered callers is implied by `Policy` fields (`session`, `map`, `fixed`, `held`) `broker.rs:128-168` | markers: **no** (caller-controlled). uid/pid/sandbox: yes (kernel) |
-| Session id | launcher pid | `--session` `launch.rs:475`; checked `broker.rs:389-391` | kernel |
-| **cwd** | canonical path | direct `vault.rs:322`; brokered: `req.cwd` canonicalised once `broker.rs:521`; container path mapped first `broker.rs:956` | brokered: claimed by caller, then constrained to `--allow` `broker.rs:529` |
-| Project | cwd, or main project for a verified linked worktree | `vault.rs:262-314`; broker fixes worktree map at start `broker.rs:488`, `broker.rs:536-540` | yes (bidirectional link) |
-| **Vault binding** | vault name | user config only `vault.rs:246`; explicit `--vault` ≠ bound needs terminal and non-agent `vault.rs:340-348`; broker uses `Policy.vault` from launcher `launch.rs:470`, else per-request binding `broker.rs:541` | yes |
-| **Scope** | store prefix; `""` = whole vault | `store/names.rs:13` (alias from config, else `$HOME`-relative, else `""`) | yes |
-| Served scope (brokered) | scope of the `--allow` root | `broker.rs:560`; `""` refused `broker.rs:561`; launch refuses `session.rs:19-31` | yes |
-| **Env** | name or none (shared only) | direct: `--env`/`PAZZ_ENV`, else directory default `envs.rs:75-90`; brokered: `req.env` must be in `Policy.envs`, dir default ignored `broker.rs:542-546`; launcher carries dir default via `PAZZ_ENV` if allowed `launch.rs:948`, `launch.rs:1016` ⚠ | direct: caller-chosen; brokered: allow-listed |
-| **Protected set** | env names | local (config or defaults `prod`,`production`,`live`) ∪ vault `.pazz-protected` when a vault is selected `envs.rs:34-54`; `is_protected` fails closed `envs.rs:56-60`; the vault part comes from the caller's `Ctx` | vault list under trust pin |
-| Allowed envs | env names | launcher: explicit or all unprotected env names in the vault `session.rs:45-67` + `--allow-protected`; broker `--allow-env` ∪ `--allow-protected` `broker.rs:264` | human-set |
-| Opened protected envs | env names | `--allow-protected` (forces approval) `launch.rs:943-946`, `container.rs:305`, `broker.rs:233` | human-set |
-| Include parents | bool | `--include-parents` `broker.rs:581-585`; launchers never set it | human-set |
-| Confirm mode | off / terminal / dialog | `broker.rs:118-126`; forced on with opened protected envs | human-set |
-| **Host tags** (plugin: store) | hosts, reach | entry metadata; set only by human `ops.rs:194-214`; backend: store metadata (`docs/backends.md`) | git: signed manifest; backend: store-trusted |
-| Held entries (Claude) | store paths | launcher computes `launch.rs:975`, broker withholds `broker.rs:889-901` | human-side |
-| **Grants** | host / tls-compat / local-ports per project | user config `grants.rs`; read at session start `launch.rs:957-961` | human-set or human-approved |
-| Settings review pin | digests | `settings.rs:245-290` | user-local |
-| Trust pin | digest of trust files | `store/trust.rs` | user-local |
-| Private paths/env (plugin: store) | paths, var names | built-in + helper `hello` `launch.rs:74-103`, `launch.rs:1041-1046` | plugin-supplied ⚠ |
-| Refusal lists (plugin: agent) | flags, settings keys | `launch.rs:166-230`, `launch.rs:232-420` | in core today |
+| **Caller class** (`pazz_core::Caller`) | `Human`, `PlainAgent`, `Session` (sandboxed `pazz claude`/`codex`), `BrokerClient` (`pazz broker --for`), `Container` (`pazz container` relay), `Deployment` (`pazz deploy serve`) | Decided once. Direct command: `ctx::caller` → `Caller::direct`, from env markers (`GENERIC_MARKERS` `AI_AGENT`, `PAZZ_AGENT` plus each agent adapter's `session_markers`). Broker: `pazz_broker::Policy::caller`, from how it was started (`fixed` → Deployment, `map` → Container, `session` → Session, else BrokerClient). Every `Ctx` carries it. Unattended autosync is not a class: it runs as Human with prompts forbidden (OQ8) | markers: **no** (caller-controlled, so they only narrow). Broker: yes (fixed at start by a human) |
+| Peer identity (brokered) | uid, pid, sandbox state | kernel: `peer_uid`, `peer::peer`, `peer::sandboxed`; checked in `pazz_broker::handle` before the request is read | kernel |
+| Session id | launcher pid | `pazz broker --session` (set by `launch::start_broker`); peer must descend from it (`peer::descends_from`, `Peer::still_running`) | kernel |
+| **cwd** | canonical path | direct: process cwd; brokered: `req.cwd`, mapped through container mounts first (`map_path`), canonicalised once, then must lie under an `--allow` root (`pazz_broker::answer`) | brokered: caller-claimed, then constrained |
+| Project | cwd, or main project for a linked worktree | `vault::project_of`; broker fixes the worktree map at start (`Policy.homes`, `broker::worktree_homes`) | yes |
+| **Vault** | vault name | user config binding; `--vault` other than bound needs a terminal and a non-agent caller (`vault::resolve_at`); broker uses `Policy.vault` from the launcher, else the request directory's binding (`Host::open`) | yes |
+| **Scope** | store prefix; `""` = whole vault | `store::scope_prefix` / `scope_prefix_at` (alias from config, else `$HOME`-relative, else `""`) | yes |
+| Served scope (brokered) | scope of the `--allow` root | `Host::scope_of`; `""` refused per request (`pazz_broker::answer`) and at launch (`pazz_core::session::check_scope`) | yes |
+| **Env** | name or none (shared only) | direct: `--env`/`PAZZ_ENV`, else directory default (`pazz_core::envs::select`, `default_for`). Brokered: `req.env` only; directory defaults ignored. Launcher passes the directory default to the session as `PAZZ_ENV` when it is allowed (`launch::run`) — open item RT16 | direct: caller-chosen; brokered: allow-listed |
+| **Protected set** | env names | own list from config (defaults `prod`, `production`, `live`) ∪ the vault's `.pazz-protected` (`pazz_core::envs::protected`, `envs::protected`). Vault list: on-disk file ∪ trusted copy (`pazz_store_age::vault_protected`), so an addition applies at once and a removal only after `pazz trust`; backend vaults have none. `envs::is_protected` fails closed when the config can't be read | vault list under trust pin |
+| Allowed envs (brokered) | env names | launcher/container: `--allow-env`, else every unprotected env name found in the vault (`pazz_core::session::allowed_envs`, open item RT19), plus `--allow-protected`; `pazz broker`: `--allow-env` ∪ `--allow-protected` (`broker::serve`) | human-set |
+| Opened protected envs | env names | `--allow-protected` (`Policy.opened`); must be protected (`session::check_opened`); forces approval on (`launch::run`, `container::connect`; `pazz broker` refuses it without `--confirm`) | human-set |
+| Include parents | bool | `pazz broker --include-parents`; launchers never set it | human-set |
+| Confirm mode | `Off` / `Terminal` / `Dialog` (`pazz_broker::Confirm`) | `--confirm`, `--confirm-dialog`; forced on with opened protected envs | human-set |
+| **Host tags** (plugin: store) | hosts, reach | entry metadata; set only by a human (`tag --host`, `tag --reach` are `Gate::Human`); hosts from any store must be host names (`pazz_core::check_hosts` in `Guarded::meta`) | git: signed manifest; backend: store-trusted (RT13) |
+| Held entries (Claude) | store paths | `launch::hosted_secrets` → `pazz broker --held` → `Policy.held` | human-side |
+| **Grants** | `host`, `tls-compat`, `local-ports` per project, with expiry | user config; `pazz_core::grants::for_project` drops expired ones; read at session start | human-set or human-approved |
+| Settings review pin | digests | `settings::reviewed`, `settings::reviewed_at`; forced secret-looking settings: `settings.forced` digests | user-local |
+| Trust pin | digest of trust files | `pazz_store_age` trust | user-local |
+| Private paths/env (plugin: store) | paths, var names | built-in + helper `hello` (`pazz_store_helper::private`), used by `launch::private_paths` and to strip env vars from the agent | plugin-supplied, only adds denies (RT13) |
+| Refusal lists (plugin: agent) | flags, settings keys | `pazz_core::agent::check_args` and each agent crate | agent plugin |
 
 ## 3. Derived values
 
-| Value | Rule (current) | Target rule |
-|---|---|---|
-| Reach (which entries an op may touch) | plain-agent: parents + children of scope for every op `ops.rs:86-95`, `store/names.rs:153-169`; `ls` scope and below `ops.rs:13`; **whole vault when scope is `""`** `store/names.rs:150` ⚠. Brokered: served scope and below; parents only for `run`/`needs` with `--include-parents` `broker.rs:574-585` | One reach function for all agent classes: served scope and below; parents only by explicit human flag; `""` never served |
-| Release set for `run` | human/plain-agent: every level from root to scope, env overlay per level `runner.rs:95-153`, floor `""` `runner.rs:164` ⚠; brokered: floor = served scope `broker.rs:588`; deployment: folder only `broker.rs:838` | same function, floor from caller class |
-| Env-name filter | names that become dangerous vars dropped `guard.rs:359-510`, `runner.rs:140` | unchanged; core rule, applies to all injectors |
-| Protected env of a request | env selected and in protected set `broker.rs:550` | unchanged |
-| Protected heir of a shared write | a protected env exists at/under/over the path's dir `envs.rs:130-153` | unchanged |
+| Value | Rule |
+|---|---|
+| Reach (which entries an op may touch) | `pazz_core::policy::reach`: Human everything; PlainAgent the scope, its parents and its children (`nearness`), so the whole vault when the scope is `""` (OQ1, OQ3); every other class the scope and below. Listing: `policy::may_list` (agents: scope and below, anything when scope is `""`). The broker enforces reach by construction rather than calling `reach`: names are relative to the request's scope (`target`, `existing`), lists are `listed(cx, scope)`, releases use `floor` |
+| Release set for `run` | `runner::scope_entries(scope, floor)`: every level from `floor` to the scope, env overlay per level, deeper wins. `pazz_core::policy::floor`: brokered callers the served scope (vault root with `--include-parents`); direct callers the vault root. Deployment: folder's direct entries only (`runner::folder_entries`) |
+| Env-name filter | names that become dangerous variables (`PATH`, `HOME`, `NODE_OPTIONS`, `JAVA_TOOL_OPTIONS`, …) are dropped for every injector (`guard::env_allowed`, in `scope_entries`, `folder_entries`) |
+| Protected env of a request | env selected and in the protected set; `check_env` returns `true` for an opened one |
+| Protected heir of a shared write | a protected env has an entry at, above or below the shared path's directory (`pazz_core::envs::protected_heir`) |
+| Core-internal decrypts | values decrypted without a release approval: `launch::hosted_secrets` (tagged values handed to Claude Code's proxy at session start, by the human's launch) and `pazz_broker::release` reading tagged values to detect database URLs. No other path decrypts outside a release |
 
 ## 4. Decision tables
 
-Legend: ✔ allow · ✘ deny · ⓐ allow after approval dialog · ⓒ allow after terminal confirm · — op not reachable for this class. "Brokered" = `session`, `broker-client`, `container` unless a column says otherwise. All brokered decisions run in `pazz_broker::answer` `broker.rs:497`.
+Legend: ✔ allow · ✘ deny · ⓐ allow after approval (dialog or broker terminal, per Confirm mode) · ⓒ allow after terminal confirm · — op not reachable for this class. "Brokered" = `Session`, `BrokerClient`, `Container`. Brokered decisions run in `pazz_broker::answer`; deployment decisions in `pazz_broker::answer_fixed`.
 
 ### 4.1 Values
 
 | Op | human | plain-agent | session | broker-client | container | deployment |
 |---|---|---|---|---|---|---|
-| **reveal** (`show`, `edit`, print from `generate`, `run --no-mask`) | ✔ on a terminal or `PAZZ_REVEAL=1` `guard.rs:24-26`; `ops.rs:23`, `ops.rs:309`, `ops.rs:707`, `runner.rs:207` | ✘ (markers) `guard.rs:24` | `show`/`edit`: — (no broker op `broker.rs:820`, refused `main.rs:236`). `--no-mask`: gated by markers only, client side `broker.rs:1290` → `runner.rs:207` ⚠ | as session ⚠ | as session ⚠ | — |
-| **run** (release to command env) | ✔ scope + all parents, env overlay; `pazz.toml` settings only if reviewed `runner.rs:155-188` | ✔ same as human; protected env ✘ `envs.rs:84`; tagged secrets as **values**; no approval ⚠ | ✔ served scope, allowed env; tagged API keys withheld (Claude holds them) or ✘ if not held `broker.rs:889-901`; pg URLs as placeholders; ⓐ if `--confirm` or protected `broker.rs:594`, `broker.rs:1066-1107`; settings unreviewed `broker.rs:1274` ⚠ | ✔ as session; tagged as placeholders `broker.rs:909-926`; AWS tagged ✘ `broker.rs:905`; wildcard-only ✘ `broker.rs:911`; ⓒ/ⓐ per `--confirm` | ✔ as broker-client but tagged as **values** (`placeholders: None` `container.rs:317`) ⚠ | ✔ folder entries only; placeholders; `--env` ✘ `broker.rs:830`; token expiry/rollback re-checked `broker.rs:829` |
-| run `--only` | ✔ narrows `runner.rs:168` | ✔ | ✔ narrows; a held name ✘ with hint `broker.rs:931-940` | ✔ | ✔ | ✔ `broker.rs:838` |
+| **reveal** (`show`, `edit`, `run --no-mask`; print from `generate`) | ✔ on a terminal or `PAZZ_REVEAL=1` (`policy::can_reveal`; `Gate::Reveal`, `ops::generate`) | ✘ | ✘ by the same gate, but checked in the client process from markers; `--no-mask` is honoured client-side (`broker::client_run` → `runner::exec`) — RT10 | as session | as session | — |
+| **run** (release to command env) | ✔ scope + all parents, env overlay; `pazz.toml` only once reviewed (§4.4) | ✔ as human; protected env ✘ (`check_env`); tagged secrets as **values**; no approval | ✔ served scope, allowed env; tagged API keys held by Claude Code are withheld, other tagged non-database ✘ (`release`); tagged database URLs as placeholders; ⓐ if confirm on or env protected | ✔ as session but tagged as placeholders (`--no-hosted`: withheld); AWS tagged ✘; wildcard-only tagged ✘; ⓐ per confirm mode | ✔ as broker-client but tagged as **values** (`placeholders: None`, `container::connect`); `pazz.toml` must be reviewed | ✔ folder entries only; placeholders; `--env` ✘; token expiry/rollback re-checked (`Host::still_serving`) |
+| run `--only` | ✔ narrows (`pazz_core::select`) | ✔ | ✔ narrows; a held name ✘ with hint | ✔ | ✔ | ✔ |
+
+Codex sessions (`Session` without `held`) get tagged secrets as placeholders like broker-client.
 
 ### 4.2 Read metadata (names only)
 
-| Op | human | plain-agent | session / broker-client / container | deployment |
+| Op | human | plain-agent | brokered | deployment |
 |---|---|---|---|---|
-| `ls` | ✔ any path | ✔ scope and below; `/` ✘ unless scope `""` `ops.rs:13` ⚠ | ✔ scope and below, incl. protected-env names `broker.rs:637-641` | ✔ folder direct entries `broker.rs:863` |
-| `find` | ✔ whole vault | ✔ parents + children `main.rs:369` | ✔ scope and below `broker.rs:669-677` | ✘ `broker.rs:871` |
-| `info` | ✔ | ✔ reach-checked `main.rs:395`; "also:" lists same name in other envs vault-wide `main.rs:404-414` | ✔ in scope `broker.rs:678-692` | ✘ `broker.rs:871` |
-| `needs` | ✔ `main.rs:324` | ✔ | ✔ `names` op; decrypts tagged entries to detect pg URLs, no approval `broker.rs:616-636` | ✔ `broker.rs:852` |
-| `env ls` | ✔ `admin.rs` | ✔ | ✔ `envs` op `broker.rs:643-668` | — |
-| `history NAME` | ✔ | ✔ ungated, not reach-checked `admin.rs:526` ⚠ | — | — |
-| `log` | ✔ | ✔ ungated `admin.rs:574` | — (config dir denied) | — |
-| `deploy ls` | ✔ | ✔ ungated | — | — |
+| `ls` | ✔ any path | ✔ `policy::may_list`: scope and below; `/` ✘ unless scope `""` | ✔ request scope and below, protected-env names included | ✔ folder's direct entries |
+| `find` | ✔ whole vault | ✔ within `reach` | ✔ request scope and below | ✘ |
+| `info` | ✔; "also:" lists the same name in other envs | ✔ within `reach` (`ops::scoped`) | ✔ in scope; "also:" within scope | ✘ |
+| `needs` | ✔ | ✔ | ✔ `names` op: by path, held entries left out, nothing decrypted | ✔ |
+| `env ls` | ✔ | ✔ | ✔ `envs` op: current, allowed, refused-but-present | — |
+| `history NAME`, `log`, `deploy ls`, `scope ls`, `allow ls`, `autosync status`, `doctor`, `git` | ✔ | not refused, not reach-checked; blocked only by the hook (`agent: false`) — OQ4 | — | — |
 
-Rule: names, keywords, descriptions and host tags are not secret (threat-model §1). Showing protected-env **names** to agents is allowed.
+Rule: names, keywords, descriptions and host tags are not secret (threat-model §1). Showing protected-env **names** to agents is allowed (OQ5).
 
 ### 4.3 Write entries
 
-| Op | human | plain-agent | session / broker-client / container | deployment |
+| Op | human | plain-agent | brokered | deployment |
 |---|---|---|---|---|
-| `insert` / `generate` new | ✔; shared entry with protected heir → ⓒ `envs.rs:112`, `ops.rs:258`, `ops.rs:686` | ✔ in reach; shared with protected heir ✘ `envs.rs:99`, `ops.rs:255` | ✔ in scope + env `broker.rs:756-792`; shared heir ✘ `broker.rs:758`; protected env: new name only, ⓐ every time, name and variable free before and after `broker.rs:778-784`, `broker.rs:1148-1168` | ✘ `broker.rs:872` |
-| overwrite (`-f`) | ✔ ⓒ or `-f` `ops.rs:260` | ✔; backend existing ✘ `backend.rs:403` ⚠ | ✔ unprotected; protected ✘ `broker.rs:552-553`; backend existing ✘ `broker.rs:763` ⚠ | ✘ |
-| `request` (human types value in dialog) | ✔ `ops.rs:643` | ✔ dialog; **no quiet period** `ops.rs:626-630` ⚠; passphrase refused `ops.rs:424-431` | ✔ dialog from broker; 60 s quiet after no `broker.rs:702-711`; protected: new name only `broker.rs:699-713` | ✘ |
-| `import` (.env) | ✔ ⓒ per file for shared heir `dotenv.rs:162-164` | ✔ reach-checked; shared heir ✘ `dotenv.rs:156-161` | ✔ client reads file, broker `insert` per key `dotenv.rs:199-224` | ✘ |
-| `tag` keywords/description | ✔ | ✔ reach-checked `ops.rs:179` | ✔ `broker.rs:793-802`; protected env ✘ `broker.rs:552` | ✘ |
-| `tag --expires/--exposed` | ✔ | ✔ `ops.rs:180-193` ⚠ | — not offered `main.rs:186-203` ⚠ | ✘ |
-| `tag --host/--reach` | ✔ | ✘ `ops.rs:196`, `ops.rs:203` | — `main.rs:195` | ✘ |
-| `rm` single | ✔ ⓒ or `-f` `ops.rs:742` | ✔ this scope only (`here`) `ops.rs:718-738`; shared heir ✘; backend ✘ `backend.rs:425` ⚠ | ✔ `broker.rs:803-819`; backend ✘; shared heir ✘; protected ✘ `broker.rs:552` | ✘ |
-| `rm -r` | ✔ | ✘ `ops.rs:751` | — `main.rs:204` | ✘ |
-| `mv` / `cp` | ✔; cross-vault ⓒ `ops.rs:801` | ✔ same vault only `ops.rs:790`; reach-checked per entry `ops.rs:913-916`; no dir move `ops.rs:901`; backend move ✘ `ops.rs:905` ⚠ | — not offered ⚠ | ✘ |
+| `insert` / `generate` new | ✔; shared entry with a protected heir → ⓒ unless `--env none` (`envs::confirm_shared_write`) | ✔ within reach; shared with protected heir ✘ (`envs::check_shared_write`) | ✔ in request scope + env; shared heir ✘; opened protected env: new name only, ⓐ every time, name and resulting variable free before and after (`approved_write`, `still_free`) | ✘ |
+| overwrite (`-f`) | ✔ ⓒ or `-f` | ✔; in a store without history ✘ (`Guarded::put`) | ✔ unprotected env; store without history ✘ (`Guarded::put`); opened protected env ✘ | ✘ |
+| `generate -i` (keep other lines) | ✔ | ✔ | — not offered | ✘ |
+| `request` (human types value in dialog) | ✔ (`ops::request`) | ✔ dialog; **no quiet period** (RT8); passphrase refused (`ops::ask_human`) | ✔ dialog from broker; 60 s quiet after a no; protected: new name only | ✘ |
+| `import` (.env) | ✔; ⓒ once per file for shared heir (`dotenv::import`) | ✔ within reach; shared heir ✘ | ✔ client reads the file, broker `insert` per key (`dotenv::import_via`) | ✘ |
+| `tag` keywords/description | ✔ | ✔ within reach (`ops::tag`) | ✔ in scope; opened protected env ✘ | ✘ |
+| `tag --expires/--exposed/--remove` | ✔ | ✔ | — not offered (RT17) | ✘ |
+| `tag --host/--reach` | ✔ | ✘ `Gate::Human` | — | ✘ |
+| `rm` single | ✔ ⓒ or `-f` | ✔ this scope's entry by name (`ops::here`), others within reach by `/path`; shared heir ✘; store without history ✘ (`Guarded::may_delete`) | ✔ env entry, else shared; shared heir ✘; store without history ✘; opened protected env ✘ | ✘ |
+| `rm -r` | ✔ | ✘ (`ops::rm`) | — | ✘ |
+| `mv` / `cp` | ✔; cross-vault ⓒ | ✔ same vault only; every entry within reach; shared heir ✘ at destination (and source for `mv`); no directory move; `mv` from a store without history ✘ (`ops::transfer`, `transfer_within`) | — not offered (RT17) | ✘ |
 
 ### 4.4 Project settings (`pazz.toml`, not secrets)
 
-| Op | All callers except deployment |
+| Op | Rule |
 |---|---|
-| `set` / `unset` / `settings` | ✔ writes the project file directly, before any vault or broker logic `main.rs:81-94`; value that looks secret ✘ `settings.rs:367-373` |
-| `set --force` (secret-looking) | human only `settings.rs:374` |
-| use in direct `run` | only after human review pin `settings.rs:245-266`; an agent's edit drops the pin `settings.rs:326` |
-| use in brokered `run` | ✔ unreviewed `broker.rs:1274` ⚠; *since PR #40 a broker without placeholders (containers) needs the review (`settings::reviewed_at`, RT9)* |
+| `set` / `unset` / `settings` | any caller; written in the project before any vault or broker logic (`settings::set`); a secret-looking value ✘ |
+| `set --force` (secret-looking) | `Gate::Human`; kept as a digest in user config (`settings.forced`) |
+| use in direct `run` | only once the exact file content is reviewed at a terminal (`settings::reviewed`; agents can't confirm); an agent's `set` drops the review (`settings::write_keeping_review`) |
+| use in brokered `run` | broker without placeholders (container): only once reviewed on the host (`settings::reviewed_at` via `Host::settings_reviewed`). Session and broker-client brokers: used unreviewed, since tagged keys stay placeholders; untagged values reach whatever the settings point at (RT9, accepted per threat-model Q7) |
 
-### 4.5 Access rules, trust, sessions (human-only set)
+### 4.5 Gates and availability (`pazz_core::policy::COMMANDS`)
 
-All rows: human ✔, plain-agent ✘ via `require_human` (markers), brokered — (not dispatched, `main.rs:236`), deployment —.
+The command table is the source of truth. Each row gives a `Gate` (`None`, `Human`, `Reveal`), `agent` (the hook lets an agent run it and the agent instructions name it), `broker` (its request op; `""` = the client does it itself) and `deployment`. `policy::gate` checks the gate once in `main` before the command runs (skipped only for `claude`/`codex` with `PAZZ_BROKER` set, which start an agent inside an existing boundary). `policy::allows` decides per class: Human everything; PlainAgent `Gate::None`; brokered rows with a broker op and `Gate::None`; Deployment rows marked `deployment`. The hook (`policy::hook_allows`), the `PAZZ_BROKER` client in `main`, `pazz_broker::answer` (`policy::by_op`) and the agent instructions (`guard::agent_doc`) all read it.
 
-| Op | Gate (current) |
-|---|---|
-| `init` | `admin.rs:295` |
-| `bind` / `unbind` | `main.rs:333`, `main.rs:347` |
-| `scope set/rm` | `admin.rs:29`, `admin.rs:39` |
-| `env set/unset/protect/unprotect` (local and `--team`) | `admin.rs:101-154` |
-| `vault add/rm/...` (all but `ls`) | `admin.rs:207-208` |
-| `trust` (accept), `trust resign` | `admin.rs:826`, `admin.rs:845` |
-| `sync --prefer` | `admin.rs:462`; unattended refuses `main.rs:491` |
-| `history --restore` | `admin.rs:552` |
-| `push github` | `push.rs:72` |
-| `scan` | own check, not `require_human` `scan.rs:72` ⚠ |
-| `autosync on/off` | `autosync.rs:70`, `autosync.rs:137` |
-| `allow host/tls-compat/local-ports/rm` | `grants.rs:175-190` |
-| `deploy add/rm` | `deploy.rs:84`, `deploy.rs:179` |
-| `broker`, `container`, `claude`, `codex` (launch) | `broker.rs:244`, `container.rs:257`, `launch.rs:913`, `agent_container.rs:309` |
-| `--vault` other than bound | terminal + non-agent `vault.rs:340-348` |
-| passphrase via stdin | non-agent `store/mod.rs:282` |
+| Group | Commands | Gate | plain-agent | brokered | deployment |
+|---|---|---|---|---|---|
+| Offered through a broker | `run` (`env`), `ls` (`ls`), `needs` (`names`) | None | ✔ | ✔ | ✔ |
+| | `env ls` (`envs`), `find`, `info`, `generate`, `insert`, `request`, `tag`, `rm`, `request-access` (`access`) | None | ✔ | ✔ | ✘ |
+| | `import`, `set`, `unset`, `settings` (client-side) | None | ✔ | ✔ | — |
+| Direct only | `generate -i`, `tag --remove`, `tag --expires`, `tag --exposed`, `rm -r`, `mv`, `cp`, `sync`, `status`, `which`, `lock`, `vault ls`, `trust verify`, `trust fingerprint`, `agent-docs`, `completions`, help/version | None | ✔ | ✘ | ✘ |
+| Not refused, hook-blocked | `unlock`, `doctor`, `git`, `history`, `log`, `scope ls`, `allow ls`, `autosync status`, `deploy ls`, `deploy serve`, `deploy run`, `relay`, `hook`, `__agent` | None | not refused (OQ4) | ✘ | ✘ |
+| Values | `show`, `edit`, `run --no-mask` | Reveal | ✘ | ✘ (client-side, RT10) | ✘ |
+| Access rules, trust, sessions | `init`, `bind`, `unbind`, `scope set/unset`, `env set/unset/protect/unprotect`, `vault add/pin/rm`, `trust`, `trust resign`, `trust window`, `sync --prefer`, `history --restore`, `push github`, `scan`, `autosync on/off`, `allow host/tls-compat/local-ports/rm`, `deploy add/rm`, `deploy serve --allow-expired`, `broker`, `container`, `claude`, `codex`, `set --force`, `tag --host`, `tag --reach` | Human | ✘ | ✘ | ✘ |
 
-Not gated (any non-brokered caller) ⚠: `pazz git ARGS` passthrough into the store repo `main.rs:470`, `store/git.rs:54`; `sync` (no `--prefer`); `trust verify`, `trust fingerprint`; `lock`; `unlock` (needs passphrase at terminal); `doctor`; `agent-docs --write`.
+Outside the table, by caller: `--vault` other than bound needs a terminal and a non-agent caller (`vault::resolve_at`); a passphrase via `PAZZ_PASSPHRASE_STDIN` is refused to agents (`store::prompt_passphrase`); `sync --unattended` forbids prompts and refuses `--prefer`.
 
 ### 4.6 Agent-initiated requests for more access
 
 | Op | session (Claude) | session (Codex) | broker-client | container | plain-agent |
 |---|---|---|---|---|---|
-| `request-access` (grant) | ⓐ dialog; malformed ✘ without quiet; no → 60 s quiet; persists in config until `allow rm` (*since PR #45: for 30 days*); applies on next session `broker.rs:723-755`, `grants.rs:205-236` | ✘ `broker.rs:730` | ✘ | ✘ | ✘ `main.rs:435` |
-| Open protected env | ✘ (human at launch only: `--allow-protected`) | ✘ | ✘ | ✘ | ✘ `envs.rs:84` |
+| `request-access` (grant) | ⓐ dialog; malformed ✘ without quiet; no → 60 s quiet; kept in user config for 30 days (`grants::expiry`); applies on next session (`pazz_broker::answer` `access`, `grants::request`) | ✘ | ✘ | ✘ | ✘ (no broker: `main` refuses for everyone) |
+| Open protected env | ✘ (human at launch only: `--allow-protected`) | ✘ | ✘ | ✘ | ✘ |
 
-### 4.7 Protected environments (consolidated)
+### 4.7 Protected environments
 
-| Situation | Current | Target |
-|---|---|---|
-| Agent selects protected env | plain: ✘ `envs.rs:84`; path with `@prod`: ✘ `envs.rs:157`; brokered: ✘ unless in `Policy.envs` `broker.rs:544` | one check |
-| Human opens env E for a session | launcher/container: `--allow-protected E` forces dialog confirm `launch.rs:944`, `container.rs:305`; `pazz broker`: needs `--confirm` `broker.rs:233` | same |
-| Release from opened E | ⓐ every release, "Allow once" only `broker.rs:1091-1092` | same |
-| Change existing entry in opened E (`generate`, `tag`, `rm`, `insert -f`, `request -f`) | ✘ `broker.rs:551-558` | same |
-| Add new entry to opened E | ⓐ every time; name and resulting variable must be free `broker.rs:778-784`, `broker.rs:1148-1168` | same |
-| Agent writes shared entry a protected env inherits | ✘ `envs.rs:99-108` (plain: only when markers set; brokered: always) | same, by caller class |
-| Tagged secrets of opened E (Claude) | not given to Claude Code; launcher clears protected env before computing held set `launch.rs:951` | same |
-| Protected list changed by remote | applies after `pazz trust` (trust pin) | same |
-| Vault list unavailable at broker start | start check uses local list only `broker.rs:229-243`, `envs.rs:34-44`; a vault-protected env in `--allow-env` with confirm off would be released without approval ⚠ (suspected; needs a test). *Fixed (PR #40, RT6): checked per request, tested in `tests/broker.rs`* | resolve vault before policy; fail closed |
+| Situation | Rule |
+|---|---|
+| Agent selects a protected env | `pazz_core::policy::check_env`: direct agent ✘ (`envs::select`, and `@env` in a path via `envs::check_agent_path`); brokered ✘ unless allowed and opened; deployment: no envs |
+| Human opens env E for a session | `--allow-protected E`; E must be protected (`session::check_opened`); forces approval on (launcher, container); `pazz broker` refuses it without `--confirm` |
+| Release from opened E | ⓐ every release, "Allow once" only (`approve` with `protected`), also for shared entries allowed "for session" under another env |
+| Change existing entry in opened E (`generate`, `tag`, `rm`, `insert -f`, `request -f`) | ✘ (`pazz_broker::answer`) |
+| Add new entry to opened E | ⓐ every time (`approved_write`); name and resulting variable free before and after the dialog (`still_free`). `request` asks the human for the value instead |
+| Agent writes a shared entry a protected env inherits | ✘ for every agent class (`envs::check_shared_write`); human: ⓒ unless `--env none` |
+| Tagged secrets of opened E (Claude) | not given to Claude Code: the launcher clears a protected env before computing the held set (`launch::run`) |
+| Protected list changed by remote | additions apply at once, removals after `pazz trust` (`vault_protected`: on-disk ∪ trusted) |
+| Vault list at broker start | the start-up check (`broker::serve`) knows only the vault resolved there; each request checks again against its own vault (`pazz_broker::answer`, `Vault::protected`) |
 
 ### 4.8 Peers and transports
 
-| Check | Current | Rule |
-|---|---|---|
-| Unlock agent peer | sandboxed or unidentifiable → ✘ `agent.rs:351`, `peer.rs:42-90` | MUST stay |
-| Broker peer uid | must be in `--for`; **empty list = any uid** `broker.rs:397` ⚠ (container `container.rs:303`, deployment default `deploy.rs:371`; *the sidecar defaults to its own uid since PR #41, RT15*) | explicit allow-list; empty = deny |
-| Session binding | peer pid descends from launcher `broker.rs:389-391`, `peer.rs:120`; *since PR #44 the peer is pinned first (macOS audit token pid version, Linux pidfd) and must still be that process after the walk (`pazz_broker::handle`, `peer::Peer::still_running`)* | MUST stay; see threat-model Q10 |
-| Request limits | 64 KiB, 5 s deadline `broker.rs:360-382`; relay frames 1 MiB | MUST stay; apply to plugin protocols |
-| Placeholder port | issued tokens only; revoked when the run's connection closes `broker.rs:424-437` | MUST stay |
+| Check | Rule |
+|---|---|
+| Unlock agent peer | sandboxed or unidentifiable → ✘ (`agent::handle`, `peer::sandboxed`: unknown counts as sandboxed) |
+| Broker peer uid | kernel uid must be in `Policy.uids`, checked before the request is read (`pazz_broker::handle`). `pazz broker` requires `--for`; session brokers get the user's uid; the sidecar defaults to its own uid (`deploy::serve`). The container relay has no socket: its requests arrive over the container's pipe and go straight to `answer` (`pazz_sandbox_container`). An empty list answers nobody |
+| Session binding | peer pinned first (macOS audit token, Linux pidfd), must descend from the launcher pid and still be that process after the walk (`pazz_broker::handle`, `peer::descends_from`, `Peer::still_running`) |
+| Request limits | 64 KiB request, 5 s deadline (`read_request`, `MAX_REQUEST`); 1 MiB reply (`MAX_RESPONSE`); container frames 1 MiB (`MAX_FRAME`) |
+| Placeholders | issued only once every check passed; bound to the run that asked; revoked when its connection closes (`pazz_broker::handle`, `pazz_proxy::Registry`) |
+| Broker PATH | only absolute PATH entries outside served directories (`pazz_broker::trust_path_only`) |
 
 ## 5. Rules (normative)
 
-1. R-ID: The core MUST determine caller class from kernel facts (uid, pid ancestry, sandbox state, transport) where a broker is in the path; env markers MAY only *narrow* (never widen) what a direct caller may do.
-2. R-VAL: No op except `run` MAY carry a value to an agent-class caller; `run` MAY carry values only into the command's environment (or a placeholder for tagged entries where an injector supports it).
-3. R-SCOPE: Scope MUST come from user config + canonical cwd. A whole-vault scope (`""`) MUST NOT be served to any agent-class caller.
-4. R-REACH: One reach function MUST serve all agent classes.
-5. R-ENV: The env of an agent request MUST be in the caller's allowed set; protected envs only when opened by a human for that session.
-6. R-PROT: In an opened protected env, every release and every new entry MUST be approved individually; existing entries MUST NOT change.
-7. R-HUMAN: Ops in §4.5 MUST be human-only, checked by one table keyed on op, not by per-command calls.
-8. R-ASK: Approvals MUST fail closed on timeout/no desktop, MUST rate-limit after a no for every caller class, and MUST be shown outside the agent's sandbox.
-9. R-LOG: Every release and agent write MUST be logged by name with caller class and session.
-10. R-PLUGIN: A plugin answer MUST NOT change a Deny into an Allow. Store plugins MUST NOT check caller class (the core does).
-11. R-FAIL: Any input that cannot be determined (vault, protected list, metadata, peer) MUST resolve to the more restrictive outcome.
+1. R-ID: Caller class is decided once per command or broker (`ctx::caller`, `Policy::caller`); where a broker is in the path it comes from kernel facts (uid, pid ancestry, sandbox state, transport) and how the broker was started. Env markers MAY only narrow what a direct caller may do. *Known gap:* a plain agent is known only by its markers, so it can drop to Human by unsetting them (OQ1, threat-model Q4).
+2. R-VAL: No op except `run` carries a value to an agent-class caller; `run` carries values only into the command's environment (or a placeholder for tagged entries where an injector supports it). Holds; masking is accident-only (RT10).
+3. R-SCOPE: Scope comes from user config + canonical cwd. A whole-vault scope (`""`) MUST NOT be served to any agent-class caller. Holds for brokered callers (`session::check_scope`, `pazz_broker::answer`). *Known gap:* a plain agent in a directory whose scope is `""` reaches and lists the whole vault (`reach`, `may_list`; OQ1, OQ3).
+4. R-REACH: One reach rule per caller class, in `pazz_core::policy` (`reach`, `may_list`, `floor`). The broker enforces the brokered rule by construction (relative names, scope-prefixed lists, `floor`) rather than by calling `reach`.
+5. R-ENV: The env of a brokered request MUST be in the broker's allowed set; protected envs only when a human opened them for that broker (`check_env`). A direct agent may use any unprotected env.
+6. R-PROT: In an opened protected env, every release and every new entry MUST be approved individually; existing entries MUST NOT change. Holds (`pazz_broker::approve`, `approved_write`).
+7. R-HUMAN: Ops in §4.5 marked Human or Reveal are refused to agents by one table and one check (`COMMANDS`, `policy::gate`). Holds.
+8. R-ASK: Approvals fail closed on timeout or no desktop (`ops::ask_human`, `ops::ask_choice`, `Approval::NoAnswer`) and are shown outside the agent's sandbox (the broker or launcher runs them). After a no, a broker asks nothing for 60 s (`check_quiet`, `set_quiet`). Only a no starts it; an unanswered dialog or terminal prompt is `no_answer` and starts none (`quiet_after`). *Known gap:* a direct `request` has no quiet period (RT8).
+9. R-LOG: Every release and agent write MUST be logged by name with caller class and session. *Known gap:* brokers log releases and writes by name to their log (`broker.log`, `container.log`; read with `pazz log`) with `uid N`, vault, scope, env and command, but not the caller class or session id; direct runs are not logged; direct writes leave only the git commit message (age-git vaults). Log integrity: threat-model Q9.
+10. R-PLUGIN: A plugin answer MUST NOT change a Deny into an Allow. Store plugins don't learn the caller; `Guarded` applies the agent write rules. Holds; store-supplied host tags are still policy input (RT13).
+11. R-FAIL: Any input that cannot be determined (vault, protected list, metadata, peer) resolves to the more restrictive outcome. Holds for: unreadable config (`envs::is_protected`), unidentifiable peer, unreadable `pazz.toml` in a container (`reviewed_at`), unverifiable manifest (`runner::scope_entries`), metadata on release (`release` errors). A store that can't be listed lists nothing for `ls`/`find`/`info` (`pazz_broker` `listed`), which only narrows.
 
 ## Refactor targets
 
-Inconsistencies and policy that lives outside one place, found in the current code.
+RT1–RT20 were found by reading the code at `ddf0de0`, before the core/plugin restructure. The restructure and PRs #40–#62 fixed most; ids stay as stable labels.
+
+Fixed or decided:
+
+- RT1 caller decided three ways → `pazz_core::Caller`, decided once (`ctx::caller`, `Policy::caller`); markers remain for plain agents (OQ1).
+- RT2 agent op set in six places → `pazz_core::policy::COMMANDS`, read by gate, hook, client, broker and agent docs.
+- RT3 reach differed by path → `pazz_core::policy::reach`, `nearness`, `may_list` (plain-agent parents: OQ3).
+- RT4 run floor differed → `pazz_core::policy::floor`.
+- RT5 protected-env checks in four shapes → `pazz_core::policy::check_env`; a broker serves a protected env only when opened.
+- RT6 protected list from process-global vault → checked per request against its own vault (`pazz_broker::answer`; PR #40).
+- RT7 process-global vault/env → `ctx::Ctx` per command and per broker request.
+- RT11 ~30 per-command human checks, `scan` separate → `Gate::Human` rows, one `policy::gate` (`git`, `history`, `log`: OQ4).
+- RT12 store layer decided agent policy → `pazz_core::Guarded` by caller; stores never see it.
+- RT14 standing grants → 30 days by default, `--days N`/`--forever` by a human; expired ones not applied (`pazz_core::grants::expired`; PR #45, threat-model Q5).
+- RT17 op availability unstated → stated per row in `COMMANDS` (whether to offer them: OQ2).
+- RT18 decrypts without approval → `names` decrypts nothing (PR #40); the remaining ones are listed in §3 "Core-internal decrypts".
+- RT15 empty uid list meant any uid → it answers nobody (`pazz_broker::handle`); no broker started with one.
+- RT20 SECURITY.md vs `generate` printing → fixed in docs ([threat-model.md §4.1](threat-model.md#41-control-details-current)).
+- RT21 session approvals skipped the dialog for a protected env's release of shared entries → `approve` checks `protected` first.
+
+Still open:
 
 | # | Finding | Where | Target |
 |---|---|---|---|
-| RT1 | *Done (plugin-protocol steps 5-6): `pazz_core::Caller` (human, plain-agent, session, broker-client, container, deployment), decided once: for a command from the markers at its start (`ctx::caller`), for a broker from how it was started (`pazz_broker::Policy::caller`); each `Ctx` carries it and every check reads it. Markers are still what tells a plain agent apart (OQ1).* Caller identity decided three ways; plain-agent policy hangs on env vars the caller controls; ~59 call sites of `agent_session`/`require_human`/`require_reveal`/`can_reveal` across 19 modules (most in `ops.rs` 18, `admin.rs` 14) | `guard.rs:16-44`; call sites in `ops.rs`, `admin.rs`, `grants.rs`, `envs.rs`, `backend.rs`, `dotenv.rs`, `scan.rs`, `settings.rs`, `vault.rs`, `store/mod.rs`, `main.rs`, `deploy.rs`, `autosync.rs`, `push.rs`, `runner.rs`, launchers | `Caller` type computed once at entry, passed to `decide()` |
-| RT2 | *Done: one table, `pazz_core::policy::COMMANDS`, read by the dispatch gate, the hook (`policy::hook_allows`) and its message, the `PAZZ_BROKER` client, `pazz_broker::answer` (`policy::by_op`, `policy::allows`) and the agent instructions (`guard::agent_doc`). Where they disagreed the enforced rule won: the hook now allows `env ls` and `vault ls` rather than any `env`/`vault` subcommand, and says `generate`, not `generate -q`.* Agent-allowed op set defined in 6 places that disagree: hook allows `mv`, `cp`, `sync`, `lock`, `vault`, `status`, `which`; broker has no `mv`/`cp`/`sync`; hook message says `generate -q` but hook allows any `generate` | `guard.rs:165-203`, `guard.rs:332`, `main.rs:116-239`, `broker.rs:586-821`, `guard.rs:580`, SECURITY.md:143 (at `ddf0de0`; now [threat-model.md §4.1](threat-model.md#41-control-details-current)) | one op table; hook, dispatch, docs generated from it |
-| RT3 | *Done as one function per rule, rules unchanged: `pazz_core::policy::reach` (and `nearness`, `may_list`) by caller class; narrowing plain-agent reach is OQ3.* Reach differs by path: plain-agent gets parents for every op, whole vault when scope is `""`; brokered gets scope and below | `ops.rs:13`, `ops.rs:86-95`, `store/names.rs:148-169` vs `broker.rs:560-585` | one reach function (§3) |
-| RT4 | *Done: `pazz_core::policy::floor` by caller class, used by `pazz run`, `pazz needs` and the broker.* Direct `run` floor is vault root (all parents); brokered floor is served scope | `runner.rs:164` vs `broker.rs:588` | floor by caller class |
-| RT5 | *Done: `pazz_core::policy::check_env`, used by `envs::select`, `envs::check_agent_path`, `broker::serve`, `pazz_broker::answer` and `session::allowed_envs`. A broker now serves a protected environment only when a person opened it (`--allow-protected`, `Policy.opened`); before, any protected environment came through whenever approvals were on.* Protected-env checks in four shapes, two keyed on env markers | `envs.rs:84`, `envs.rs:157`, `broker.rs:543-558`, `session.rs:45-67`, `broker.rs:233-243` | one check in `decide()` |
-| RT6 | *Fixed (PR #40): the broker checks protection again for each request's own vault and refuses a protected environment unless approval is on (`pazz_broker::answer`, `protected_env`); test in `tests/broker.rs`.* Protected list depends on process-global vault selection; `pazz broker` without a resolvable vault checks `--allow-env` against local list only, and with confirm off may release a vault-protected env without approval (suspected) | `envs.rs:34-44`, `broker.rs:229-243`, `broker.rs:1066-1068` | resolve vault first; protected set as explicit input; test |
-| RT7 | *Fixed (plugin-protocol step 4): each command and each broker request works in its own `ctx::Ctx` (vault, environment, store cache, vault lock), passed down; no global vault or environment, and the broker's `ANSWER` lock is gone.* Vault/env are process-global mutable state switched per request under a lock, restored after dialogs | `envs.rs:12`, `broker.rs:334-356` | explicit request context |
-| RT8 | Approval quiet period only in broker; direct `request` can repeat dialogs | `broker.rs:1048-1062` vs `ops.rs:626-630` | approval service in core |
-| RT9 | *Fixed (PR #40) where values are released as values: a broker without placeholders (`pazz container`, Windows container sessions) releases only once the project's `pazz.toml` was reviewed on the host (`pazz_broker::answer` `env` → `settings::reviewed_at`). Session brokers keep tagged keys as placeholders and don't review; an untagged value the command could send anywhere itself.* Settings review only for direct runs; brokered runs (incl. containers with tagged values, untagged keys everywhere) take unreviewed `pazz.toml` | `runner.rs:181`, `settings.rs:241-244` vs `broker.rs:1274` | decide per release (threat-model Q7) |
-| RT10 | Masking and `--no-mask` gate run in the client process; inside a sandbox that is agent-controlled | `broker.rs:1290`, `runner.rs:206-208` | document as accident-only; no policy depends on it |
-| RT11 | *Done: a `Gate::Human` or `Gate::Reveal` row in the command table, checked once in `main` before the command runs; `scan` is a row like the rest. `git`, `history` and `log` stay ungated for direct callers and blocked by the hook (OQ4).* Human-only checks are ~30 per-command calls; `scan` uses its own check; `git` passthrough, `history`, `log` ungated | `admin.rs`, `main.rs:333-347`, `scan.rs:72`, `main.rs:470`, `admin.rs:526`, `admin.rs:574` | one human-only table (§4.5) |
-| RT12 | *Done: `pazz_core::Guarded` applies them by the context's caller, for direct and brokered callers alike; the broker's own checks are gone. A brokered `request -f` can no longer replace a value in a store without history (the direct path already refused it).* Store layer decides agent policy (backend put/delete refuse agents) and broker repeats it | `backend.rs:403`, `backend.rs:425`; `broker.rs:763`, `broker.rs:804` | core decides; store plugin only answers `taken(path)` |
-| RT13 | Store plugin supplies policy inputs: host tags (where a value is sent) and `private_paths`/`private_env` (what the sandbox denies) | `docs/backends.md` (`meta-get`, `hello`), `launch.rs:81-86`, `launch.rs:1041-1046` | bound by core: validate, default deny-sets per built-in, optional local pin (threat-model Q3) |
-| RT14 | *Narrowed (PR #45): a grant lasts 30 days unless the human gives `--days N` or `--forever`; an expired one isn't applied (`grants::expired`).* Grants are standing access until `allow rm`, against the "no standing access" goal | `grants.rs:205-236`, architecture.md goal 4 | decide (threat-model Q5) |
-| RT15 | *Fixed for the sidecar (PR #41): without `--for` it serves only its own uid, and its socket directory gets `pazz_broker::secure_dir` (`deploy::serve`). The container relay still has no uid check (the container is the boundary).* Empty uid list means "any uid" for container relay and deployment sidecar | `broker.rs:397`, `container.rs:303`, `deploy.rs:371` | explicit allow; empty = deny, or a documented "any" value |
-| RT16 | Env selection split: direct uses directory default; broker ignores it; launcher forwards it via `PAZZ_ENV` | `envs.rs:75-90`, `broker.rs:542`, `launch.rs:948`, `launch.rs:1016` | env as `decide()` input with one source rule per caller class |
-| RT17 | *Done: the command table states each (`tag --expires`, `tag --exposed`, `tag --remove`, `generate -i`, `rm -r`, `mv`, `cp`: agents running pazz themselves, not through a broker); whether to offer them is OQ2.* Op availability differs by path without a stated reason: `tag --expires/--exposed`, `mv`, `cp` direct only | `ops.rs:180-193`, `ops.rs:785-930` vs `main.rs:186-206` | op table states each |
-| RT18 | *Fixed for `names` (PR #40): it filters by the held list of paths and decrypts nothing (`pazz_broker::answer` `names`). The launcher still decrypts tagged values to hand to Claude Code (`launch::hosted_secrets`), a human-started, core-internal decrypt.* Values decrypted without approval for non-release purposes (`names` pg detection, launcher held set) | `broker.rs:624-631`, `launch.rs:148` | allowed, but listed as core-internal decrypts |
-| RT19 | `allowed_envs` default lists env names from the whole vault, not the project scope | `session.rs:56-64` | scope-limited |
-| RT20 | Doc/code mismatch: SECURITY.md said printing from `generate` is refused in agent sessions; code stores and suppresses printing | SECURITY.md:204 (at `ddf0de0`) vs `ops.rs:706-711` | fixed in docs: [threat-model.md §4.1](threat-model.md#41-control-details-current) |
+| RT8 | Approval quiet period only in brokers; a direct `request` can repeat dialogs. Brokers start it only after a no (`quiet_after`) | `ops::request` vs `pazz_broker::check_quiet`; `approve`, `approved_write`, `answer` `access` | one approval service with one quiet rule |
+| RT9 | Session and broker-client brokers apply unreviewed `pazz.toml` to runs; untagged values reach whatever settings point at. Containers fixed (PR #40). Accepted per threat-model Q7; listed so auditors see it | `pazz_broker::answer` `env` (`placeholders.is_none()`), `broker::client_run` | review per release, or keep as accepted |
+| RT10 | Masking and the `--no-mask` gate run in the client process; inside a sandbox that is agent-controlled | `broker::client_run`, `runner::exec`, `main` gate on markers | documented as accident-only; no policy depends on it |
+| RT13 | Store plugins supply policy inputs: host tags (where a value goes; checked to be host names) and `private_paths`/`private_env` (only add denies). Helpers are pinned by sha256 (PR #59) | `Guarded::meta`, `pazz_store_helper::private`, `launch::private_paths` | local pin of backend host tags (threat-model Q3) |
+| RT16 | Env selection split: direct uses the directory default; broker ignores it; launcher forwards it via `PAZZ_ENV` | `pazz_core::envs::select`, `pazz_broker::answer`, `launch::run` | one source rule per caller class |
+| RT19 | Default allowed envs come from env names anywhere in the vault, not the project's scope | `pazz_core::session::allowed_envs` (`names` = `store::all_secrets(cx, "")` in `session::allowed_envs`) | scope-limited |
 
 ## Open questions
 
-- OQ1. Should `plain-agent` remain a caller class in the core at all, or be modelled as `human` with advisory guards (moved to the agent plugin)? Today it carries real rules (protected envs, reach) that an agent can bypass by unsetting markers.
-- OQ2. Should `mv`/`cp`/`tag --expires/--exposed` be offered to brokered agents, or removed from plain-agent?
-- OQ3. Should parents ever be reachable by agents (today: plain-agent always, brokered only with `--include-parents`)?
-- OQ4. `pazz git` passthrough: human-only, or removed?
-- OQ5. Is showing protected-env names to agents intended (it is today), or should `ls`/`find`/`info` hide them?
-- OQ6. Approval scope: "Allow for session" keys on store paths (`broker.rs:1094-1096`). Should it also key on the command (agent-supplied, unverified) or stay names-only?
-- OQ7. Deployment class: should it share `decide()` or keep its separate `answer_fixed` (`broker.rs:827`) as a deliberately minimal path?
-- OQ8. Unattended class (autosync): treat as human with prompts forbidden (today), or a distinct class in the table?
+- OQ1. Should `PlainAgent` remain a caller class in the core, or be modelled as `Human` with advisory guards in the agent plugin? Today it carries real rules (protected envs, reach, Human gates) that an agent can bypass by unsetting markers. Same as threat-model Q4.
+- OQ2. Should `mv`/`cp`/`tag --expires/--exposed/--remove`/`generate -i`/`rm -r` be offered to brokered agents, or removed from plain agents? The table's stated reason for direct-only: a broker's store may have no history to undo them with.
+- OQ3. Should parents ever be reachable by agents (today: plain agent always, whole vault at scope `""`; brokered only with `--include-parents`)?
+- OQ4. `git`, `history`, `log` (and the other hook-blocked rows): refuse to plain agents (`Gate::Human`), or leave ungated? `history` is not reach-checked.
+- OQ5. Is showing protected-env names to agents intended (it is today, including `envs` "refused" lines), or should `ls`/`find`/`info`/`env ls` hide them?
+- OQ6. "Allow for session" keys on store paths (`pazz_broker::approve`). Should it also key on the command (agent-supplied, unverified) or the env?
+- OQ7. *Decided:* deployment shares the command table (`policy::allows`, `deployment` column) and keeps its own minimal `answer_fixed`.
+- OQ8. *Decided:* unattended autosync is not a caller class; it runs as Human with prompts forbidden (`store::forbid_prompts`) and refuses `--prefer`.

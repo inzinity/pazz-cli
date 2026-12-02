@@ -65,5 +65,5 @@ gh attestation verify pazz-aarch64-apple-darwin.tar.gz -R inzinity/pazz-cli
 ## Notes
 
 - **The binaries are not code-signed or notarized** by Apple. They run from a terminal, but a binary downloaded through a browser may need `xattr -d com.apple.quarantine pazz`.
-- **Windows** has no release build. On Windows, install the Linux build inside WSL2.
+- **Windows** has no release build: install the Linux build inside WSL2, or build natively with `cargo install` ([compatibility](compatibility.md#native-windows-detail)).
 - **Releases need GitHub Actions minutes,** mostly on macOS runners. Day-to-day CI runs locally (`scripts/ci.sh`).

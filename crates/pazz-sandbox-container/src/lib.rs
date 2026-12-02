@@ -50,8 +50,21 @@ struct Mount {
     destination: String,
 }
 
-pub fn engine() -> Result<String> {
-    engine_from(&["docker", "podman"])
+/// The engines to look for a dev container in: `PAZZ_CONTAINER_ENGINE`, else every one that
+/// answers, since each sees only the containers it started.
+pub fn engines() -> Result<Vec<String>> {
+    if let Ok(e) = std::env::var("PAZZ_CONTAINER_ENGINE") {
+        return Ok(vec![e]);
+    }
+    let up: Vec<String> = ["docker", "podman"]
+        .iter()
+        .filter(|e| serving(e))
+        .map(|e| e.to_string())
+        .collect();
+    if up.is_empty() {
+        return Ok(vec![engine_from(&["docker", "podman"])?]);
+    }
+    Ok(up)
 }
 
 /// `PAZZ_CONTAINER_ENGINE`, else the first of `order` whose engine answers.
@@ -121,13 +134,16 @@ pub fn output(engine: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
-/// The container to serve: the one named, or the dev container whose workspace is this directory.
-pub fn find(engine: &str, project: &Path, name: Option<&str>, wait: bool) -> Result<String> {
+/// The container to serve and the engine running it: the one named, or the dev container whose
+/// workspace is this directory.
+pub fn find(engines: &[String], project: &Path, name: Option<&str>, wait: bool) -> Result<(String, String)> {
     if let Some(n) = name {
-        if output(engine, &["inspect", "--format", "{{.State.Running}}", n])? != "true" {
-            bail!("container {} is not running", pazz_core::clean(n));
+        for e in engines {
+            if output(e, &["inspect", "--format", "{{.State.Running}}", n]).is_ok_and(|r| r == "true") {
+                return Ok((e.clone(), n.to_string()));
+            }
         }
-        return Ok(n.to_string());
+        bail!("container {} is not running", pazz_core::clean(n));
     }
     // dev container tools label the container with the workspace folder as they were given it
     let mut folders = vec![project.display().to_string()];
@@ -142,19 +158,22 @@ pub fn find(engine: &str, project: &Path, name: Option<&str>, wait: bool) -> Res
     loop {
         // every way of writing the folder counts together: a container labelled with one spelling
         // must not win over another labelled with a different one
-        let mut ids: Vec<String> = Vec::new();
-        for f in &folders {
-            let label = format!("label=devcontainer.local_folder={f}");
-            for id in output(engine, &["ps", "-q", "--filter", &label])?.lines() {
-                if !ids.iter().any(|i| i == id) {
-                    ids.push(id.to_string());
+        // podman-docker makes `docker` run podman: the same id from both is one container
+        let mut ids: Vec<(String, String)> = Vec::new();
+        for e in engines {
+            for f in &folders {
+                let label = format!("label=devcontainer.local_folder={f}");
+                for id in output(e, &["ps", "-q", "--filter", &label])?.lines() {
+                    if !ids.iter().any(|(_, i)| i == id) {
+                        ids.push((e.clone(), id.to_string()));
+                    }
                 }
             }
         }
         // a project's devcontainer.json can set any label, so another project's container can
         // claim to be this one; when that's ambiguous, the user picks by name
         match &ids[..] {
-            [id] => return Ok(id.clone()),
+            [found] => return Ok(found.clone()),
             [] => {}
             _ => bail!(
                 "{} running containers claim to be the dev container for {}; name one: pazz container <name>",

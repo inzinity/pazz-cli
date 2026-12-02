@@ -42,7 +42,7 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
     steps:
       - if: env.ANTHROPIC_API_KEY == '' || env.OPENAI_API_KEY == ''
-        run: echo "::notice::agents e2e skipped: set the ANTHROPIC_API_KEY and OPENAI_API_KEY secrets"
+        run: echo "::notice::agents e2e skipped (set the ANTHROPIC_API_KEY and OPENAI_API_KEY secrets)"
       - if: env.ANTHROPIC_API_KEY != '' && env.OPENAI_API_KEY != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

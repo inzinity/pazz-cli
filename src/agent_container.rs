@@ -39,9 +39,31 @@ fn check_project(project: &Path, private: &Private) -> Result<()> {
     Ok(())
 }
 
-/// Nor may a folder a link under `.claude` points to, which the container sees too.
-fn check_links(links: &[Link], private: &Private) -> Result<()> {
+/// Links under `.claude` that git tracks, as lowercase `/`-separated paths from the project.
+fn tracked_links(project: &Path) -> Vec<String> {
+    // outside a repository nothing is tracked
+    let Some(out) = crate::scan::git(project, &["ls-files", "-s", "-z", "--", ":(icase).claude"]) else {
+        return Vec::new();
+    };
+    out.split(|b| *b == 0)
+        .map(String::from_utf8_lossy)
+        .filter_map(|e| Some(e.strip_prefix("120000 ")?.split_once('\t')?.1.to_lowercase()))
+        .collect()
+}
+
+/// Nor may a folder a link under `.claude` points to, which the container sees too. A link git
+/// tracks is refused: a cloned repository can point one by absolute path at any folder, such as
+/// `~\.ssh`, so only links you made may widen the mount.
+fn check_links(project: &Path, links: &[Link], tracked: &[String], private: &Private) -> Result<()> {
     for l in links {
+        let rel = l.path.strip_prefix(project).unwrap_or(&l.path);
+        let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy().to_lowercase()).collect();
+        if tracked.contains(&rel.join("/")) {
+            bail!(
+                "{} is a link git tracks; a clone can point it anywhere, so replace it with a link of your own",
+                l.path.display()
+            );
+        }
         if let Some(p) = private
             .secret
             .iter()
@@ -78,7 +100,7 @@ pub fn run(
     let private = private()?;
     check_project(&project, &private)?;
     let links = linked(&project);
-    check_links(&links, &private)?;
+    check_links(&project, &links, &tracked_links(&project), &private)?;
     // pazz starts this container itself, so no dev container ties it to one engine: podman first, as
     // it runs rootless and Docker Desktop's engine can answer a version check yet fail every build
     let engine = pazz_sandbox_container::engine_from(&["podman", "docker"])?;
@@ -146,11 +168,59 @@ mod windows_tests {
             home: None,
             secret: vec![],
         };
-        assert!(check_links(&links, &none).is_ok());
+        let project = Path::new(r"C:\p");
+        assert!(check_links(project, &links, &[], &none).is_ok());
         let secret = Private {
             home: None,
             secret: vec![shared.join("store")],
         };
-        assert!(check_links(&links, &secret).is_err());
+        assert!(check_links(project, &links, &[], &secret).is_err());
+    }
+
+    #[test]
+    fn a_link_git_tracks_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let project = t.path().canonicalize().unwrap();
+        let git = |args: &[&str], input: Option<&str>| {
+            let mut c = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&project)
+                .args(args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            if let Some(i) = input {
+                use std::io::Write;
+                c.stdin.take().unwrap().write_all(i.as_bytes()).unwrap();
+            }
+            let o = c.wait_with_output().unwrap();
+            assert!(o.status.success());
+            String::from_utf8(o.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"], None);
+        let blob = git(&["hash-object", "-w", "--stdin"], Some("C:/Users/me/.ssh"));
+        git(
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("120000,{blob},.claude/hooks/Keys"),
+            ],
+            None,
+        );
+        let tracked = tracked_links(&project);
+        assert_eq!(tracked, [".claude/hooks/keys"]);
+        let link = |path: &str| Link {
+            path: project.join(path),
+            target: PathBuf::from(r"C:\Users\me\.ssh"),
+            at: Some("/mnt/c/Users/me/.ssh".into()),
+        };
+        let none = Private {
+            home: None,
+            secret: vec![],
+        };
+        assert!(check_links(&project, &[link(r".claude\hooks\Keys")], &tracked, &none).is_err());
+        assert!(check_links(&project, &[link(r".claude\hooks\mine")], &tracked, &none).is_ok());
     }
 }

@@ -199,7 +199,7 @@ fn container_path(target: &Path) -> Option<String> {
     ))
 }
 
-/// A link under the project's `.claude` to a folder outside it, such as shared hooks or skills.
+/// A link under the project's `.claude` to a folder, such as shared hooks or skills.
 pub struct Link {
     pub path: PathBuf,
     /// The folder it points to, canonical
@@ -208,9 +208,10 @@ pub struct Link {
     pub at: Option<String>,
 }
 
-/// Links under the project's `.claude` to folders outside it, mounted read-only where they point in
-/// the container. Without them a hook the project's settings name is missing there, and Claude Code
-/// runs every command without it.
+/// Links under the project's `.claude` to folders, mounted read-only where they point in the
+/// container. Without them a hook the project's settings name is missing there, and Claude Code runs
+/// every command without it. A link by absolute path into the project counts too: it points at the
+/// host's path, which the container sees only under `/mnt`.
 pub fn linked(project: &Path) -> Vec<Link> {
     let mut links = Vec::new();
     let mut dirs = vec![project.join(".claude")];
@@ -228,7 +229,7 @@ pub fn linked(project: &Path) -> Vec<Link> {
             let (Ok(link), Ok(target)) = (std::fs::read_link(&path), path.canonicalize()) else {
                 continue;
             };
-            if target.starts_with(project) || !target.is_dir() {
+            if (target.starts_with(project) && link.is_relative()) || !target.is_dir() {
                 continue;
             }
             let at = link.is_absolute().then(|| container_path(&link)).flatten();
@@ -453,7 +454,7 @@ mod windows_tests {
     }
 
     #[test]
-    fn links_in_claude_to_outside_the_project_are_mounted_read_only_where_they_point() {
+    fn links_in_claude_are_mounted_read_only_where_they_point() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().canonicalize().unwrap();
         let (project, shared) = (root.join("p"), root.join("shared"));
@@ -462,12 +463,14 @@ mod windows_tests {
         junction(&project.join(r".claude\hooks\_shared"), &shared);
         junction(&project.join(r".claude\skills\own"), &project.join("inside"));
         let links = linked(&project);
-        assert_eq!(links.len(), 1);
-        assert_eq!(links[0].target, shared);
-        let at = container_path(&shared).unwrap();
-        assert!(at.starts_with("/mnt/") && at.ends_with("/shared"), "{at}");
+        let targets: Vec<_> = links.iter().map(|l| &l.target).collect();
+        assert_eq!(targets, [&project.join("inside"), &shared]);
         let args = run_args("n", &project, "/workspaces/p", "img", &links);
-        assert!(args.contains(&format!("{}:{at}:ro", host_form(&shared))), "{args:?}");
+        for target in targets {
+            let at = container_path(target).unwrap();
+            assert!(at.starts_with("/mnt/"), "{at}");
+            assert!(args.contains(&format!("{}:{at}:ro", host_form(target))), "{args:?}");
+        }
     }
 
     #[test]

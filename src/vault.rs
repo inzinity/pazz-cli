@@ -158,6 +158,18 @@ pub fn load() -> Result<Config> {
     }
 }
 
+/// A first install starts warning about agents pazz didn't start. A setup from before the setting,
+/// with or without a config file, keeps reading as `allow`.
+pub fn first_run() -> Result<()> {
+    if config_path().exists() || build(DEFAULT, &VaultCfg::default()).store.exists() {
+        return Ok(());
+    }
+    save(&Config {
+        plain_agents: PlainAgents::Warn,
+        ..Config::default()
+    })
+}
+
 pub fn save(cfg: &Config) -> Result<()> {
     std::fs::create_dir_all(config_root())?;
     crate::store::write_private(&config_path(), toml::to_string_pretty(cfg)?.as_bytes())

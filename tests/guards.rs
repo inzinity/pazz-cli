@@ -662,25 +662,48 @@ fn short_passphrase_gets_a_warning_but_still_works() {
 // ---- agents pazz didn't start
 
 #[test]
-fn plain_agents_are_allowed_silently_unless_the_config_says_otherwise() {
+fn plain_agents_get_a_warning_on_a_new_install_and_what_the_config_says_after() {
     let e = seeded();
-    let set = |mode: &str| {
-        let cfg = e.config().join("config.toml");
-        let rest = fs::read_to_string(&cfg).unwrap_or_default();
-        let rest: String = rest
+    let cfg = e.config().join("config.toml");
+    let without_key = || -> String {
+        fs::read_to_string(&cfg)
+            .unwrap()
             .lines()
             .filter(|l| !l.starts_with("plain_agents"))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        fs::write(&cfg, format!("plain_agents = \"{mode}\"\n{rest}")).unwrap();
+            .map(|l| {
+                format!(
+                    "{l}
+"
+                )
+            })
+            .collect()
     };
-    let r = pz(&e, &["ls"], None, AGENT);
-    assert!(r.ok && !r.err.contains("wasn't started by pazz"), "{}", r.err);
+    let set = |mode: &str| {
+        fs::write(
+            &cfg,
+            format!(
+                "plain_agents = \"{mode}\"
+{}",
+                without_key()
+            ),
+        )
+        .unwrap()
+    };
+    let warned = || pz(&e, &["ls"], None, AGENT).err.contains("wasn't started by pazz");
 
-    set("warn");
-    let r = pz(&e, &["ls"], None, AGENT);
-    assert!(r.ok && r.err.contains("wasn't started by pazz"), "{}", r.err);
+    assert!(warned(), "a new install warns");
     assert!(!pz(&e, &["ls"], None, &[]).err.contains("wasn't started by pazz"));
+
+    fs::write(&cfg, without_key()).unwrap();
+    assert!(!warned(), "a config from before the setting stays silent");
+
+    let kept = without_key();
+    fs::remove_file(&cfg).unwrap();
+    assert!(!warned(), "a setup from before with no config file stays silent");
+    fs::write(&cfg, kept).unwrap();
+
+    set("allow");
+    assert!(!warned());
 
     set("refuse");
     let r = pz(&e, &["ls"], None, AGENT);

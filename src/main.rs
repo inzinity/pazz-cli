@@ -80,6 +80,17 @@ fn run() -> Result<()> {
     if !in_boundary {
         policy::gate(ctx::caller(), command)?;
     }
+    if matches!(
+        cli.cmd,
+        Some(
+            Cmd::Init { .. }
+                | Cmd::Vault {
+                    cmd: cli::VaultCmd::Add { .. }
+                }
+        )
+    ) {
+        vault::first_run()?;
+    }
     // inside a session or container pazz started, pazz is reached through PAZZ_BROKER (unix only)
     let started_by_pazz = cfg!(unix) && std::env::var_os("PAZZ_BROKER").is_some();
     if ctx::caller() == pazz_core::Caller::PlainAgent && !started_by_pazz {

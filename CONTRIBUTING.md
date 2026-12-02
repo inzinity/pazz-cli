@@ -50,6 +50,13 @@ scripts/e2e-himitsu.sh      # the Himitsu helper against a stand-in for its API 
 scripts/e2e-postgres.sh     # database placeholders against a real Postgres (podman), and the HTTPS proxy
 ```
 
+If you use pazz yourself, your account already has a vault and the scripts refuse. Two ways round that:
+
+- **Another user account** on the same machine, with no vault, logged in to Claude Code and Codex for `e2e-agents.sh`.
+- **A fresh GitHub runner:** Actions → e2e → Run workflow runs `e2e-container.sh` and `e2e-deploy.sh` on Linux, and `e2e-sync.sh` on Linux and macOS. Its `e2e-agents.sh` job runs only when the repository has `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` secrets.
+
+Don't move your real vault aside to run them in your own account unless you also stop `pazz autosync` first and put everything back afterwards.
+
 When a change alters what the README demo shows, re-record it with `docs/demo/record.sh` (needs `vhs` and a logged-in Claude Code); it uses a throwaway vault the same way.
 
 Add tests to the file that matches the area you changed:

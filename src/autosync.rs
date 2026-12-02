@@ -1,4 +1,4 @@
-//! `pazz autosync`: keeps every vault in step with its remote in the background, using the system's
+//! `pazz autosync`: keeps every git vault in step with its remote in the background, using the system's
 //! own scheduler (launchd on macOS, a systemd user timer on Linux) rather than a resident process.
 //! Each run is an ordinary `pazz sync --all`, without a terminal: it pulls and pushes what verifies,
 //! and stops at anything that needs you (a conflict, a change to who can read or sign, a locked
@@ -127,7 +127,7 @@ pub fn on(minutes: u64) -> Result<()> {
         run("systemctl", &["--user", "daemon-reload"])?;
         run("systemctl", &["--user", "enable", "--now", "pazz-autosync.timer"])?;
     }
-    eprintln!("autosync on: every vault syncs every {minutes} minutes; `pazz autosync status` shows how it's going");
+    eprintln!("autosync on: every git vault syncs every {minutes} minutes; `pazz autosync status` shows how it's going");
     eprintln!("it never resolves conflicts or accepts trust changes; those wait for you to run `pazz sync`");
     Ok(())
 }

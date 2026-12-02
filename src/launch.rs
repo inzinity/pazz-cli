@@ -352,6 +352,16 @@ fn git_paths(project: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// The agents' project config: hooks, MCP servers and status lines it names, and the scripts kept
+/// beside it, run outside the sandbox as you, and the next session would ask about a change the
+/// agent made as if a cloned repo had made it.
+fn agent_config(project: &Path) -> Vec<PathBuf> {
+    [".claude", ".mcp.json", ".codex"]
+        .iter()
+        .map(|p| project.join(p))
+        .collect()
+}
+
 /// Where the boundary is already in place (a dev container served by `pazz container`, or an agent
 /// account served by `pazz broker`): no sandbox to set up and no vault here, only the hook and
 /// pre-approved pazz commands so the agent works without prompts, and pazz's instructions, given
@@ -538,7 +548,7 @@ pub fn run<T: Agent + Sandbox>(
     let instructions = guard::agent_doc();
     let hook = hook_command();
     let command = |grants: &Grants, args: &[String]| -> Result<Command> {
-        let readonly = git_paths(&project);
+        let readonly: Vec<PathBuf> = git_paths(&project).into_iter().chain(agent_config(&project)).collect();
         let domains = if !hosted.held.is_empty() {
             Some(allowed_domains(&hosted, grants))
         } else if !grants.hosts.is_empty() {
@@ -594,7 +604,7 @@ pub fn run<T: Agent + Sandbox>(
         Ok(c)
     };
 
-    let mut protected = envs::protected(&vault::load()?, Some(cx));
+    let mut protected = envs::protected(&vault::load()?, Some(cx))?;
     protected.retain(|e| !allow_protected.contains(e));
     eprintln!("[pazz] starting {} in its sandbox", agent.name());
     let main = vault::project_of(&project);

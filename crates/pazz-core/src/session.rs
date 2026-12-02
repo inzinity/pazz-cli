@@ -34,7 +34,7 @@ pub fn check_opened(names: &[String], is_protected: impl Fn(&str) -> bool) -> Re
 pub fn allowed_envs(
     explicit: &[String],
     protected: &[String],
-    names: impl FnOnce() -> Vec<String>,
+    names: impl FnOnce() -> Result<Vec<String>>,
 ) -> Result<Vec<String>> {
     if !explicit.is_empty() {
         for e in explicit {
@@ -45,7 +45,7 @@ pub fn allowed_envs(
         return Ok(explicit.to_vec());
     }
     let mut out: Vec<String> = Vec::new();
-    for p in names() {
+    for p in names()? {
         if let Some(e) = env_of(&p)
             && !protected.iter().any(|x| x == e)
             && !out.iter().any(|x| x == e)

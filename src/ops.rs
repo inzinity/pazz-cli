@@ -16,10 +16,7 @@ pub fn ls(cx: &Ctx, path: Option<String>) -> Result<()> {
     if !policy::may_list(cx.caller, &store::scope_prefix(), &prefix) {
         bail!("agents can only list this scope and below; run `pazz ls` without a path");
     }
-    // a vault that can't be verified must say so, not list as empty
-    crate::store::manifest(cx)?;
-    store::print_tree(cx, &prefix);
-    Ok(())
+    store::print_tree(cx, &prefix)
 }
 
 pub fn show(cx: &Ctx, name: &str) -> Result<()> {
@@ -27,9 +24,8 @@ pub fn show(cx: &Ctx, name: &str) -> Result<()> {
         Ok(p) => p,
         Err(e) => {
             let t = store::target(cx, name)?;
-            if store::is_dir(cx, &t) {
-                store::print_tree(cx, &t);
-                return Ok(());
+            if store::is_dir(cx, &t)? {
+                return store::print_tree(cx, &t);
             }
             return Err(e);
         }
@@ -226,7 +222,7 @@ pub fn insert(
     } else {
         crate::envs::confirm_shared_write(cx, &t)?;
     }
-    if store::exists(cx, &t) && !force && !confirm(&format!("{t} exists, overwrite?"))? {
+    if store::exists(cx, &t)? && !force && !confirm(&format!("{t} exists, overwrite?"))? {
         bail!("not overwritten (use -f)");
     }
     let v = read_value(multiline, echo)?;
@@ -280,7 +276,7 @@ pub fn edit(cx: &Ctx, name: &str) -> Result<()> {
     if cx.caller.is_agent() {
         crate::envs::check_shared_write(cx, &t)?;
     }
-    let old = if store::exists(cx, &t) {
+    let old = if store::exists(cx, &t)? {
         store::read(cx, &t)?
     } else {
         Zeroizing::new(Vec::new())
@@ -578,7 +574,7 @@ pub fn request(cx: &Ctx, name: &str, force: bool, keywords: &[String], descripti
     } else {
         crate::envs::confirm_shared_write(cx, &t)?;
     }
-    if store::exists(cx, &t) && !force {
+    if store::exists(cx, &t)? && !force {
         bail!("{t} exists (use -f to ask for a new value)");
     }
     request_into(cx, &t, keywords, description)?;
@@ -607,7 +603,7 @@ pub fn generate(
     } else {
         crate::envs::confirm_shared_write(cx, &t)?;
     }
-    let exists = store::exists(cx, &t);
+    let exists = store::exists(cx, &t)?;
     if exists && !force && !in_place && !confirm(&format!("{t} exists, overwrite?"))? {
         bail!("not overwritten (use -f)");
     }
@@ -639,8 +635,8 @@ pub fn generate(
 /// `run` would fall back to (other projects inherit it). A parent's needs its /absolute path.
 fn here(cx: &Ctx, name: &str) -> Result<String> {
     let t = store::target_dir(cx, name)?;
-    if !store::exists(cx, &t)
-        && !store::is_dir(cx, &t)
+    if !store::exists(cx, &t)?
+        && !store::is_dir(cx, &t)?
         && let Ok(found) = store::resolve(cx, name)
     {
         bail!(
@@ -664,9 +660,9 @@ pub fn rm(cx: &Ctx, name: &str, recursive: bool, force: bool) -> Result<()> {
     if !force && !confirm(&format!("remove {t}?"))? {
         bail!("aborted (use -f)");
     }
-    if store::exists(cx, &t) {
+    if store::exists(cx, &t)? {
         store::remove(cx, &t)?;
-    } else if store::is_dir(cx, &t) {
+    } else if store::is_dir(cx, &t)? {
         if !recursive {
             bail!("{t} is a directory (use -r)");
         }
@@ -697,7 +693,7 @@ fn check_destinations<'a>(cx: &Ctx, pairs: impl Iterator<Item = (&'a str, &'a st
         if s == d {
             bail!("{} is already there", pazz_core::clean(d));
         }
-        if !force && store::exists(cx, d) {
+        if !force && store::exists(cx, d)? {
             bail!("{} exists (use -f to replace it)", pazz_core::clean(d));
         }
     }
@@ -734,10 +730,10 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
         store::resolve(cx, &from_p).unwrap_or(store::target(cx, &from_p)?)
     };
     let mut items: Vec<(String, Zeroizing<Vec<u8>>, pazz_core::Meta)> = Vec::new();
-    if store::exists(cx, &src) {
+    if store::exists(cx, &src)? {
         items.push((String::new(), store::read(cx, &src)?, store::try_read_meta(cx, &src)?));
-    } else if store::is_dir(cx, &src) {
-        for s in store::all_secrets(cx, &src) {
+    } else if store::is_dir(cx, &src)? {
+        for s in store::all_secrets(cx, &src)? {
             items.push((
                 rel(&s, &src).to_string(),
                 store::read(cx, &s)?,
@@ -750,9 +746,10 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
     let dst_own = own(&dv);
     let cx = dst_own.as_ref().unwrap_or(selected);
     let dst = store::target(cx, &to_p)?;
+    let dst_is_dir = store::is_dir(cx, &dst)?;
     let dests: Vec<String> = items
         .iter()
-        .map(|(suffix, _, _)| match (suffix.is_empty(), store::is_dir(cx, &dst)) {
+        .map(|(suffix, _, _)| match (suffix.is_empty(), dst_is_dir) {
             (true, true) => format!("{dst}/{}", src.rsplit('/').next().unwrap()),
             (true, false) => dst.clone(),
             _ => format!("{dst}/{suffix}"),
@@ -781,7 +778,7 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
     store::commit(&cx.age, &format!("import from vault {}", sv.name));
     if remove {
         let cx = scx;
-        if store::exists(cx, &src) {
+        if store::exists(cx, &src)? {
             store::remove(cx, &src)?;
         } else if !src.is_empty() {
             store::remove_dir(cx, &src)?;
@@ -816,15 +813,15 @@ pub fn transfer_within(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool
             crate::envs::check_shared_write(cx, &src)?;
         }
     }
-    let pairs: Vec<(String, String)> = if store::exists(cx, &src) {
-        let d = if store::is_dir(cx, &dst) {
+    let pairs: Vec<(String, String)> = if store::exists(cx, &src)? {
+        let d = if store::is_dir(cx, &dst)? {
             format!("{dst}/{}", src.rsplit('/').next().unwrap())
         } else {
             dst.clone()
         };
         vec![(src.clone(), d)]
-    } else if store::is_dir(cx, &src) {
-        store::all_secrets(cx, &src)
+    } else if store::is_dir(cx, &src)? {
+        store::all_secrets(cx, &src)?
             .into_iter()
             .map(|s| (s.clone(), format!("{dst}/{}", rel(&s, &src))))
             .collect()
@@ -832,7 +829,7 @@ pub fn transfer_within(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool
         bail!("{from} not found");
     };
     check_destinations(cx, pairs.iter().map(|(s, d)| (s.as_str(), d.as_str())), force)?;
-    if cx.caller.is_agent() && remove && !store::exists(cx, &src) {
+    if cx.caller.is_agent() && remove && !store::exists(cx, &src)? {
         bail!("agents cannot move directories; ask the user");
     }
     // a move removes the original: refused before anything is copied where that would be refused

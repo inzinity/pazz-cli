@@ -213,7 +213,7 @@ pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
             }
         }
         readable.extend(
-            store::all_secrets(cx, folder)
+            store::all_secrets(cx, folder)?
                 .into_iter()
                 .filter(|s| !s[folder.len() + 1..].contains('/')),
         );

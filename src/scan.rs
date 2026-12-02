@@ -71,7 +71,7 @@ fn walk(p: &Path) -> Vec<PathBuf> {
 
 pub fn scan(cx: &Ctx, o: Opts) -> Result<()> {
     let mut secrets: Vec<(String, Vec<Finder<'static>>)> = Vec::new();
-    for s in store::all_secrets(cx, "") {
+    for s in store::all_secrets(cx, "")? {
         // one damaged entry must not switch off the scan for all the others
         let v = match runner::value(cx, &s) {
             Ok(v) => v,

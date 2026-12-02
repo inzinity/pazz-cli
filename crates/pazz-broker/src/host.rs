@@ -40,7 +40,7 @@ pub trait Vault {
     /// (variable, path) for each secret directly in `folder`.
     fn folder_entries(&self, folder: &str) -> Result<Vec<(String, String)>>;
     /// Whether an entry is there, even one the store doesn't list (an unsigned file in a git vault).
-    fn exists(&self, path: &str) -> bool;
+    fn exists(&self, path: &str) -> Result<bool>;
     /// Stores a value with its metadata, as `verb`. The keywords and description are not compared
     /// with the value here: a value the person typed must not be probed by the agent's keywords.
     fn write(

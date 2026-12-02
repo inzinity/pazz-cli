@@ -31,7 +31,7 @@ You need:
 
 On macOS: `brew install cargo-deny age podman`.
 
-Tests are built with `--features fast-kdf`: a cheap scrypt work factor, so the suite runs in minutes rather than hours. A normal build never has it. `release_builds_use_the_full_work_factor` checks that, and a `fast-kdf` binary warns on every key it wraps.
+Run the tests with `cargo t` (an alias in `.cargo/config.toml` for `cargo test --workspace --locked --features fast-kdf`). They need `fast-kdf`: a cheap scrypt work factor, so the suite runs in minutes rather than hours. A normal build never has it. `release_builds_use_the_full_work_factor` checks that, and a `fast-kdf` binary warns on every key it wraps.
 
 Tests create their own HOME, sockets, git remotes and vaults, and never touch your real ones. If `codex` is installed, `tests/launch.rs` also runs the generated config through Codex's real sandbox.
 

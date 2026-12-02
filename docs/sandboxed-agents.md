@@ -124,7 +124,7 @@ pazz passes a settings file with `--settings`. That is a trusted scope, so maski
 | `sandbox.enabled`, `failIfUnavailable` | `true`: no sandbox means no session |
 | `sandbox.allowUnsandboxedCommands` | `false`: no escape hatch |
 | `sandbox.filesystem.denyRead` | every vault's store, the pazz config directory, the unlock socket directory |
-| `sandbox.filesystem.denyWrite` | the broker socket directory, so no session can replace another's socket; the project's `.git/hooks` and `.git/config`, or its `.git` file in a linked worktree, which git runs or follows as you outside the session (also denied to Claude's Edit tool) |
+| `sandbox.filesystem.denyWrite` | the broker socket directory, so no session can replace another's socket; the project's `.git/hooks` and `.git/config`, or its `.git` file in a linked worktree, which git runs or follows as you outside the session; the project's `.claude/`, `.mcp.json` and `.codex/`, whose hooks, MCP servers and scripts run outside the sandbox as you (all also denied to Claude's Edit tool) |
 | `sandbox.network.allowUnixSockets` | the session's broker socket (macOS only: Claude Code's Linux sandbox ignores it, see [Limitations](#limitations)) |
 | `sandbox.network.allowMachLookup` | always `com.apple.FSEvents` (macOS): the file-event service. Without it `fs.watch` fails with a misleading `EMFILE` and a dev server such as Vite crashes on start |
 | `sandbox.network.allowLocalBinding` | on when a Postgres URL is tagged (`pazz run` serves its placeholder on a local port), or with `pazz allow local-ports` for a dev server (`vite dev`, `bun dev`). Off otherwise, because on macOS it is wider than its name: commands can then also connect to any port on this machine, including a proxy there that reaches hosts the allowlist blocks, and a server bound to all interfaces accepts connections from the network |
@@ -328,6 +328,7 @@ Use `pazz claude` or `pazz codex` for the simplest setup with Claude Code or Cod
   - a project at `$HOME`, or outside it without a scope name.
 - **Use another session's broker.** Each broker answers only its own session's processes.
 - **Change what git runs on your machine.** pazz keeps `.git/hooks` and `.git/config` read-only, with the other places git finds them (`commondir`, `config.worktree`, submodules' and worktrees' own under `modules` and `worktrees`), or a linked worktree's `.git` file, and the sandbox refuses renaming `.git` away; the agents' own sandboxes do the same by default. Under Codex all of `.git` is read-only, so you commit outside the session; Claude Code lets the agent commit, and also blocks `.vscode/`. Other files that run later as you, such as `.envrc`, package scripts and build files, stay writable: review the diff before you run them.
+- **Change its own agent config.** The project's `.claude/`, `.mcp.json` and `.codex/` are read-only in the session, under both agents, and can't be created there either: hooks, MCP servers and status lines they name run outside the sandbox as you, and a change the agent made would come back as the same "start anyway?" question a cloned repo gets. Add skills, slash commands and hook scripts yourself, outside the session. A hook you approved that runs a script elsewhere in the project still runs whatever is in that script: keep such scripts under `.claude/`.
 
 ## Verify it yourself
 

@@ -80,7 +80,7 @@ impl pazz_broker::Vault for Ctx {
     }
 
     fn protected(&self) -> Result<Vec<String>> {
-        Ok(envs::protected(&vault::load()?, Some(self)))
+        envs::protected(&vault::load()?, Some(self))
     }
 
     fn scope_entries(&self, scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
@@ -91,7 +91,7 @@ impl pazz_broker::Vault for Ctx {
         runner::folder_entries(self, folder)
     }
 
-    fn exists(&self, path: &str) -> bool {
+    fn exists(&self, path: &str) -> Result<bool> {
         store::exists(self, path)
     }
 
@@ -155,10 +155,11 @@ pub fn serve(o: Options) -> Result<()> {
     let started = vault::resolve(o.vault.as_deref(), false)
         .ok()
         .map(|v| Ctx::new(v, None));
-    let protected = envs::protected(&vault::load()?, started.as_ref());
+    let protected = envs::protected(&vault::load()?, started.as_ref())?;
     if !o.allow_protected.is_empty() && o.confirm == Confirm::Off {
         bail!("--allow-protected needs --confirm: every release of a protected environment is approved");
     }
+    pazz_core::session::check_opened(&o.allow_protected, |e| protected.iter().any(|p| p == e))?;
     // the rule every request is checked by, for the environments known protected now; the same for
     // every brokered caller, as it depends only on what this broker serves
     let served: Vec<String> = o.allow_env.iter().chain(&o.allow_protected).cloned().collect();

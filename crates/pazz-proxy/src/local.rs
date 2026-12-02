@@ -79,6 +79,14 @@ pub fn listen(sock: &Path, ph: &[Placeholder]) -> Result<Local> {
         (Some(Arc::new(m)), Some(dir))
     };
     let sock = sock.to_path_buf();
+    let tokens: Arc<Tokens> = Arc::new(Tokens {
+        http: ph
+            .iter()
+            .filter(|p| p.pg_database.is_none())
+            .map(|p| p.token.clone())
+            .collect(),
+        pg: ph.iter().any(|p| p.pg_database.is_some()),
+    });
     std::thread::spawn(move || {
         for conn in l.incoming() {
             let Ok(conn) = conn else {
@@ -93,10 +101,10 @@ pub fn listen(sock: &Path, ph: &[Placeholder]) -> Result<Local> {
             let Some(slot) = Slot::take(&LOCAL) else {
                 continue;
             };
-            let (sock, mitm) = (sock.clone(), mitm.clone());
+            let (sock, mitm, tokens) = (sock.clone(), mitm.clone(), tokens.clone());
             std::thread::spawn(move || {
                 let _slot = slot;
-                if let Err(e) = tunnel(conn, &sock, mitm.as_deref()) {
+                if let Err(e) = tunnel(conn, &sock, mitm.as_deref(), &tokens) {
                     eprintln!("[pazz] placeholder request failed: {e:#}");
                 }
             });
@@ -254,12 +262,41 @@ impl TryCloneStream for TcpStream {
     }
 }
 
-pub(super) fn tunnel(mut tcp: TcpStream, sock: &Path, mitm: Option<&Mitm>) -> Result<()> {
+/// What this run was issued: a connection that carries none of it never takes a broker's slot.
+pub(super) struct Tokens {
+    http: Vec<String>,
+    pg: bool,
+}
+
+impl Tokens {
+    fn in_head(&self, raw: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(raw);
+        let basic: Vec<String> = text
+            .split("\r\n")
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(n, _)| n.trim().eq_ignore_ascii_case("authorization"))
+            .filter_map(|(_, v)| {
+                v.trim()
+                    .strip_prefix("Basic ")
+                    .and_then(|b| STANDARD.decode(b.trim()).ok())
+            })
+            .map(|d| String::from_utf8_lossy(&d).into_owned())
+            .collect();
+        self.http
+            .iter()
+            .any(|t| text.contains(t.as_str()) || basic.iter().any(|b| b.contains(t.as_str())))
+    }
+}
+
+pub(super) fn tunnel(mut tcp: TcpStream, sock: &Path, mitm: Option<&Mitm>, tokens: &Tokens) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     tcp.set_read_timeout(Some(Duration::from_secs(30)))?;
     // a Postgres client opens with a binary length, an HTTP one with a method name
     let mut first = [0u8; 1];
     if tcp.peek(&mut first)? == 1 && first[0] == 0 {
+        if !tokens.pg {
+            bail!("this run has no database placeholder");
+        }
         let b = open_broker(sock, "pg")?;
         tcp.set_read_timeout(None)?;
         return pipe(tcp, b);
@@ -289,6 +326,17 @@ pub(super) fn tunnel(mut tcp: TcpStream, sock: &Path, mitm: Option<&Mitm>) -> Re
         let mut w = &up;
         w.write_all(&rest)?;
         return pipe(tcp, up);
+    }
+    if !tokens.in_head(&raw) {
+        let msg = "pazz: no placeholder from this session in it\r\n";
+        let _ = tcp.write_all(
+            format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
+                msg.len()
+            )
+            .as_bytes(),
+        );
+        bail!("request without a placeholder from this run");
     }
     let mut b = match open_broker(sock, "proxy") {
         Ok(b) => b,

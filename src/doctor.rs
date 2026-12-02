@@ -88,7 +88,8 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
         audit_protected(cx, &r);
     }
     let today = pazz_core::today();
-    for s in store::all_secrets(cx, "") {
+    // a vault that can't be listed has failed above; the checks that remain still run
+    for s in store::all_secrets(cx, "").unwrap_or_default() {
         let m = store::read_meta(cx, &s);
         if !m.exposed.is_empty() {
             r.warn(&format!(
@@ -141,7 +142,7 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
     } else {
         r.ok(&format!("scope {}", pazz_core::clean(&scope)));
     }
-    let protected = envs::protected(&vault::load()?, Some(cx));
+    let protected = envs::protected(&vault::load()?, Some(cx))?;
     r.ok(&format!("protected environments: {}", protected.join(", ")));
     for f in [
         ".env",
@@ -253,14 +254,20 @@ const STALE_DAYS: i64 = 180;
 /// What an auditor asks of production: who besides its operators can decrypt it, and when its
 /// values were last rotated.
 fn audit_protected(cx: &Ctx, r: &Report) {
-    let protected = envs::protected(&vault::load().unwrap_or_default(), Some(cx));
+    let protected = match envs::protected(&vault::load().unwrap_or_default(), Some(cx)) {
+        Ok(p) => p,
+        Err(e) => {
+            r.warn(&format!("protected environments can't be read: {e:#}"));
+            return;
+        }
+    };
     let in_protected = |s: &str| {
         pazz_core::env_of(s)
             .filter(|e| protected.iter().any(|p| p == e))
             .map(String::from)
     };
     let mut folders: Vec<String> = Vec::new();
-    for s in store::all_secrets(cx, "") {
+    for s in store::all_secrets(cx, "").unwrap_or_default() {
         if in_protected(&s).is_some()
             && let Some((dir, _)) = s.rsplit_once('/')
             && !folders.iter().any(|f| f == dir)
@@ -293,7 +300,7 @@ fn audit_protected(cx: &Ctx, r: &Report) {
         }
     }
     let today = pazz_core::today();
-    for s in store::all_secrets(cx, "") {
+    for s in store::all_secrets(cx, "").unwrap_or_default() {
         let Some(e) = in_protected(&s) else { continue };
         if !store::read_meta(cx, &s).expires.is_empty() {
             continue;

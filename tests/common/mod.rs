@@ -34,7 +34,7 @@ impl Env {
         // without it every pazz init/unlock runs full scrypt (256 MiB) in a debug build: parallel tests
         // take minutes each and can slow the whole machine
         if !cfg!(feature = "fast-kdf") {
-            panic!("run the tests with --features fast-kdf (scripts/ci.sh does)");
+            panic!("run the tests with `cargo t` (or --features fast-kdf, as scripts/ci.sh does)");
         }
         let home = tempfile::Builder::new().prefix("pzh").tempdir_in("/tmp").unwrap();
         // short path: unix socket paths are length-limited

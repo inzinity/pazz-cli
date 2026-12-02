@@ -63,6 +63,7 @@ pub struct Bind {
 }
 
 /// Run whenever a vault is selected for a command or request (`Ctx::new`).
+#[cfg_attr(not(unix), allow(unused_variables))]
 pub(crate) fn prepare(v: &Vault) {
     // a vault in another store still keeps its sessions' settings and logs here, as a git vault does
     #[cfg(unix)]

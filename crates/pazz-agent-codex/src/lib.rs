@@ -258,6 +258,7 @@ fn overrides(plan: &Plan, tmp: &[String], socket_dir: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     // The overrides as `pazz codex` passed them before this crate existed (golden/), for a fixed
@@ -273,6 +274,7 @@ mod tests {
         v.join("\n") + "\n"
     }
 
+    #[cfg(unix)]
     fn render(project: &str, env: Option<&str>, readonly: &[PathBuf], socket_dir: &str) -> String {
         let deny: Vec<PathBuf> = ["/home/u/.pazz-store", "/home/u/.config/pazz", "/tmp/pazz-501"]
             .iter()

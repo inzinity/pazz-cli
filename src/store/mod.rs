@@ -17,11 +17,13 @@ mod names;
 
 pub use meta::*;
 pub use names::*;
+#[cfg(unix)]
+pub use pazz_store_age::{DEPLOY_MARK, folder_recipients, pin_signers};
 pub use pazz_store_age::{
-    DEPLOY_MARK, Keys, PROTECTED, RECIPIENTS, SIGNERS, STORE_IDENTITY, STORE_PUBKEY, TRUST_CAP, commit,
-    entry_hash_on_disk, fingerprint, fingerprint_matches, folder_recipients, git, git_setup, keep_bytes_exact,
-    own_deploy_lines, own_signer, pending_changes, pin_signers, read_capped, readers_of, reseal_from_disk, set_pin,
-    set_vault_protected, trust_and_reseal, trust_diff, trust_map, vault_lock, write_private,
+    Keys, PROTECTED, RECIPIENTS, SIGNERS, STORE_IDENTITY, STORE_PUBKEY, TRUST_CAP, commit, entry_hash_on_disk,
+    fingerprint, fingerprint_matches, git, git_setup, keep_bytes_exact, own_deploy_lines, own_signer, pending_changes,
+    read_capped, readers_of, reseal_from_disk, set_pin, set_vault_protected, trust_and_reseal, trust_diff, trust_map,
+    vault_lock, write_private,
 };
 
 use pazz_core::{Guarded, Store};
@@ -59,6 +61,7 @@ pub fn prefetch(cx: &Ctx, paths: &[&str]) -> Result<()> {
 
 /// Reads these entries' metadata now, failing if the store can't say: whether a secret is host-tagged
 /// decides whether an agent gets it as a placeholder.
+#[cfg(unix)]
 pub fn prefetch_meta(cx: &Ctx, paths: &[&str]) -> Result<()> {
     guarded(cx).prefetch_meta(paths)
 }

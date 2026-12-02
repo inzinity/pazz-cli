@@ -31,7 +31,9 @@ mod vault;
 use crate::ctx::Ctx;
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
-use cli::{AutosyncCmd, Cli, Cmd, DeployCmd, TrustCmd};
+#[cfg(unix)]
+use cli::{AutosyncCmd, DeployCmd};
+use cli::{Cli, Cmd, TrustCmd};
 use pazz_core::policy;
 use std::time::Duration;
 

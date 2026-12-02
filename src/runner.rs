@@ -28,6 +28,7 @@ pub fn value(cx: &Ctx, path: &str) -> Result<Zeroizing<String>> {
 
 /// Exactly the secrets directly in `folder`, as a deployment sees them: no parents, no environment
 /// overlay, nothing below. Decrypted with whatever identity is in use.
+#[cfg(unix)]
 pub fn folder_secrets(cx: &Ctx, folder: &str) -> Result<Vec<(String, Zeroizing<String>)>> {
     folder_entries(cx, folder)?
         .into_iter()

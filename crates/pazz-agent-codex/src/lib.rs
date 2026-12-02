@@ -296,6 +296,8 @@ mod tests {
         lines(overrides(&plan, &tmp, socket_dir))
     }
 
+    // the golden files hold unix paths; these settings are never built on Windows
+    #[cfg(unix)]
     #[test]
     fn overrides_match_the_golden_files() {
         let git = [PathBuf::from("/work/app/.git/hooks")];

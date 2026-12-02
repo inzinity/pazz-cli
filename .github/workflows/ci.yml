@@ -48,10 +48,8 @@ jobs:
       - run: cargo build --locked
       # building is not running: the binary must start
       - run: target/debug/pazz --version
-      # the Windows-only unit tests (container path and label mapping); the integration suites are unix-only
-      - run: cargo test --locked --features fast-kdf --bin pazz windows_tests
-      # the backend helper runner's Windows tests (Python launcher, job object)
-      - run: cargo test --locked -p pazz-store-helper windows_tests
+      # every unit test of every crate; the integration suites in tests/ are unix-only
+      - run: cargo test --locked --features fast-kdf --workspace --lib --bins
   deny:
     if: github.event_name == 'workflow_dispatch' || (github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))
     runs-on: ubuntu-latest

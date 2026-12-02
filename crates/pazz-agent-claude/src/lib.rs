@@ -487,6 +487,8 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    // the golden files hold unix paths; these settings are never built on Windows
+    #[cfg(unix)]
     #[test]
     fn settings_match_the_golden_files() {
         let all = [

@@ -57,7 +57,7 @@ D="a value added with the store's own tools";   is "$(a run -- sh -c '[ "$ADDED_
 D="git-vault commands explain themselves";     ok sh -c "\"$PAZZ\" history db-url 2>&1 | grep -q 'another store'"
 
 echo "== an agent through the broker: placeholders"
-printf tok-E2E-777 | a insert api-token
+printf tok-E2E-777 | a insert api-token --env none
 a tag api-token --host httpbin.org
 "$PAZZ" broker --for "$(id -u)" --allow "$HOME/proj/app" --socket "$WORK/sock/b.sock" 2>"$WORK/broker.log" &
 BROKER=$!; disown

@@ -6,7 +6,7 @@ Key: **yes** verified by the check named in the cell. **partly** works with the 
 
 | Platform | Vault, git sync, `pazz run`, `pazz scan` | `pazz claude` (Claude Code) | `pazz codex` (Codex) | Last checked |
 |---|---|---|---|---|
-| **macOS** | yes: CI test job; local suite | yes: end-to-end run, Claude Code 2.1.325 | yes: end-to-end run, Codex 0.159.1 | CI 2026-11-25; agents 2026-11-15 |
+| **macOS** | yes: CI test job; local suite | yes: end-to-end run, Claude Code 2.1.334 | yes: end-to-end run, Codex 0.159.1 | CI 2026-11-25; agents 2026-12-02 |
 | **Linux** (Ubuntu) | yes: CI test job | partly: Claude Code's sandbox blocks the broker socket, so `pazz run` can't reach secrets ([limitation](sandboxed-agents.md#limitations)) | unchecked | CI 2026-11-25 |
 | **Windows 11 + WSL2** (Ubuntu 26.04) | yes: full local suite passes (`cargo test --features fast-kdf`, 14 targets) | partly: same Linux limit; the Windows `claude` shim is refused by design | unchecked; the Windows `codex` shim is refused | suite 2026-11-26; Claude Code 2.1.331 2026-11-24 |
 | **Windows 11, native** | partly: see below | partly: runs Claude Code in a container that mounts only the project ([details](dev-containers.md#pazz-claude-and-pazz-codex-on-windows)); by hand with podman on 2026-11-30 the image built from the local repo and a session started and ended cleanly, and inside it `pazz ls` listed a secret, `pazz run` gave a command its value masked as `***`, and `pazz show` was refused | partly: same, for Codex; unchecked | build in CI 2026-11-25; commands by hand 2026-11-26; dev container with podman 2026-11-29; `pazz claude` with secrets, Himitsu vault and built-in Vault client 2026-11-30; e2e container, Himitsu and Vault client re-run 2026-12-02 |

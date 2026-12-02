@@ -413,4 +413,4 @@ Which tests check each seam: [tests/CONFORMANCE.md](../tests/CONFORMANCE.md).
 - [OWASP Top 10 for LLM applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/).
 - Simon Willison, [The lethal trifecta for AI agents](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/).
 
-These documents change as the agents change. pazz was last checked against them, and end to end against Claude Code 2.1.325 and Codex 0.159.1, in November 2026 ([sandboxed-agents.md](sandboxed-agents.md#last-verified)).
+These documents change as the agents change. pazz was last checked against them, and end to end against Claude Code 2.1.334 and Codex 0.159.1, in December 2026 ([sandboxed-agents.md](sandboxed-agents.md#last-verified)).

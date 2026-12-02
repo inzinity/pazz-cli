@@ -342,7 +342,7 @@ Run it from a normal terminal, not through Claude Code's `!` prefix. Commands ru
 
 ### Last verified
 
-2026-11-15, macOS, Claude Code 2.1.325 and Codex 0.159.1. Each row is a check `scripts/e2e-agent.sh` runs inside the agent's sandbox.
+2026-12-02, macOS, Claude Code 2.1.334 and Codex 0.159.1. Each row is a check `scripts/e2e-agent.sh` runs inside the agent's sandbox.
 
 | Check | Claude Code | Codex |
 |---|---|---|

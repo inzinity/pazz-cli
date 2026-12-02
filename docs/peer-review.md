@@ -42,7 +42,7 @@ pazz builds on each agent's own sandbox and hooks rather than its own. The parts
 Each vendor release can change sandbox flags, settings or hook formats; pazz pins the versions it has verified ([compatibility](compatibility.md)) and has an end-to-end script for re-checking (`scripts/e2e-agents.sh`).
 
 - Is building on the vendors' sandboxes the right call, or should pazz's default be a sandbox it controls (nono, a container, a separate user)?
-- Should host-tagged keys always go through pazz's proxy, even under Claude Code (Q8)?
+- Q8 decides that Claude Code may hold host-tagged keys, because it already enforces the sandbox. Do you agree, or should they always go through pazz's proxy?
 - Does anything in the README or [sandboxed-agents.md](sandboxed-agents.md) rely on a hook for safety where it shouldn't?
 
 ### 3. Do the security claims hold?

@@ -338,6 +338,6 @@ These MUST hold.
 - Q5. Decided: grants expire after 30 days unless a human sets `--days N` or `--forever`.
 - Q6. Decided: a sidecar answers its own uid unless `--for` names others. The container relay stays open to every process in the container (the container is the boundary).
 - Q7. Settings review: decided for containers (reviewed) and placeholder-issuing brokers (not reviewed: tagged values can't be redirected). Open: `pazz broker` serving another account releases untagged values without review; the command could send them anywhere itself, but a setting could do it without the agent's intent.
-- Q8. Claude Code's process holds real tagged values. Is the vendor process an acceptable holder of A1, or should tagged keys always go through pazz's gateway?
+- Q8. Decided: Claude Code's process may hold real tagged values. It already builds and enforces the sandbox, runs outside it and holds the user's model login, so a compromised Claude Code defeats the sandbox whatever proxy holds the keys. Routing its sessions through pazz's proxy (`sandbox.network.httpProxyPort`) would make pazz the session's network filter for little gain. What remains is documented: hooks, MCP servers and the status line Claude Code starts outside the sandbox inherit the values ([sandboxed-agents.md](../sandboxed-agents.md#limitations)).
 - Q9. Audit log integrity: same-uid writable. Out of scope, or append-only/forwarded?
 - Q10. Decided: pazz probes Codex's sandbox with `codex sandbox` before every launch and refuses the session if it doesn't start or doesn't deny.

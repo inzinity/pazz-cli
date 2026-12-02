@@ -94,7 +94,7 @@ Since 2025 a crop of small open-source tools for agents and secrets has appeared
 
 The guardrails come first: what exists is to be reviewed and independently audited ([AUDIT.md](AUDIT.md)) before more is added. Known gaps, none of them built:
 
-- **Placeholders in dev containers.** Carry the placeholder proxy over the container relay, so containers stop receiving host-tagged values.
+- **Placeholders in dev containers.** Carry the placeholder proxy over the container relay, so containers stop receiving host-tagged values ([#86](https://github.com/inzinity/pazz-cli/issues/86)).
 - **AWS everywhere.** AWS requests re-signed by pazz's broker, not only by Claude Code.
 - **More databases as placeholders,** on demand: MySQL and MariaDB, then SQL Server ([#7](https://github.com/inzinity/pazz-cli/issues/7)). Until then their connection strings reach commands as values, masked in output.
 - **A macOS Keychain store,** as a first-party store beside the git vault and the built-in Vault/OpenBao client.

@@ -236,7 +236,7 @@ Aliases: `list` (`ls`), `search` (`find`), `add` (`insert`), `remove`/`delete` (
 - `PAZZ_REVEAL=1`: allow printing values without a terminal.
 - `PAZZ_BROKER`: talk to a broker, dev container host or deployment sidecar instead of a local vault.
 - `PAZZ_DEPLOY` / `PAZZ_DEPLOY_FILE`: a deployment's token, for `pazz deploy serve` and `pazz deploy run`.
-- `PAZZ_CONTAINER_ENGINE`: `docker` or `podman`. By default `pazz container` uses the first of `docker`, `podman` whose engine answers; `pazz claude` and `pazz codex` on native Windows try `podman` first.
+- `PAZZ_CONTAINER_ENGINE`: `docker` or `podman`. By default `pazz container` looks in every one whose engine answers; `pazz claude` and `pazz codex` on native Windows try `podman` first.
 - `PAZZ_AGENT_IMAGE`: on native Windows, an image of your own for the agent container instead of the one pazz builds.
 
 `PAZZ_PASSPHRASE_STDIN` and `PAZZ_REVEAL` are ignored inside agent sessions.

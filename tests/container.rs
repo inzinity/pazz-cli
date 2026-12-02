@@ -83,11 +83,25 @@ fn serve(e: &Env, stdin: Option<&str>) -> Host {
 
 fn serve_in(e: &Env, project: &Path, stdin: Option<&str>) -> Host {
     let (eng, sock, pidfile) = engine_for(e, project);
-    let mut c = e.command(
+    spawn_host(
+        e,
         project,
-        &["container"],
+        stdin,
         &[("PAZZ_CONTAINER_ENGINE", eng.to_str().unwrap())],
-    );
+        sock,
+        pidfile,
+    )
+}
+
+fn spawn_host(
+    e: &Env,
+    project: &Path,
+    stdin: Option<&str>,
+    env: &[(&str, &str)],
+    sock: PathBuf,
+    pidfile: PathBuf,
+) -> Host {
+    let mut c = e.command(project, &["container"], env);
     c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     {
@@ -123,6 +137,29 @@ fn inside(e: &Env, h: &Host, cwd: &Path, args: &[&str]) -> Out {
         out: String::from_utf8_lossy(&o.stdout).into(),
         err: String::from_utf8_lossy(&o.stderr).into(),
     }
+}
+
+#[test]
+fn with_docker_and_podman_both_running_the_dev_container_is_found_in_either() {
+    let e = seeded();
+    let (eng, sock, pidfile) = engine(&e);
+    let bin = e.dir("both");
+    fs::create_dir_all(&bin).unwrap();
+    // docker answers but runs no dev container; podman runs this project's
+    fs::write(bin.join("docker"), "#!/bin/sh\n[ \"$1\" = ps ] || echo fake 1.0\n").unwrap();
+    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&eng, bin.join("podman")).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let h = spawn_host(
+        &e,
+        &e.dir("proj/app"),
+        None,
+        &[("PATH", &path), ("PAZZ_CONTAINER_ENGINE", UNSET)],
+        sock,
+        pidfile,
+    );
+    let o = inside(&e, &h, &e.dir("ws/app"), &["ls"]);
+    assert!(o.ok && o.out.contains("db-url"), "{}", o.err);
 }
 
 #[test]

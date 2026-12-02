@@ -48,4 +48,8 @@ fn main() {
         _ => String::new(),
     };
     println!("cargo:rustc-env=PAZZ_COMMIT={commit}");
+    // MSVC links a 1 MiB main-thread stack, which an unoptimised build overflows on every command
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
 }

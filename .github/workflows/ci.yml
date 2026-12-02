@@ -46,6 +46,8 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo build --locked
+      # building is not running: the binary must start
+      - run: target/debug/pazz --version
       # the Windows-only unit tests (container path and label mapping); the integration suites are unix-only
       - run: cargo test --locked --features fast-kdf --bin pazz windows_tests
       # the backend helper runner's Windows tests (Python launcher, job object)

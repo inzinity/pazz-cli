@@ -1,5 +1,6 @@
 //! Who is asking and what they may do: the caller, the command table, protected environments and
-//! reach (docs/spec/core-policy.md). Every path asks here; none keeps its own list.
+//! reach (docs/spec/core-policy.md). Every path asks here which commands a caller may run; the
+//! broker adds its own per-request decisions (approval, what is held) on top.
 use anyhow::{Result, bail};
 use std::io::IsTerminal;
 
@@ -110,7 +111,6 @@ pub const COMMANDS: &[Command] = &[
     cmd("tag --remove", Gate::None, true, None, false),
     cmd("tag --expires", Gate::None, true, None, false),
     cmd("tag --exposed", Gate::None, true, None, false),
-    cmd("rm -r", Gate::None, true, None, false),
     cmd("mv", Gate::None, true, None, false),
     cmd("cp", Gate::None, true, None, false),
     cmd("sync", Gate::None, true, None, false),
@@ -129,6 +129,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("-V", Gate::None, true, None, false),
     // not refused to an agent that runs pazz itself, nor offered to one (the hook blocks them).
     // `git`, `history` and `log` stay as they were: core-policy.md OQ4
+    // agents remove single entries only (`ops::rm`): a directory is a person's decision
+    cmd("rm -r", Gate::None, false, None, false),
     cmd("unlock", Gate::None, false, None, false),
     cmd("doctor", Gate::None, false, None, false),
     cmd("git", Gate::None, false, None, false),

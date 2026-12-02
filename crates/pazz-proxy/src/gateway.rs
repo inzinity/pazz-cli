@@ -111,7 +111,11 @@ pub fn serve(mut conn: UnixStream, reg: &Registry, owner: Owner) -> Result<()> {
     let mut tls = connect(&host, 443)?;
     tls.write_all(&out)?;
     conn.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let mut body = std::io::Cursor::new(rest).chain(&mut conn);
+    // each read has 30 seconds, and the whole body a fixed time, so a trickle can't hold a slot
+    let mut body = Until {
+        inner: std::io::Cursor::new(rest).chain(&mut conn),
+        end: Instant::now() + BODY_TIME,
+    };
     copy_body(&head, &mut body, &mut tls)?;
     tls.flush()?;
     respond(&mut tls, &mut conn, &value)
@@ -278,20 +282,15 @@ pub(super) fn rewrite(head: &Head, token: &str, value: &str, host: &str) -> Resu
     if value.chars().any(char::is_control) {
         bail!("this secret contains control characters and can't go in a request header");
     }
-    // with someone else's credentials, the value placed in a path, query or header would be
-    // stored under their account on the same host (a file name, an issue title)
-    let auth_has_token = |v: &str| {
-        v.contains(token)
-            || v.strip_prefix("Basic ")
-                .and_then(|b| STANDARD.decode(b.trim()).ok())
-                .is_some_and(|d| String::from_utf8_lossy(&d).contains(token))
-    };
-    if head
+    // with someone else's credentials in Authorization, the value placed in a path, query or header
+    // would be stored under their account on the same host (a file name, an issue title). Other
+    // headers aren't judged by name: APIs send a second, public key there (Supabase's `apikey`)
+    if let Some((n, _)) = head
         .headers
         .iter()
-        .any(|(n, v)| n.eq_ignore_ascii_case("authorization") && !auth_has_token(v))
+        .find(|(n, v)| n.eq_ignore_ascii_case("authorization") && !only_token(v, token))
     {
-        bail!("a request that carries a placeholder can't also carry other credentials");
+        bail!("a request that carries a placeholder can't also carry other credentials ({n})");
     }
     let t = &head.target;
     let path = match t[1..].find(['/', '?']) {
@@ -335,6 +334,32 @@ pub(super) fn rewrite(head: &Head, token: &str, value: &str, host: &str) -> Resu
     Ok(out.into_bytes())
 }
 
+/// The token as the whole credential: bare, after a scheme (`Bearer`, `token`), or as Basic's
+/// password, or its username with no password. Never beside another credential in the same value.
+fn only_token(v: &str, token: &str) -> bool {
+    if v == token {
+        return true;
+    }
+    match v.split_once(' ') {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("basic") => STANDARD
+            .decode(rest.trim())
+            .ok()
+            .and_then(|d| String::from_utf8(d).ok())
+            .and_then(|d| d.split_once(':').map(|(u, p)| (u.to_string(), p.to_string())))
+            .is_some_and(|(u, p)| p == token || (u == token && p.is_empty())),
+        // `Token token="…"`, as some APIs write it
+        Some((_, rest)) => {
+            let rest = rest.trim();
+            let rest = rest
+                .split_once('=')
+                .filter(|(k, _)| k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+                .map_or(rest, |(_, v)| v);
+            rest.trim_matches('"') == token
+        }
+        None => false,
+    }
+}
+
 /// Sends exactly the request body: by Content-Length, or chunk by chunk to the last one. Chunk
 /// extensions and trailers are dropped, so no byte of framing reaches the host as the client sent it.
 pub(super) fn copy_body(head: &Head, from: &mut impl Read, to: &mut impl Write) -> Result<()> {
@@ -348,8 +373,13 @@ pub(super) fn copy_body(head: &Head, from: &mut impl Read, to: &mut impl Write) 
                 .context("request body too large")?;
             to.write_all(format!("{size:x}\r\n").as_bytes())?;
             if size == 0 {
+                let mut trailers = 0;
                 loop {
                     let l = read_line(from)?;
+                    trailers += l.len();
+                    if trailers > MAX_HEAD {
+                        bail!("request trailers too large");
+                    }
                     if l == "\r\n" {
                         to.write_all(b"\r\n")?;
                         return Ok(());
@@ -376,6 +406,26 @@ pub(super) fn copy_body(head: &Head, from: &mut impl Read, to: &mut impl Write) 
         bail!("request body ended early");
     }
     Ok(())
+}
+
+const BODY_TIME: Duration = Duration::from_secs(300);
+
+/// Reads until `end`, then refuses.
+struct Until<R> {
+    inner: R,
+    end: Instant,
+}
+
+impl<R: Read> Read for Until<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() > self.end {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request body took too long",
+            ));
+        }
+        self.inner.read(buf)
+    }
 }
 
 /// A chunk-size line: hex digits only, then an optional `;extension`.

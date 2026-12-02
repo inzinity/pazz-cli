@@ -64,11 +64,11 @@ fn target_in_env(name: &str, env: Option<&str>) -> Result<String> {
 /// level exists (`ls sub`, `rm -r sub` mean the folder, not `sub/@dev`).
 pub fn target_dir(cx: &Ctx, name: &str) -> Result<String> {
     let t = target(cx, name)?;
-    if exists(cx, &t) || is_dir(cx, &t) {
+    if exists(cx, &t)? || is_dir(cx, &t)? {
         return Ok(t);
     }
     let plain = target_without_env(name)?;
-    Ok(if exists(cx, &plain) || is_dir(cx, &plain) {
+    Ok(if exists(cx, &plain)? || is_dir(cx, &plain)? {
         plain
     } else {
         t
@@ -85,7 +85,7 @@ pub fn target_without_env(name: &str) -> Result<String> {
 pub fn resolve(cx: &Ctx, name: &str) -> Result<String> {
     if name.starts_with('/') {
         let t = target(cx, name)?;
-        return if exists(cx, &t) {
+        return if exists(cx, &t)? {
             Ok(t)
         } else {
             Err(anyhow!("{name} not found"))
@@ -96,12 +96,12 @@ pub fn resolve(cx: &Ctx, name: &str) -> Result<String> {
     loop {
         if let Some(e) = &env {
             let cand = target_in(&join(&prefix, &format!("@{e}")), name)?;
-            if exists(cx, &cand) {
+            if exists(cx, &cand)? {
                 return Ok(cand);
             }
         }
         let cand = target_in(&prefix, name)?;
-        if exists(cx, &cand) {
+        if exists(cx, &cand)? {
             return Ok(cand);
         }
         if prefix.is_empty() {
@@ -131,7 +131,7 @@ pub fn resolve_any(cx: &Ctx, query: &str) -> Result<String> {
     }
     let q = query.to_lowercase();
     let scope = scope_prefix();
-    let mut hits: Vec<(usize, String)> = all_secrets(cx, "")
+    let mut hits: Vec<(usize, String)> = all_secrets(cx, "")?
         .into_iter()
         .filter(|p| read_meta(cx, p).keywords.contains(&q))
         .filter_map(|p| pazz_core::policy::nearness(&scope, &p).map(|d| (d, p)))

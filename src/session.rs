@@ -28,6 +28,6 @@ pub(crate) fn check_protected(cx: &Ctx, names: &[String]) -> Result<()> {
 }
 
 pub(crate) fn allowed_envs(cx: &Ctx, explicit: &[String]) -> Result<Vec<String>> {
-    let protected = envs::protected(&vault::load()?, Some(cx));
+    let protected = envs::protected(&vault::load()?, Some(cx))?;
     pazz_core::session::allowed_envs(explicit, &protected, || store::all_secrets(cx, ""))
 }

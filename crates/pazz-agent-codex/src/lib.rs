@@ -228,9 +228,12 @@ fn overrides(plan: &Plan, tmp: &[String], socket_dir: &str) -> Vec<String> {
     // all of `.git` where any of it must not be written, so renaming it away and putting another in
     // its place fails too. Codex's own default is the same, so commits happen outside the session
     // either way
-    if !plan.readonly.is_empty() {
-        let dotgit = plan.project.join(".git");
+    let dotgit = plan.project.join(".git");
+    if plan.readonly.iter().any(|p| p.starts_with(&dotgit)) {
         fs.push(format!("{}=\"read\"", toml_str(&dotgit.display().to_string())));
+    }
+    for p in plan.readonly.iter().filter(|p| !p.starts_with(&dotgit)) {
+        fs.push(format!("{}=\"read\"", toml_str(&p.display().to_string())));
     }
     // the broker socket's directory: no replacing sockets
     if let Some(d) = plan.broker_socket.parent() {

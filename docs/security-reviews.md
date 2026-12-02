@@ -5,6 +5,19 @@
 
 Each round reviewed recent changes against [SECURITY.md](../SECURITY.md), and the last one against the [specs](spec/README.md): a finding counts when it breaks a stated boundary or claim. Every fix in the rounds below came with a regression test. The commit history and [CHANGELOG.md](../CHANGELOG.md) hold the details.
 
+## 2026-12-03: fresh reviewers
+
+Scope: three reviewers that had not seen the maintainers' own view, each given only the code and the specs: the architecture against what the docs claim; the HTTP placeholder proxy, the Postgres relay and the broker socket against a hostile sandbox or server; the policy core against an agent or a cloned repo.
+
+- An agent could write the project's `.claude/`, `.mcp.json` and `.codex/`, whose hooks and MCP servers run outside the sandbox as you (medium).
+- The proxy accepted a placeholder anywhere inside `Authorization`, so `Basic <token>:<their token>` paired the value with someone else's account on the tagged host (medium).
+- Listing, existence and protected-list reads turned store errors into "nothing there", against the rule that a failing store is an error.
+- Anyone who could reach `pazz run`'s port could fill the broker's placeholder slots without a token; a request body had no overall deadline.
+- `pazz broker --allow-protected` didn't check its names; a grant asked from a subdirectory was kept for the subdirectory.
+- Docs that said more than the code: the core as the only place that decides (the broker decides approvals too; RT22, RT23), Claude Code holding an opened protected environment's tagged keys (it doesn't), nothing process-wide in `ctx`.
+
+Also from this round, separately: fuzz targets for the HTTP and Postgres parsers, and the SCRAM login on the RustCrypto `hmac` and `pbkdf2` crates. Still open: RT22 and RT23, moving the broker's decisions and the duplicated writes into `pazz-core`.
+
 ## 2026-11-30 to 2026-12-01: specs
 
 Scope: writing down, as specs, the threat model, every policy decision, the broker protocol, the plugin seams and the vault format, at the commit before the core/plugin split; every place where the code and the written rule disagreed, or a rule lived in more than one place, was a finding. The split into `pazz-core` and plugin crates followed, behind conformance tests written first.

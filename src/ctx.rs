@@ -1,8 +1,9 @@
 //! What one command, or one broker request, works on: who it is for, the vault, the environment,
 //! and what has been read from the store so far. `main` builds one per command and the broker's
-//! host (`broker::Cli`) one per request, and it is passed down to everything that reads or writes the vault. Nothing
-//! here is process-wide, so a broker's concurrent requests never see each other's vault,
-//! environment or cached values.
+//! host (`broker::Cli`) one per request, and it is passed down to everything that reads or writes the vault. Only
+//! `caller()` is process-wide: the direct command's caller, used on paths a broker request never
+//! takes (prompts, `pazz set`, `--vault`). So a broker's concurrent requests never see each other's
+//! vault, environment, caller or cached values.
 use crate::vault::Vault;
 use pazz_core::Caller;
 use std::sync::{Mutex, OnceLock};

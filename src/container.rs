@@ -138,7 +138,7 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
     #[cfg(windows)]
     ignore_ctrl_c();
 
-    let mut protected = crate::envs::protected(&vault::load()?, Some(cx));
+    let mut protected = crate::envs::protected(&vault::load()?, Some(cx))?;
     protected.retain(|e| !o.allow_protected.contains(e));
     let what = output(&engine, &["inspect", "--format", "{{.Name}} ({{.Config.Image}})", &id]).unwrap_or_default();
     eprintln!(

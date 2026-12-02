@@ -41,18 +41,21 @@ pub fn folder_entries(cx: &Ctx, folder: &str) -> Result<Vec<(String, String)>> {
     // an untrusted or tampered manifest must be an error, never an empty set of secrets; so must a
     // signed entry missing from the checkout, which could otherwise drop a setting the app needs
     let m = crate::store::manifest(cx)?;
-    if let Some(gone) = m
-        .entries
-        .keys()
-        .find(|p| p.starts_with(&format!("{folder}/")) && !store::exists(cx, p))
-    {
+    let mut gone = None;
+    for p in m.entries.keys().filter(|p| p.starts_with(&format!("{folder}/"))) {
+        if !store::exists(cx, p)? {
+            gone = Some(p);
+            break;
+        }
+    }
+    if let Some(gone) = gone {
         bail!(
             "{} is signed into the vault but missing here; the checkout is incomplete or was tampered with",
             pazz_core::clean(gone)
         );
     }
     let mut out = Vec::new();
-    for s in store::all_secrets(cx, folder) {
+    for s in store::all_secrets(cx, folder)? {
         let rest = &s[folder.len() + 1..];
         if rest.contains('/') {
             continue;
@@ -109,7 +112,7 @@ pub fn scope_entries(cx: &Ctx, scope: &str, floor: &str) -> Result<Vec<(String, 
     }
     let mut out: Vec<(String, String)> = Vec::new();
     for p in prefixes {
-        for s in store::all_secrets(cx, &p) {
+        for s in store::all_secrets(cx, &p)? {
             let rest = if p.is_empty() { &s[..] } else { &s[p.len() + 1..] };
             if rest.contains('/') {
                 continue;

@@ -8,14 +8,15 @@ use std::path::Path;
 
 /// Yours (the defaults, or what you set with `pazz env protect`) and, once a vault is selected, the
 /// vault's own list, which binds everyone who uses it.
-pub fn protected(cfg: &vault::Config, cx: Option<&Ctx>) -> Vec<String> {
-    let of_vault = cx.map(crate::store::vault_protected).unwrap_or_default();
-    pazz_core::envs::protected(cfg.protected_envs.as_deref(), &of_vault)
+pub fn protected(cfg: &vault::Config, cx: Option<&Ctx>) -> Result<Vec<String>> {
+    let of_vault = cx.map(crate::store::vault_protected).transpose()?.unwrap_or_default();
+    Ok(pazz_core::envs::protected(cfg.protected_envs.as_deref(), &of_vault))
 }
 
 pub fn is_protected(cx: Option<&Ctx>, e: &str) -> bool {
     vault::load()
-        .map(|c| protected(&c, cx).iter().any(|p| p == e))
+        .and_then(|c| protected(&c, cx))
+        .map(|p| p.iter().any(|p| p == e))
         .unwrap_or(true)
 }
 
@@ -36,7 +37,7 @@ pub fn select(cx: Option<&Ctx>, explicit: Option<&str>, dir: &Path) -> Result<Op
 }
 
 pub fn check_shared_write(cx: &Ctx, path: &str) -> Result<()> {
-    pazz_core::envs::check_shared_write(path, &protected(&vault::load()?, Some(cx)), || listed(cx))
+    pazz_core::envs::check_shared_write(path, &protected(&vault::load()?, Some(cx))?, || listed(cx))
 }
 
 /// A person storing a shared value where protected environments exist: agents and every
@@ -46,7 +47,7 @@ pub fn confirm_shared_write(cx: &Ctx, path: &str) -> Result<()> {
     if cx.shared_chosen {
         return Ok(());
     }
-    let Some(e) = pazz_core::envs::protected_heir(path, &protected(&vault::load()?, Some(cx)), || listed(cx))? else {
+    let Some(e) = pazz_core::envs::protected_heir(path, &protected(&vault::load()?, Some(cx))?, || listed(cx))? else {
         return Ok(());
     };
     if !crate::ops::confirm(&format!(
@@ -67,7 +68,7 @@ fn listed(cx: &Ctx) -> Result<Vec<String>> {
     if crate::store::on_backend(cx) {
         crate::store::guarded(cx).names()
     } else {
-        Ok(crate::store::all_secrets(cx, ""))
+        Ok(crate::store::all_secrets(cx, "")?)
     }
 }
 

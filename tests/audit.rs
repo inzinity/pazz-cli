@@ -556,6 +556,23 @@ fn protected_environments_cannot_be_allowed_to_agents() {
     assert!(!r.ok && r.err.contains("protected"), "{}", r.err);
     let r = pz(&e, &["container", "--allow-env", "prod"], None, &[]);
     assert!(!r.ok && r.err.contains("protected"), "{}", r.err);
+    // and an unprotected one can't come in as if it were opened
+    let r = pz(
+        &e,
+        &[
+            "broker",
+            "--for",
+            "nobody",
+            "--allow",
+            app,
+            "--allow-protected",
+            "dev",
+            "--confirm",
+        ],
+        None,
+        &[],
+    );
+    assert!(!r.ok && r.err.contains("isn't protected"), "{}", r.err);
 }
 
 #[test]

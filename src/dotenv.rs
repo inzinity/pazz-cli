@@ -167,7 +167,7 @@ pub fn import(cx: &Ctx, files: &[std::path::PathBuf], force: bool, dry: bool) ->
                 // one question per file: its values all go to the same level
                 envs::confirm_shared_write(cx, &t)?;
             }
-            if store::exists(cx, &t) && !force {
+            if store::exists(cx, &t)? && !force {
                 skipped.push(t);
             } else {
                 done.push(t.clone());

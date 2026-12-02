@@ -18,6 +18,16 @@ Nothing to do by hand. An existing vault keeps working as it is, and moves to fo
 ### Upgrade notes (broker protocol v1)
 Nothing to do by hand, and sidecars, containers and agents can be upgraded in any order. A `pazz` of the release before keeps working with an upgraded `pazz deploy serve`, `pazz broker` or `pazz container`: a request without a version is answered as v1. An upgraded `pazz` works with a broker of the release before too, but gets no error codes from it, so `pazz import` through such a broker stops at the first name that exists instead of keeping it and going on. A dev container's relay of the release before drops the codes the same way.
 
+### Review fixes (December 2026)
+- Agents in `pazz claude` and `pazz codex` sessions can't write or create the project's `.claude/`, `.mcp.json` or `.codex/`: hooks and MCP servers named there run outside the sandbox as you.
+- A placeholder in `Authorization` must be the whole credential: `Basic <token>:<their token>` or `Bearer <token> <theirs>` paired the value with someone else's account.
+- A store that can't be listed, or a git vault that can't be verified, is an error everywhere, never an empty vault or a missing entry; a `.pazz-protected` that exists but can't be read is an error, never an empty list.
+- `pazz run`'s local port refuses a connection carrying none of the run's placeholders before it takes a broker slot; a request body has 5 minutes in all, and chunk trailers count toward the head limit.
+- `pazz broker --allow-protected` refuses an environment that isn't protected.
+- Access an agent asks for from a subdirectory is kept for the project, so later sessions get it.
+- `rm -r` is no longer offered to agents in pazz's command list; it was always refused to them.
+- `cargo t` runs the test suite.
+
 ### Vault
 - A refused `pazz tag` changes nothing: `--expires` and `--exposed` were saved before the `--host`/`--reach` checks ran, so an agent's refused tag still altered metadata.
 - Vault format 2: the manifest carries `"format": 2`, and a reader refuses a later format instead of misreading it (spec P1).

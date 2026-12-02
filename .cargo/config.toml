@@ -1,0 +1,3 @@
+# `cargo t`: the whole suite, with the cheap key-derivation factor the tests need
+[alias]
+t = "test --workspace --locked --features fast-kdf"

@@ -65,11 +65,11 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             for d in &cfg.envdefault {
                 println!("default {} -> {}", d.path, d.env);
             }
-            println!("protected on this machine: {}", envs::protected(&cfg, None).join(", "));
+            println!("protected on this machine: {}", envs::protected(&cfg, None)?.join(", "));
             if let Ok(v) = vault::resolve(None, false) {
                 let cx = &Ctx::new(v, None);
                 if !store::on_backend(cx) {
-                    let team = store::vault_protected(cx);
+                    let team = store::vault_protected(cx)?;
                     if team.is_empty() {
                         println!(
                             "protected for everyone using vault {}: none (`pazz env protect <env> --team`)",
@@ -83,16 +83,21 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
                         );
                     }
                 }
-                let mut seen: Vec<&str> = Vec::new();
-                let all = store::all_secrets(cx, "");
-                for p in &all {
-                    if let Some(e) = pazz_core::env_of(p)
-                        && !seen.contains(&e)
-                    {
-                        seen.push(e);
+                // the protected lists above still matter when the vault's entries can't be listed
+                match store::all_secrets(cx, "") {
+                    Ok(all) => {
+                        let mut seen: Vec<&str> = Vec::new();
+                        for p in &all {
+                            if let Some(e) = pazz_core::env_of(p)
+                                && !seen.contains(&e)
+                            {
+                                seen.push(e);
+                            }
+                        }
+                        println!("in vault {}: {}", cx.vault.name, seen.join(", "));
                     }
+                    Err(e) => println!("in vault {}: can't list ({e:#})", cx.vault.name),
                 }
-                println!("in vault {}: {}", cx.vault.name, seen.join(", "));
             }
             return Ok(());
         }
@@ -112,7 +117,7 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
         EnvCmd::Protect { env, team: true } => {
             pazz_core::check_env(&env)?;
             let cx = &team_vault()?;
-            let mut list = store::vault_protected(cx);
+            let mut list = store::vault_protected(cx)?;
             if !list.contains(&env) {
                 list.push(env.clone());
             }
@@ -126,7 +131,7 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
         }
         EnvCmd::Unprotect { env, team: true } => {
             let cx = &team_vault()?;
-            let mut list = store::vault_protected(cx);
+            let mut list = store::vault_protected(cx)?;
             list.retain(|e| *e != env);
             store::set_vault_protected(&cx.age, &list)?;
             store::commit(&cx.age, &format!("unprotect {env} for everyone"));
@@ -138,7 +143,7 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
         }
         EnvCmd::Protect { env, .. } => {
             pazz_core::check_env(&env)?;
-            let mut list = envs::protected(&cfg, None);
+            let mut list = envs::protected(&cfg, None)?;
             if !list.contains(&env) {
                 list.push(env);
             }
@@ -148,14 +153,14 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             // the vault resolved here also adds its own list below
             let cx = vault::resolve(None, false).ok().map(|v| Ctx::new(v, None));
             if let Some(cx) = &cx
-                && store::vault_protected(cx).contains(&env)
+                && store::vault_protected(cx)?.contains(&env)
             {
                 bail!(
                     "{env} is protected for everyone using vault {} (its .pazz-protected); `pazz env unprotect {env} --team` changes that, and teammates review it",
                     cx.vault.name
                 );
             }
-            let mut list = envs::protected(&cfg, cx.as_ref());
+            let mut list = envs::protected(&cfg, cx.as_ref())?;
             list.retain(|e| *e != env);
             cfg.protected_envs = Some(list);
         }
@@ -843,7 +848,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
         )));
     }
     let mut disk = std::collections::BTreeMap::new();
-    for p in store::disk_entries(cx, "") {
+    for p in store::disk_entries(cx, "")? {
         let h = store::entry_hash_on_disk(&cx.age, &p).map_err(restore)?;
         disk.insert(p, h);
     }
@@ -1030,18 +1035,19 @@ pub fn resign(cx: &Ctx, yes: bool) -> Result<()> {
     // resign vouches for whatever is on disk: show exactly what that adds
     let problems = pazz_store_age::manifest::load_for_reseal(&cx.age)
         .map(|m| pazz_store_age::manifest::audit(&cx.age, &m))
-        .unwrap_or_else(|_| {
-            store::disk_entries(cx, "")
-                .into_iter()
-                .map(|p| format!("{p}: not covered by a valid manifest"))
-                .collect()
-        });
+        .or_else(|_| {
+            store::disk_entries(cx, "").map(|d| {
+                d.into_iter()
+                    .map(|p| format!("{p}: not covered by a valid manifest"))
+                    .collect()
+            })
+        })?;
     for p in &problems {
         println!("  {}", pazz_core::clean(p));
     }
     let q = format!(
         "Sign {} entries of vault {} as they are on disk now?",
-        store::disk_entries(cx, "").len(),
+        store::disk_entries(cx, "")?.len(),
         cx.vault.name
     );
     if !yes && !crate::ops::confirm(&q)? {

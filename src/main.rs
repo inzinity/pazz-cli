@@ -408,7 +408,7 @@ fn run() -> Result<()> {
         Some(Cmd::Find { pattern }) => {
             store::manifest(cx())?;
             let scope = store::scope_prefix();
-            for s in store::all_secrets(cx(), "")
+            for s in store::all_secrets(cx(), "")?
                 .into_iter()
                 .filter(|s| policy::reach(cx().caller, &scope, s))
                 .filter(|s| store::read_meta(cx(), s).matches(s, &pattern))
@@ -455,7 +455,7 @@ fn run() -> Result<()> {
                 .filter(|c| !c.starts_with('@'))
                 .collect::<Vec<_>>()
                 .join("/");
-            for other in store::all_secrets(cx(), "").into_iter().filter(|o| {
+            for other in store::all_secrets(cx(), "")?.into_iter().filter(|o| {
                 *o != p
                     && o.ends_with(&format!("/{leaf}"))
                     && o.split('/')

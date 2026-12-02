@@ -23,7 +23,7 @@ pub struct Opts {
 
 /// git in a directory pazz doesn't trust, while every value is decrypted in memory: a repo's own
 /// config could otherwise run commands (`core.fsmonitor` runs on `ls-files` and `diff`).
-fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let o = Command::new("git")
         .args([
             "-c",

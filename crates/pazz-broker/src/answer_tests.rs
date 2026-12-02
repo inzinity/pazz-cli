@@ -136,8 +136,8 @@ impl Vault for FakeVault {
             })
             .collect())
     }
-    fn exists(&self, path: &str) -> bool {
-        self.entries.lock().unwrap().contains_key(path)
+    fn exists(&self, path: &str) -> Result<bool> {
+        Ok(self.entries.lock().unwrap().contains_key(path))
     }
     fn write(&self, path: &str, value: &str, _: &[String], _: Option<String>, _: &str) -> Result<()> {
         self.entries.lock().unwrap().insert(path.into(), value.into());

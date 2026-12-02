@@ -602,7 +602,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "ls" => Ok(Resp {
             ok: true,
-            names: listed(cx, &scope),
+            names: listed(cx, &scope)?,
             ..Default::default()
         }),
         // what this session may use, and what exists here that it may not
@@ -619,7 +619,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                 };
                 names.push(format!("allowed  {e}{note}"));
             }
-            let present: std::collections::BTreeSet<String> = listed(cx, &scope)
+            let present: std::collections::BTreeSet<String> = listed(cx, &scope)?
                 .iter()
                 .filter_map(|p| pazz_core::env_of(p).map(String::from))
                 .collect();
@@ -634,7 +634,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "find" => Ok(Resp {
             ok: true,
-            names: listed(cx, &scope)
+            names: listed(cx, &scope)?
                 .into_iter()
                 .filter(|s| read_meta(cx, s).matches(s, &req.name))
                 .map(|s| format!("{}{}", pazz_core::clean(&s), read_meta(cx, &s).describe()))
@@ -645,7 +645,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             let p = existing(cx, &scope, &req.name)?;
             let leaf = p.rsplit('/').next().unwrap_or(&p).to_string();
             let mut names = vec![format!("{}{}", pazz_core::clean(&p), read_meta(cx, &p).describe())];
-            for o in listed(cx, &scope) {
+            for o in listed(cx, &scope)? {
                 if o != p && o.ends_with(&format!("/{leaf}")) && strip_env(&o) == strip_env(&p) {
                     names.push(format!("  also: {}", pazz_core::clean(&o)));
                 }
@@ -660,7 +660,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             let t = target(cx.env(), &scope, &req.name)?;
             pazz_core::envs::check_shared_write(&t, &protected, || cx.guarded().names())
                 .map_err(|e| Code::Refused.on(e))?;
-            if cx.exists(&t) && !req.force {
+            if cx.exists(&t)? && !req.force {
                 refuse!(
                     Exists,
                     "{} exists (use -f to ask for a new value)",
@@ -707,7 +707,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             let granted = dialog(cx, || {
                 policy
                     .host
-                    .request_grants(&project_of(&cwd), &req.argv, req.description.as_deref())
+                    .request_grants(&project_of(root), &req.argv, req.description.as_deref())
             });
             let msg = granted.inspect_err(|e| quiet_after(policy, e))?;
             Ok(Resp {
@@ -720,7 +720,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             let t = target(cx.env(), &scope, &req.name)?;
             pazz_core::envs::check_shared_write(&t, &protected, || cx.guarded().names())
                 .map_err(|e| Code::Refused.on(e))?;
-            if cx.exists(&t) && !req.force {
+            if cx.exists(&t)? && !req.force {
                 refuse!(Exists, "{} exists (use -f to overwrite)", pazz_core::clean(&t));
             }
             let value = if req.op == "generate" {
@@ -793,20 +793,15 @@ fn check_version(req: &Req) -> Result<()> {
 
 /// Entries under `prefix`. A store that can't be listed lists nothing: whoever must know, such as
 /// a release, reads the store itself and fails.
-fn listed(cx: &impl Vault, prefix: &str) -> Vec<String> {
-    match cx.guarded().names() {
-        Ok(v) => v
-            .into_iter()
-            .filter(|p| prefix.is_empty() || p.starts_with(&format!("{prefix}/")))
-            .collect(),
-        Err(e) => {
-            eprintln!("[pazz broker] {e:#}");
-            Vec::new()
-        }
-    }
+fn listed(cx: &impl Vault, prefix: &str) -> Result<Vec<String>> {
+    Ok(cx
+        .guarded()
+        .names()?
+        .into_iter()
+        .filter(|p| prefix.is_empty() || p.starts_with(&format!("{prefix}/")))
+        .collect())
 }
 
-/// A value, or none for an entry the store lists but holds nothing readable.
 fn value(cx: &impl Vault, path: &str) -> Result<Option<Zeroizing<String>>> {
     let v = cx.guarded().text(path)?;
     if v.is_none() {
@@ -874,7 +869,7 @@ fn answer_fixed<H: Host>(cx: &H::Vault, who: &str, req: &Req, folder: &str, poli
         }),
         "ls" => Ok(Resp {
             ok: true,
-            names: listed(cx, folder)
+            names: listed(cx, folder)?
                 .into_iter()
                 .filter(|s| !s[folder.len() + 1..].contains('/'))
                 .collect(),
@@ -1049,12 +1044,12 @@ fn target(env: Option<&str>, scope: &str, name: &str) -> Result<String> {
 /// An existing entry: the selected environment's first, then the shared one.
 fn existing(cx: &impl Vault, scope: &str, name: &str) -> Result<String> {
     let t = target(cx.env(), scope, name)?;
-    if cx.exists(&t) {
+    if cx.exists(&t)? {
         return Ok(t);
     }
     if cx.env().is_some() {
         let shared = target(None, scope, name)?;
-        if cx.exists(&shared) {
+        if cx.exists(&shared)? {
             return Ok(shared);
         }
     }
@@ -1196,7 +1191,7 @@ fn approved_write<H: Host>(cx: &H::Vault, policy: &Policy<H>, who: &str, env: &s
 /// would override `DATABASE_URL`, and a new `@prod` entry the shared or parent value prod used
 /// until then. Checked before the dialog and again after: other requests run while it is open.
 fn still_free(cx: &impl Vault, scope: &str, name: &str, path: &str) -> Result<()> {
-    if cx.exists(path) || cx.guarded().taken(path)? {
+    if cx.exists(path)? || cx.guarded().taken(path)? {
         refuse!(Exists, "{} exists; nothing replaced", pazz_core::clean(path));
     }
     let (sub, leaf) = name.trim_end_matches('/').rsplit_once('/').unwrap_or(("", name));

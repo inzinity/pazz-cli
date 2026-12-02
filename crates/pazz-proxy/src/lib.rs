@@ -315,6 +315,34 @@ mod tests {
         // nor is the value, placed anywhere, beside someone else's credentials
         let theirs = head("PUT /K/repos/them/r/contents/tok HTTP/1.1\r\nAuthorization: Bearer ghp_theirs\r\n\r\n");
         assert!(rewrite(&theirs, "tok", "sk", "h").is_err());
+        // nor beside them in Authorization: Basic's free slot, or after the token
+        for theirs in [
+            format!(
+                "PUT /K/x/tok HTTP/1.1\r\nAuthorization: Basic {}\r\n\r\n",
+                STANDARD.encode("tok:ghp_theirs")
+            ),
+            format!(
+                "PUT /K/x/tok HTTP/1.1\r\nAuthorization: Basic {}\r\n\r\n",
+                STANDARD.encode("tok ghp:x")
+            ),
+            "PUT /K/x HTTP/1.1\r\nAuthorization: Bearer tok ghp_theirs\r\n\r\n".into(),
+        ] {
+            assert!(rewrite(&head(&theirs), "tok", "sk", "h").is_err(), "{theirs}");
+        }
+        // the token whole, however it is carried
+        for ours in [
+            format!(
+                "GET /K HTTP/1.1\r\nAuthorization: Basic {}\r\n\r\n",
+                STANDARD.encode("x-access-token:tok")
+            ),
+            "GET /K HTTP/1.1\r\nAuthorization: token tok\r\n\r\n".into(),
+            "GET /K HTTP/1.1\r\nAuthorization: Token token=\"tok\"\r\n\r\n".into(),
+            // a second, public key beside it, as Supabase sends
+            "GET /K HTTP/1.1\r\nAuthorization: Bearer tok\r\napikey: anon-public\r\n\r\n".into(),
+            "GET /K/v1?key=tok&page_token=next HTTP/1.1\r\n\r\n".into(),
+        ] {
+            assert!(rewrite(&head(&ours), "tok", "sk", "h").is_ok(), "{ours}");
+        }
     }
 
     #[test]

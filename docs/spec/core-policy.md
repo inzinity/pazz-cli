@@ -110,8 +110,8 @@ The command table is the source of truth. Each row gives a `Gate` (`None`, `Huma
 | Offered through a broker | `run` (`env`), `ls` (`ls`), `needs` (`names`) | None | ✔ | ✔ | ✔ |
 | | `env ls` (`envs`), `find`, `info`, `generate`, `insert`, `request`, `tag`, `rm`, `request-access` (`access`) | None | ✔ | ✔ | ✘ |
 | | `import`, `set`, `unset`, `settings` (client-side) | None | ✔ | ✔ | — |
-| Direct only | `generate -i`, `tag --remove`, `tag --expires`, `tag --exposed`, `rm -r`, `mv`, `cp`, `sync`, `status`, `which`, `lock`, `vault ls`, `trust verify`, `trust fingerprint`, `agent-docs`, `completions`, help/version | None | ✔ | ✘ | ✘ |
-| Not refused, hook-blocked | `unlock`, `doctor`, `git`, `history`, `log`, `scope ls`, `allow ls`, `autosync status`, `deploy ls`, `deploy serve`, `deploy run`, `relay`, `hook`, `__agent` | None | not refused (OQ4) | ✘ | ✘ |
+| Direct only | `generate -i`, `tag --remove`, `tag --expires`, `tag --exposed`, `mv`, `cp`, `sync`, `status`, `which`, `lock`, `vault ls`, `trust verify`, `trust fingerprint`, `agent-docs`, `completions`, help/version | None | ✔ | ✘ | ✘ |
+| Not refused, hook-blocked | `rm -r` (refused to agents in `ops::rm`), `unlock`, `doctor`, `git`, `history`, `log`, `scope ls`, `allow ls`, `autosync status`, `deploy ls`, `deploy serve`, `deploy run`, `relay`, `hook`, `__agent` | None | not refused (OQ4) | ✘ | ✘ |
 | Values | `show`, `edit`, `run --no-mask` | Reveal | ✘ | ✘ (client-side, RT10) | ✘ |
 | Access rules, trust, sessions | `init`, `bind`, `unbind`, `scope set/unset`, `env set/unset/protect/unprotect`, `vault add/pin/rm`, `trust`, `trust resign`, `trust window`, `sync --prefer`, `history --restore`, `push github`, `scan`, `autosync on/off`, `allow host/tls-compat/local-ports/rm`, `deploy add/rm`, `deploy serve --allow-expired`, `broker`, `container`, `claude`, `codex`, `set --force`, `tag --host`, `tag --reach` | Human | ✘ | ✘ | ✘ |
 
@@ -151,7 +151,7 @@ Outside the table, by caller: `--vault` other than bound needs a terminal and a 
 
 ## 5. Rules (normative)
 
-1. R-ID: Caller class is decided once per command or broker (`ctx::caller`, `Policy::caller`); where a broker is in the path it comes from kernel facts (uid, pid ancestry, sandbox state, transport) and how the broker was started. Env markers MAY only narrow what a direct caller may do. *Known gap:* a plain agent is known only by its markers, so it can drop to Human by unsetting them (OQ1, threat-model Q4).
+1. R-ID: Caller class is decided once per command or broker (`ctx::caller`, `Policy::caller`); where a broker is in the path it comes from kernel facts (uid, pid ancestry, sandbox state, transport) and how the broker was started. Env markers MAY only narrow what a direct caller may do; the one exception is `PAZZ_BROKER`, which makes `pazz claude` and `pazz codex` start the agent without a sandbox of their own and without refusing sandbox flags, because the broker's outer boundary (a container, another account, another sandbox) is what holds there and a plain agent gains nothing by setting it. *Known gap:* a plain agent is known only by its markers, so it can drop to Human by unsetting them (OQ1, threat-model Q4).
 2. R-VAL: No op except `run` carries a value to an agent-class caller; `run` carries values only into the command's environment (or a placeholder for tagged entries where an injector supports it). Holds; masking is accident-only (RT10).
 3. R-SCOPE: Scope comes from user config + canonical cwd. A whole-vault scope (`""`) MUST NOT be served to any agent-class caller. Holds for brokered callers (`session::check_scope`, `pazz_broker::answer`). *Known gap:* a plain agent in a directory whose scope is `""` reaches and lists the whole vault (`reach`, `may_list`; OQ1, OQ3).
 4. R-REACH: One reach rule per caller class, in `pazz_core::policy` (`reach`, `may_list`, `floor`). The broker enforces the brokered rule by construction (relative names, scope-prefixed lists, `floor`) rather than by calling `reach`.
@@ -195,6 +195,8 @@ Still open:
 | RT13 | Store plugins supply policy inputs: host tags (where a value goes; checked to be host names) and `private_paths`/`private_env` (only add denies). Helpers are pinned by sha256 (PR #59) | `Guarded::meta`, `pazz_store_helper::private`, `launch::private_paths` | local pin of backend host tags (threat-model Q3) |
 | RT16 | Env selection split: direct uses the directory default; broker ignores it; launcher forwards it via `PAZZ_ENV` | `pazz_core::envs::select`, `pazz_broker::answer`, `launch::run` | one source rule per caller class |
 | RT19 | Default allowed envs come from env names anywhere in the vault, not the project's scope | `pazz_core::session::allowed_envs` (`names` = `store::all_secrets(cx, "")` in `session::allowed_envs`) | scope-limited |
+| RT22 | The broker decides approval, the quiet period, held/withheld entries and what may change in an opened protected environment (a list of forbidden ops) itself, not in `pazz-core`; a new broker op is allowed in an opened environment by default | `pazz_broker::approve`, `approved_write`, `still_free`, `answer` | decision functions in `pazz-core`; an allow-list of ops for opened environments |
+| RT23 | Every write (insert, generate, request, rm, tag) is implemented twice, for direct callers and for brokered ones, each with its own checks; about ten `is_agent()` checks in `ops` sit outside the command table | `src/ops.rs`, `pazz_broker::answer` | one function per write in `pazz-core`, called by both |
 
 ## Open questions
 

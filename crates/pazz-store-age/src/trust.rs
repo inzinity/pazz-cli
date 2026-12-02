@@ -223,10 +223,13 @@ pub fn pin_matches(g: &AgeGit) -> bool {
 
 /// The vault's protected environments: what was last trusted here and what is on disk now. A change
 /// from the remote that drops one counts only once someone has reviewed it with `pazz trust`.
-pub fn vault_protected(g: &AgeGit) -> Vec<String> {
-    let disk = read_capped(g, &store_dir(g).join(PROTECTED), TRUST_CAP)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
+/// A list that exists but can't be read is an error: read as empty, it would open them all.
+pub fn vault_protected(g: &AgeGit) -> Result<Vec<String>> {
+    let file = store_dir(g).join(PROTECTED);
+    let disk = match fs::symlink_metadata(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        _ => String::from_utf8_lossy(&read_capped(g, &file, TRUST_CAP)?).into_owned(),
+    };
     let pinned = read_pin(g)
         .and_then(|p| p.files.get(PROTECTED).cloned())
         .unwrap_or_default();
@@ -236,7 +239,7 @@ pub fn vault_protected(g: &AgeGit) -> Vec<String> {
             out.push(l.to_string());
         }
     }
-    out
+    Ok(out)
 }
 
 /// Writes the vault's protected list and trusts it: the change is yours, and teammates review it

@@ -896,6 +896,31 @@ fn neither_agent_can_change_what_git_runs() {
 }
 
 #[test]
+fn neither_agent_can_change_its_project_config() {
+    let e = seeded();
+    let app = e.dir("proj/app").canonicalize().unwrap();
+    let paths = [".claude", ".mcp.json", ".codex"].map(|p| app.join(p));
+    let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
+    assert!(launch(&e, &bin, &["claude"]).ok);
+    let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
+    let deny_write = s["sandbox"]["filesystem"]["denyWrite"].to_string();
+    let deny_tools = s["permissions"]["deny"].to_string();
+    for p in &paths {
+        assert!(deny_write.contains(&format!("\"{}\"", p.display())), "{deny_write}");
+        assert!(
+            deny_tools.contains(&format!("Edit(/{}/**)", p.display())),
+            "{deny_tools}"
+        );
+    }
+    let (bin, out) = fake(&e, "codex", "");
+    assert!(launch(&e, &bin, &["codex"]).ok);
+    let args = read(out.join("args"));
+    for p in &paths {
+        assert!(args.contains(&format!("\"{}\"=\"read\"", p.display())), "{args}");
+    }
+}
+
+#[test]
 fn a_session_that_unlocked_the_vault_locks_it_again() {
     let e = seeded();
     e.ok(&["lock"], None);
@@ -1778,6 +1803,29 @@ exit 0"#,
     );
     // approved in a dialog: the default lifetime, never permanent
     assert_eq!(list.matches("until ").count(), 2, "{list}");
+}
+
+#[test]
+fn access_asked_from_a_subdirectory_is_kept_for_the_project() {
+    let e = seeded();
+    fs::create_dir_all(e.dir("proj/app/web")).unwrap();
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        r#"cd web && pazz request-access host api.github.com > $OUT/ok 2>&1; exit 0"#,
+    );
+    let dbin = dialog_saying(&e, "Allow for this project");
+    let path = format!("{}:{}:{}", bin.display(), dbin, std::env::var("PATH").unwrap());
+    let o = e.raw_env(
+        &e.dir("proj/app"),
+        &["claude"],
+        None,
+        &[("PATH", &path), ("DISPLAY", ":0")],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(read(out.join("ok")).contains("allowed for this project"));
+    let list = e.ok(&["allow", "ls"], None);
+    assert!(list.contains("reach api.github.com") && !list.contains("web"), "{list}");
 }
 
 #[test]

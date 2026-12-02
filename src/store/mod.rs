@@ -70,21 +70,20 @@ pub fn on_backend(cx: &Ctx) -> bool {
     cx.vault.backend.is_some()
 }
 
-pub fn exists(cx: &Ctx, path: &str) -> bool {
+pub fn exists(cx: &Ctx, path: &str) -> Result<bool> {
     if on_backend(cx) {
-        return guarded(cx).names().is_ok_and(|p| p.iter().any(|x| x == path));
+        return Ok(guarded(cx).names()?.iter().any(|x| x == path));
     }
-    pazz_store_age::exists(&cx.age, path)
+    Ok(pazz_store_age::exists(&cx.age, path))
 }
 
-pub fn is_dir(cx: &Ctx, path: &str) -> bool {
+pub fn is_dir(cx: &Ctx, path: &str) -> Result<bool> {
     if on_backend(cx) {
         let d = format!("{path}/");
-        return guarded(cx)
-            .names()
-            .is_ok_and(|p| path.is_empty() || p.iter().any(|x| x.starts_with(&d)));
+        let names = guarded(cx).names()?;
+        return Ok(path.is_empty() || names.iter().any(|x| x.starts_with(&d)));
     }
-    store_dir(cx).join(path).is_dir()
+    Ok(store_dir(cx).join(path).is_dir())
 }
 
 pub fn write(cx: &Ctx, path: &str, plaintext: &[u8]) -> Result<()> {
@@ -102,17 +101,19 @@ pub fn remove_dir(cx: &Ctx, prefix: &str) -> Result<()> {
         bail!("refusing to remove the whole vault");
     }
     if on_backend(cx) {
-        for p in all_secrets(cx, prefix) {
+        for p in all_secrets(cx, prefix)? {
             guarded(cx).delete(&p)?;
         }
         return Ok(());
     }
     // the folder may hold its own recipient list: removing it is your change, not a stranger's
     let trusted = pin_matches(cx);
-    pazz_store_age::remove_many(&cx.age, &all_secrets(cx, prefix))?;
+    pazz_store_age::remove_many(&cx.age, &all_secrets(cx, prefix)?)?;
     let dir = store_dir(cx).join(prefix);
     pazz_store_age::reject_symlinks(&cx.age, &dir)?;
-    let _ = fs::remove_dir_all(dir);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).with_context(|| format!("could not remove {}", dir.display()))?;
+    }
     if trusted {
         trust_and_reseal(&cx.age)?;
     }
@@ -223,11 +224,11 @@ impl Keys for VaultKeys {
 }
 
 /// Secret files on disk under `prefix`, trusted or not.
-pub fn disk_entries(cx: &Ctx, prefix: &str) -> Vec<String> {
+pub fn disk_entries(cx: &Ctx, prefix: &str) -> Result<Vec<String>> {
     if on_backend(cx) {
         return all_secrets(cx, prefix);
     }
-    pazz_store_age::disk_entries(&cx.age, prefix)
+    Ok(pazz_store_age::disk_entries(&cx.age, prefix))
 }
 
 /// The current, verified manifest. A vault in another store has none: the store vouches for its
@@ -255,9 +256,9 @@ pub fn check_pin(cx: &Ctx) -> Result<()> {
 }
 
 /// The vault's protected environments; a vault in another store has none of its own.
-pub fn vault_protected(cx: &Ctx) -> Vec<String> {
+pub fn vault_protected(cx: &Ctx) -> Result<Vec<String>> {
     if on_backend(cx) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     pazz_store_age::vault_protected(&cx.age)
 }
@@ -274,7 +275,7 @@ pub fn set_folder_recipients(cx: &Ctx, folder: &str, text: &str) -> Result<()> {
     {
         crypto::parse_recipient(l)?;
     }
-    let secrets = all_secrets(cx, folder);
+    let secrets = all_secrets(cx, folder)?;
     let plain: Vec<_> = secrets.iter().map(|s| read(cx, s)).collect::<Result<_>>()?;
     let dir = store_dir(cx).join(folder);
     let (members, deploys) = pazz_store_age::parse_recipients(text);
@@ -303,23 +304,15 @@ pub fn refuse(cx: &Ctx, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Entries under `prefix` that the signed manifest vouches for and that exist on disk.
-pub fn all_secrets(cx: &Ctx, prefix: &str) -> Vec<String> {
+/// Entries under `prefix` that the signed manifest vouches for and that exist on disk. A store
+/// that can't be listed, or a git vault that can't be verified, is an error, never an empty vault.
+pub fn all_secrets(cx: &Ctx, prefix: &str) -> Result<Vec<String>> {
     let under = |p: &str| prefix.is_empty() || p.starts_with(&format!("{prefix}/"));
-    match guarded(cx).names() {
-        Ok(v) => v.into_iter().filter(|p| under(p)).collect(),
-        // a git vault that can't be verified lists nothing; whoever needs to know loads the manifest
-        Err(e) => {
-            if on_backend(cx) {
-                eprintln!("[pazz] {e:#}");
-            }
-            Vec::new()
-        }
-    }
+    Ok(guarded(cx).names()?.into_iter().filter(|p| under(p)).collect())
 }
 
-pub fn print_tree(cx: &Ctx, prefix: &str) {
-    let secrets = all_secrets(cx, prefix);
+pub fn print_tree(cx: &Ctx, prefix: &str) -> Result<()> {
+    let secrets = all_secrets(cx, prefix)?;
     println!(
         "{}",
         if prefix.is_empty() {
@@ -331,6 +324,7 @@ pub fn print_tree(cx: &Ctx, prefix: &str) {
     let strip = if prefix.is_empty() { 0 } else { prefix.len() + 1 };
     let rels: Vec<&str> = secrets.iter().map(|s| &s[strip.min(s.len())..]).collect();
     tree(&rels, "");
+    Ok(())
 }
 
 fn tree(paths: &[&str], indent: &str) {

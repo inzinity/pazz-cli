@@ -1,0 +1,58 @@
+[package]
+name = "pazz-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pazz-pg = { path = "../crates/pazz-pg", features = ["fuzzing"] }
+pazz-proxy = { path = "../crates/pazz-proxy", features = ["fuzzing"] }
+
+# its own workspace, so the main one never builds libFuzzer
+[workspace]
+
+[[bin]]
+name = "parse_head"
+path = "fuzz_targets/parse_head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "copy_body"
+path = "fuzz_targets/copy_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "respond"
+path = "fuzz_targets/respond.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "echo_mask"
+path = "fuzz_targets/echo_mask.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pg_startup"
+path = "fuzz_targets/pg_startup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pg_read_msg"
+path = "fuzz_targets/pg_read_msg.rs"
+test = false
+doc = false
+bench = false

@@ -80,6 +80,18 @@ Add tests to the file that matches the area you changed:
 | The vault format: signing key, manifest signature, trust digest; reading a vault made by the previous release | unit tests in `crates/pazz-store-age` against `tests/vectors/`; `tests/rollback.rs` and `tests/deploy.rs` against `tests/fixtures/format1/` |
 | Compatibility with the reference `age` tool | `tests/interop.rs` |
 
+### Fuzzing
+
+The hand-written parsers that read untrusted bytes (the HTTP placeholder's request head, request body framing and response masking, and the Postgres startup and message reads) have [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets in `fuzz/`, a crate outside the workspace. They need nightly Rust:
+
+```sh
+cargo install cargo-fuzz
+cargo +nightly fuzz list
+cargo +nightly fuzz run parse_head -- -max_total_time=60
+```
+
+Run the matching target after changing one of those parsers. A crash found this way gets fixed with a unit test next to the parser that reproduces it. The targets reach the private parsers through each crate's `fuzzing` feature, which nothing else enables.
+
 ## Guidelines
 
 - **Security-relevant changes come with a test that fails without them.** That covers anything touching crypto, the manifest, sync, the agent or broker sockets, path handling, or the agent guards.

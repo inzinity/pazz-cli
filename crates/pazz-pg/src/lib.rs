@@ -6,8 +6,10 @@
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use hmac::{Hmac, KeyInit, Mac};
 use pazz_core::Placeholder;
 use pazz_proxy::{Owner, Pool, Registry, Relay};
+use pbkdf2::pbkdf2_hmac_array;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -16,6 +18,20 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+
+#[cfg(feature = "fuzzing")]
+pub mod fuzz_api {
+    //! The hand-written parsers, reachable from the fuzz targets in `fuzz/` and nothing else.
+    use anyhow::Result;
+
+    pub fn client_startup(data: &[u8]) -> Result<Vec<(String, String)>> {
+        super::client_startup(&mut &data[..], &mut std::io::sink())
+    }
+
+    pub fn read_msg(data: &[u8]) -> Result<(u8, Vec<u8>)> {
+        super::read_msg(&mut &data[..])
+    }
+}
 
 const SSL_REQUEST: u32 = 80877103;
 const GSS_REQUEST: u32 = 80877104;
@@ -191,18 +207,16 @@ fn cstrings(b: &[u8]) -> Vec<String> {
 }
 
 /// The client's startup parameters, after declining TLS (the link to `pazz run` is local).
-#[cfg(unix)]
-fn client_startup(mut c: &UnixStream, deadline: Instant) -> Result<Vec<(String, String)>> {
-    let mut r = Deadline(c, deadline);
+fn client_startup(r: &mut impl Read, w: &mut impl Write) -> Result<Vec<(String, String)>> {
     loop {
-        let len = read_u32(&mut r)? as usize;
+        let len = read_u32(r)? as usize;
         if !(8..=10_000).contains(&len) {
             bail!("bad startup message");
         }
-        let body = read_n(&mut r, len - 4)?;
+        let body = read_n(r, len - 4)?;
         let code = u32::from_be_bytes(body[..4].try_into().unwrap());
         match code {
-            SSL_REQUEST | GSS_REQUEST => c.write_all(b"N")?,
+            SSL_REQUEST | GSS_REQUEST => w.write_all(b"N")?,
             PROTOCOL_3 => {
                 let s = cstrings(&body[4..]);
                 return Ok(s
@@ -332,33 +346,9 @@ fn upstream(u: &Url) -> Result<Box<dyn Stream>> {
 }
 
 fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut k = [0u8; 64];
-    if key.len() > 64 {
-        k[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let pad = |b: u8| k.iter().map(|x| x ^ b).collect::<Vec<u8>>();
-    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(data).finalize();
-    Sha256::new()
-        .chain_update(pad(0x5c))
-        .chain_update(inner)
-        .finalize()
-        .into()
-}
-
-fn pbkdf2(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
-    let mut s = salt.to_vec();
-    s.extend_from_slice(&1u32.to_be_bytes());
-    let mut u = hmac(password, &s);
-    let mut out = u;
-    for _ in 1..iterations {
-        u = hmac(password, &u);
-        for (o, x) in out.iter_mut().zip(u) {
-            *o ^= x;
-        }
-    }
-    out
+    let mut m = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes any key length");
+    m.update(data);
+    m.finalize().into_bytes().into()
 }
 
 /// SCRAM-SHA-256 (RFC 7677): the client's final message for this server-first, and the server
@@ -380,7 +370,7 @@ fn scram_final(password: &str, client_first_bare: &str, server_first: &str, nonc
     if !(4096..=1_000_000).contains(&iterations) {
         bail!("the server asks for {iterations} SCRAM iterations; pazz needs 4096 to 1000000");
     }
-    let salted = pbkdf2(password.as_bytes(), &salt, iterations);
+    let salted = pbkdf2_hmac_array::<Sha256, 32>(password.as_bytes(), &salt, iterations);
     let client_key = hmac(&salted, b"Client Key");
     let stored = Sha256::digest(client_key);
     let without_proof = format!("c=biws,r={r}");
@@ -483,7 +473,7 @@ fn login(up: &mut dyn Stream, u: &Url, params: &[(String, String)]) -> Result<()
 #[cfg(unix)]
 fn serve(mut c: UnixStream, reg: &Registry, owner: Owner) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let params = client_startup(&c, deadline)?;
+    let params = client_startup(&mut Deadline(&c, deadline), &mut &c)?;
     // the placeholder is the client's password
     c.write_all(&auth(3, &[]))?;
     let (t, b) = read_msg(&mut Deadline(&c, deadline))?;
@@ -567,7 +557,7 @@ mod tests {
             }
         });
         let t = Instant::now();
-        let err = client_startup(&s, t + Duration::from_millis(300)).unwrap_err();
+        let err = client_startup(&mut Deadline(&s, t + Duration::from_millis(300)), &mut &s).unwrap_err();
         assert!(t.elapsed() < Duration::from_secs(1), "{err:#}");
     }
 

@@ -596,6 +596,7 @@ fn handle(v: &Vault, mut conn: Conn, identity: &x25519::Identity, deadline: Syst
     Ok(())
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn cleanup_and_exit(v: &Vault) -> ! {
     #[cfg(unix)]
     let _ = std::fs::remove_file(sock_path(v));

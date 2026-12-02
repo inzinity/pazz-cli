@@ -48,6 +48,9 @@ jobs:
       - run: cargo build --locked
       # building is not running: the binary must start
       - run: target/debug/pazz --version
+      # tests/ is unix-only, so pazz's own targets stop at its binary
+      - run: cargo clippy --locked --workspace --exclude pazz --all-targets -- -D warnings
+      - run: cargo clippy --locked -p pazz --bins -- -D warnings
       # every unit test of every crate; the integration suites in tests/ are unix-only
       - run: cargo test --locked --features fast-kdf --workspace --lib --bins
   deny:

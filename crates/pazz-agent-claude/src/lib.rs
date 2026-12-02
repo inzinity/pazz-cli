@@ -434,7 +434,9 @@ fn new_session_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use pazz_core::agent::Held;
+    #[cfg(unix)]
     use zeroize::Zeroizing;
 
     // The settings as `pazz claude` wrote them before this crate existed (golden/), for a fixed plan:
@@ -442,6 +444,7 @@ mod tests {
     const HOOK: &str = "'/usr/local/bin/pazz' hook";
     const DOC: &str = "## Secrets\nUse `pazz run`; \"quoted\" and a \\ backslash.\n";
 
+    #[cfg(unix)]
     fn held(var: &str, hosts: &[&str]) -> Held {
         Held {
             var: var.into(),
@@ -450,6 +453,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn render(held: &[Held], domains: Option<&[String]>, readonly: bool, local: bool, tls: bool) -> Vec<u8> {
         let deny: Vec<PathBuf> = ["/home/u/.pazz-store", "/home/u/.config/pazz", "/tmp/pazz-501"]
             .iter()

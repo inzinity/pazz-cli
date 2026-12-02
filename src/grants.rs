@@ -4,9 +4,7 @@ use crate::cli::{AllowCmd, Lifetime};
 use crate::ops;
 use crate::vault::{self, Config};
 use anyhow::{Result, bail};
-use pazz_core::grants::{
-    self, Grant, Grants, HOST, LOCAL_PORTS, NEVER, TLS_COMPAT, describe, expired, parse, parse_all,
-};
+use pazz_core::grants::{self, Grant, HOST, LOCAL_PORTS, NEVER, TLS_COMPAT, describe, expired, parse, parse_all};
 use pazz_core::{Code, Coded};
 use std::path::{Path, PathBuf};
 
@@ -29,7 +27,8 @@ pub fn load() -> Result<Config> {
     Ok(cfg)
 }
 
-pub fn for_project(cfg: &Config, project: &Path) -> Grants {
+#[cfg(unix)]
+pub fn for_project(cfg: &Config, project: &Path) -> grants::Grants {
     grants::for_project(&cfg.grant, project, vault::expand)
 }
 

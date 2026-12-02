@@ -28,7 +28,7 @@
 > [!NOTE]
 > Pre-1.0 and not yet independently audited: a best effort to reduce risk. Use at your own discretion.
 
-More and more agents do real work with real access: coding agents beside you, and deployed agents in CI, containers and servers that need current credentials to do their job. Developers need the same access to troubleshoot, debug and analyse real data. pazz lets both use secrets without them ending up in chat logs, transcripts or the wrong hands.
+Coding agents now run commands with real access on developers' machines and in CI, often with `.env` files in reach. Developers need the same access to troubleshoot, debug and analyse real data. pazz lets both use secrets without them ending up in chat logs, transcripts or the wrong hands. The same vault can also serve agents you deploy, though in production a cloud secrets manager or workload identity is often the better fit ([deployed agents](docs/deployed-agents.md#when-to-use-something-else)).
 
 pazz follows Anthropic's and OpenAI's published guidance for agents and credentials: sandbox the agent, keep credential files out of its reach, give it the least it needs for no longer than it needs it, and add credentials outside its boundary, on the way out. An [industry review in September 2026](https://riptides.io/blog/ai-coding-agent-sandboxes-compared/) found that in every coding agent's built-in sandbox the credentials still reach the commands the agent runs; pazz's broker and placeholders address that. They protect what pazz holds: other credential files in your home folder (`~/.aws`, `~/.ssh`, CLI logins) stay readable to an agent in Claude Code's sandbox unless you use a deny-by-default sandbox such as nono ([how the pieces fit](docs/sandboxed-agents.md#how-the-pieces-fit)).
 
@@ -59,7 +59,7 @@ pazz is the guardrail between an agent and your credentials. It doesn't replace 
 | Use | Fit | Notes |
 |---|:-:|---|
 | A developer's own machines (macOS, Linux) | yes | Built for this. Sandboxed sessions verified end to end with Claude Code and Codex on macOS; on Linux, Claude Code's sandbox [blocks the broker socket](docs/sandboxed-agents.md#limitations); other sandboxes with nono; dev containers with podman on macOS, Windows through WSL2. |
-| Deployed agents, CI, cloud dev environments | yes | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. |
+| Deployed agents, CI, cloud dev environments | yes | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. Where your platform has a secrets manager or workload identity, [that may fit better](docs/deployed-agents.md#when-to-use-something-else). |
 | Small teams sharing a vault | yes | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
 | Teams on an enterprise secrets store | partly | pazz can front the store for agents: HashiCorp Vault and OpenBao built in, others through a helper. SSO, central policy, audit and offboarding remain the store's. pazz itself has no independent audit yet. |
 | Native Windows (outside WSL2) | partly | The vault, git sync, `run` and `scan` work; no OS sandbox, so `pazz claude` and `pazz codex` run the agent in a [container](docs/dev-containers.md#pazz-claude-and-pazz-codex-on-windows) that mounts only the project. See [compatibility](docs/compatibility.md). |
@@ -151,6 +151,7 @@ flowchart LR
 - **In use:** `pazz run` hands values to one command as environment variables and masks them in its output as it streams.
 - **With agents:** the agent runs in its OS sandbox, which denies it the vault, the key and pazz's config, so a per-session broker is the only way to secrets. It serves one project and its allowed environments, and never returns a value except to `pazz run`'s command. Host-tagged API keys and Postgres URLs reach the sandbox only as placeholders.
 - **In dev containers and deployments:** the same broker, served over the container engine's `exec` pipe or by a sidecar with a read-only machine key for one folder.
+- **What depends on the agent vendors:** the OS sandbox for `pazz claude` and `pazz codex` is the agent's own, configured by pazz; under Claude Code, its own proxy holds host-tagged keys; the tool-call check and prompt guard are agent hooks. The broker, pazz's own placeholder proxy, Postgres placeholders, production protection and the vault are pazz's. Hooks are conveniences: if one doesn't run, the sandbox and broker still hold. Vendor releases can change sandbox settings, so re-check after upgrading an agent ([compatibility](docs/compatibility.md)); nono, a container or a separate OS user give a sandbox that doesn't depend on the agent.
 
 Goals, diagrams and trust boundaries: [docs/architecture.md](docs/architecture.md).
 

@@ -46,6 +46,8 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo build --locked
+      # building is not running: the binary must start
+      - run: target/debug/pazz --version
       # every unit test of every crate; the integration suites in tests/ are unix-only
       - run: cargo test --locked --features fast-kdf --workspace --lib --bins
   deny:

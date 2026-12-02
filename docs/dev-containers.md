@@ -95,7 +95,7 @@ When the container stops, the exec ends, `pazz container` stops, and the vault i
 | Windows, WSL2 | Docker Desktop (WSL2 backend), podman in WSL2 | Supported: install pazz in your WSL distro and keep the project in the WSL filesystem, which is also what VS Code recommends for dev containers. |
 | Cloud dev environments (Codespaces, Gitpod, Coder) | — | Through a deployment: `pazz deploy serve` with a token for a dev folder ([deployed-agents.md](deployed-agents.md)). |
 
-The engine is found automatically (`docker`, then `podman`, the first whose engine answers); set `PAZZ_CONTAINER_ENGINE` to choose one. `pazz container` has to use the engine that runs your dev container, so if you have both, set it to that one. `pazz claude` and `pazz codex` on Windows start their own container and try `podman` first.
+`pazz container` looks for the dev container in every engine that answers (`docker` and `podman`); set `PAZZ_CONTAINER_ENGINE` to look in one only. `pazz claude` and `pazz codex` on Windows start their own container and try `podman` first.
 
 ### Windows
 

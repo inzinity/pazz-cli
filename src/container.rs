@@ -73,8 +73,8 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
         return detach(&o, lock, &log);
     }
     let _relock = Relock(lock.then_some(cx));
-    let engine = pazz_sandbox_container::engine()?;
-    let id = pazz_sandbox_container::find(&engine, &project, o.name.as_deref(), o.wait)?;
+    let engines = pazz_sandbox_container::engines()?;
+    let (engine, id) = pazz_sandbox_container::find(&engines, &project, o.name.as_deref(), o.wait)?;
     let short: String = id.chars().take(12).collect();
     let map = pazz_sandbox_container::project_mounts(&engine, &id, &project)?;
     pazz_broker::trust_path_only(std::slice::from_ref(&project));

@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
+#[cfg(all(feature = "fuzzing", unix))]
+pub mod fuzz_api;
 #[cfg(unix)]
 mod gateway;
 mod http;

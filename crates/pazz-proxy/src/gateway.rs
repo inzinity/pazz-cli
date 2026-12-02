@@ -121,7 +121,7 @@ pub fn serve(mut conn: UnixStream, reg: &Registry, owner: Owner) -> Result<()> {
     respond(&mut tls, &mut conn, &value)
 }
 
-pub(super) fn reply(conn: &mut UnixStream, status: &str, msg: &str) {
+pub(super) fn reply(conn: &mut impl Write, status: &str, msg: &str) {
     let msg = format!("{msg}\r\n");
     let _ = conn.write_all(
         format!(
@@ -134,7 +134,7 @@ pub(super) fn reply(conn: &mut UnixStream, status: &str, msg: &str) {
 
 /// The response, with any echo of the value masked. Chunked bodies are de-chunked first, so chunk
 /// framing can't split an echo past the mask; compressed bodies, which hide it, are refused.
-pub(super) fn respond(tls: &mut impl Read, conn: &mut UnixStream, value: &str) -> Result<()> {
+pub(super) fn respond(tls: &mut impl Read, conn: &mut impl Write, value: &str) -> Result<()> {
     let mut m = EchoMask::new(value);
     let mut buf = [0u8; 16 << 10];
     let mut pending = Vec::new();

@@ -12,6 +12,7 @@
   <a href="#license"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue"></a>
   <a href="docs/compatibility.md"><img alt="Platforms: macOS, Linux, WSL2, Windows (partial)" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20WSL2%20%7C%20Windows%20(partial)-555"></a>
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-orange">
+  <a href="https://scorecard.dev/viewer/?uri=github.com/inzinity/pazz-cli"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/inzinity/pazz-cli/badge"></a>
   <a href="https://github.com/inzinity/pazz-cli/releases"><img alt="Release" src="https://img.shields.io/github/v/release/inzinity/pazz-cli?include_prereleases&sort=semver"></a>
 </p>
 

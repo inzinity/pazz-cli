@@ -11,7 +11,7 @@
 <p align="center">
   <a href="#license"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue"></a>
   <a href="docs/compatibility.md"><img alt="Platforms: macOS, Linux, WSL2, Windows (partial)" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20WSL2%20%7C%20Windows%20(partial)-555"></a>
-  <img alt="Status: pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-orange">
+  <img alt="Status: early pre-release" src="https://img.shields.io/badge/status-early%20pre--release-red">
   <a href="https://github.com/inzinity/pazz-cli/releases"><img alt="Release" src="https://img.shields.io/github/v/release/inzinity/pazz-cli?include_prereleases&sort=semver"></a>
 </p>
 
@@ -25,8 +25,8 @@
   <a href="SECURITY.md">Security</a>
 </p>
 
-> [!NOTE]
-> Pre-1.0 and not yet independently audited: a best effort to reduce risk. Use at your own discretion.
+> [!WARNING]
+> **Early pre-release, not yet independently audited.** pazz is an experimental project shared for feedback. Expect bugs and breaking changes, and don't rely on it to protect production credentials or sensitive data. It is provided as is, without warranty, and the authors accept no liability for data loss or leaked secrets ([No warranty, no liability](#no-warranty-no-liability)). Use it at your own risk.
 
 Coding agents now run commands with real access on developers' machines and in CI, often with `.env` files in reach. Developers need the same access to troubleshoot, debug and analyse real data. pazz lets both use secrets without them ending up in chat logs, transcripts or the wrong hands. The same vault can also serve agents you deploy, though in production a cloud secrets manager or workload identity is often the better fit ([deployed agents](docs/deployed-agents.md#when-to-use-something-else)).
 

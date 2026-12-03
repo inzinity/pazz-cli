@@ -3,7 +3,7 @@
 pazz keeps credentials away from AI agents: agents use secrets without seeing them, on your machine, in dev containers and in deployments. This page is how to report a vulnerability, a one-screen summary of what pazz protects and where it stops, and its known limitations. The full threat model, with every control in detail, is [docs/spec/threat-model.md](docs/spec/threat-model.md).
 
 > [!WARNING]
-> pazz is provided as is, without warranty of any kind, and has not been independently audited ([No warranty, no liability](README.md#no-warranty-no-liability)). Do your own security review before relying on it.
+> pazz is an early pre-release, provided as is, without warranty of any kind, and has not been independently audited ([No warranty, no liability](README.md#no-warranty-no-liability)). Don't use it for production credentials, and do your own security review before relying on it.
 
 ## Reporting
 

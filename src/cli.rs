@@ -283,7 +283,8 @@ pub enum Cmd {
         #[arg(long, hide = true)]
         unattended: bool,
     },
-    /// Keep every git vault synced in the background (launchd on macOS, a systemd timer on Linux)
+    /// Keep every git vault synced in the background (launchd on macOS, a systemd timer on Linux,
+    /// Task Scheduler on Windows)
     Autosync {
         #[command(subcommand)]
         cmd: AutosyncCmd,

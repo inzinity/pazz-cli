@@ -2,7 +2,7 @@
 //! on (this CLI's config, stores and dialogs, as `Cli`), how `pazz broker` starts, and the client
 //! side every brokered command uses when `PAZZ_BROKER` is set.
 use crate::ctx::Ctx;
-use crate::{envs, grants, ops, runner, settings, store, vault};
+use crate::{grants, ops, runner, settings, store, vault};
 use anyhow::Result;
 use pazz_core::Caller;
 #[cfg(unix)]
@@ -112,7 +112,7 @@ pub fn serve(o: Options) -> Result<()> {
     let started = vault::resolve(o.vault.as_deref(), false)
         .ok()
         .map(|v| Ctx::new(v, None));
-    let protected = envs::protected(&vault::load()?, started.as_ref())?;
+    let protected = crate::envs::protected(&vault::load()?, started.as_ref())?;
     if !o.allow_protected.is_empty() && o.confirm == Confirm::Off {
         bail!("--allow-protected needs --confirm: every release of a protected environment is approved");
     }

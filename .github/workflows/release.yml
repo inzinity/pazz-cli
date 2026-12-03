@@ -51,7 +51,10 @@ jobs:
       - if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      # embeds the dependency list in the binary, so scanners (cargo audit bin, Trivy, Syft) can
+      # check a downloaded pazz for vulnerable crates
+      - run: cargo install cargo-auditable --locked --version 0.7.8
+      - run: cargo auditable build --release --locked --target ${{ matrix.target }}
       - name: package
         run: |
           name=pazz-${{ matrix.target }}.tar.gz

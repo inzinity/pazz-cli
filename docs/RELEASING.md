@@ -54,7 +54,9 @@ Commit and push that file in the tap. Users install with `brew install inzinity/
 
 ## Verifying a download
 
-Every archive has a checksum and a build-provenance attestation, which ties it to this repository's release workflow:
+Every archive has a checksum and a build-provenance attestation, which ties it to this repository's release workflow. The binary is built with `cargo auditable`, so `cargo audit bin pazz` (or Trivy, Syft) can list its dependencies and check them against the RustSec advisories.
+
+To check the download itself:
 
 ```sh
 shasum -a 256 -c pazz-aarch64-apple-darwin.tar.gz.sha256

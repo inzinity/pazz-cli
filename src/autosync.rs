@@ -87,10 +87,8 @@ pub fn on(minutes: u64) -> Result<()> {
     let exe = pazz_path()?;
     std::fs::create_dir_all(vault::config_root())?;
     schedule(&exe, minutes)?;
-    eprintln!(
-        "autosync on: every git vault syncs every {minutes} minutes; `pazz autosync status` shows how it's going"
-    );
-    eprintln!("it never resolves conflicts or accepts trust changes; those wait for you to run `pazz sync`");
+    println!("autosync on: every git vault syncs every {minutes} minutes; `pazz autosync status` shows how it's going");
+    println!("it never resolves conflicts or accepts trust changes; those wait for you to run `pazz sync`");
     Ok(())
 }
 
@@ -243,7 +241,7 @@ pub fn off() -> Result<()> {
         let _ = std::fs::remove_file(timer);
         let _ = run("systemctl", &["--user", "daemon-reload"]);
     }
-    eprintln!("autosync off");
+    println!("autosync off");
     Ok(())
 }
 

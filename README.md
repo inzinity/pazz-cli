@@ -164,7 +164,7 @@ Password managers with agent access (1Password, Bitwarden Agent Access) are the 
 pazz is opinionated. These are the rules it is built to:
 
 1. **Agents use secrets, never see them.** Values go to the command that needs them, never into the conversation; host-tagged API keys and Postgres logins not even to that command.
-2. **The core decides, plugins answer.** Who is calling, scope, environments, protection, approvals, what is released and the log are the core's: `pazz-core` holds the rules and `pazz-broker` applies them to every request. Stores, sandboxes, relays and agent adapters only answer narrow questions, and their answers are checked.
+2. **The core decides, plugins answer.** Who is calling, scope, environments, protection, approvals, what is released and the log are the core's: `pazz-core` holds the rules and decides, for direct commands and brokered requests alike; `pazz-broker` applies its decisions to every request. Stores, sandboxes, relays and agent adapters only answer narrow questions, and their answers are checked.
 3. **Fail closed.** A store that fails or answers garbage, a helper that changed, a sandbox that isn't available, an agent too old to mask, a deployment's expired vault state: each stops the operation rather than guess.
 4. **Convenient by default.** `pazz claude` needs no setup per project. Unprotected environments such as dev and test are open to agents without prompts; a protected one such as prod opens only for one session you start, with each release approved.
 5. **Build on what exists.** The agent's own OS sandbox, the secrets store you already run, plain age and git.

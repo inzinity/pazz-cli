@@ -95,7 +95,7 @@ What each broker serves is the policy table's ([core-policy.md](core-policy.md),
 
 `names` lines other than variables, store paths and `stored <path>` are for a person and may change within v1. The sidecar serves exactly one folder: `env`, `names` and `ls` take no `env`, and `ls` lists the folder's direct entries.
 
-`info`, `tag` and `rm` find an entry in the selected environment first, then among the shared values. `request`, `generate` and `insert` write to `<scope>[/@<env>]/<name>`, after the name passes `pazz_core::check_name`. `request`, `generate`, `insert` and `rm` refuse a shared entry that a protected environment would inherit (`pazz_core::envs::check_shared_write`). `tag` cannot set hosts, reach, expiry or exposure: those are a person's.
+`info`, `tag` and `rm` find an entry in the selected environment first, then among the shared values. `request`, `generate` and `insert` write to `<scope>[/@<env>]/<name>`, after the name passes `pazz_core::check_name`. `request`, `generate`, `insert` and `rm` refuse a shared entry that a protected environment would inherit (`pazz_core::write::check_shared`); each write is the same function a direct command calls (`pazz_core::write`). `tag` cannot set hosts, reach, expiry or exposure: those are a person's.
 
 Rules every broker enforces (the invariants an auditor checks):
 
@@ -230,15 +230,15 @@ Each request reads the vault afresh; after a dialog it forgets what it read and 
 
 Modes (`pazz_broker::Confirm`): `Off`; `Terminal` (`pazz broker --confirm`, `[y/N]` on `/dev/tty`); `Dialog` (`pazz broker --confirm-dialog`, used by `pazz claude --confirm`; `pazz container --confirm`). Opening a protected environment (`--allow-protected`) turns approval on for `pazz claude` and `pazz container`; `pazz broker --allow-protected` without a confirm mode refuses to start.
 
-An `env` release (`approved`, `approve`):
+An `env` release (`approved`, `pazz_core::approval::Approvals::approve`):
 
 1. `Off`: allowed.
 2. Outside a protected environment, if every store path to release was allowed for the session, allowed without asking. In a protected environment every release is asked, even of shared entries allowed for the session under another environment.
-3. Within 60 s of a "no": `declined` (`check_quiet`).
+3. Within 60 s of a "no": `declined` (`Approvals::check_quiet`).
 4. Asked: in a dialog (`Host::ask_approval`), the secret names (up to 400 characters), environment, scope and the agent-claimed command (first 12 arguments, up to 160 characters, marked "not verified"), all through `pazz_core::dialog_text`; at the terminal the same on one line. Answers: deny, once, or for the session (`a` at the terminal), the last never offered in a protected environment.
 5. Deny or cancel starts the 60 s quiet period; no answer within 5 minutes, in a dialog or at the terminal (`tty_line`), is `no_answer` and starts none.
 
-All of it happens before any value is decrypted. A new entry in an opened protected environment (`approved_write`) is asked every time, never for the session, and its name and the variable it would become must be free before and after the dialog (`still_free`). `request` asks the person for the value itself (`Host::ask_value`); `access` asks for the grant (`Host::request_grants`). Both observe the quiet period, and only a "no" starts it (`quiet_after`): the value dialog closing unanswered after 5 minutes is `no_answer`, and no desktop or an empty value is an error that starts none. Keywords and a description are checked (`bad_request`) before any dialog.
+All of it happens before any value is decrypted. A new entry in an opened protected environment (`Approvals::approve_new`) is asked every time, never for the session, and its name and the variable it would become must be free before and after the dialog (`pazz_core::write::still_free`). Only ops on the allow-list `pazz_core::policy::opened_allows` run in an opened protected environment. `request` asks the person for the value itself (`Host::ask_value`); `access` asks for the grant (`Host::request_grants`). Both observe the quiet period, and only a "no" starts it (`Approvals::quiet_after`): the value dialog closing unanswered after 5 minutes is `no_answer`, and no desktop or an empty value is an error that starts none. Keywords and a description are checked (`bad_request`) before any dialog.
 
 ### 2.4 Issuing placeholders
 

@@ -1,6 +1,6 @@
 //! Who is asking and what they may do: the caller, the command table, protected environments and
 //! reach (docs/spec/core-policy.md). Every path asks here which commands a caller may run; the
-//! broker adds its own per-request decisions (approval, what is held) on top.
+//! broker applies the rest per request: `approval`, `write`, `session`.
 use anyhow::{Result, bail};
 use std::io::IsTerminal;
 
@@ -279,6 +279,19 @@ pub fn check_env(caller: Caller, env: &str, protected: bool, served: Option<(&[S
     }
 }
 
+/// The broker ops a protected environment opened for a broker (`--allow-protected`) may see:
+/// running with it, reading names, and adding new entries the person approves one by one. Nothing
+/// in it is replaced or removed, and an op not listed here, a new one included, is refused there.
+const OPENED: &[&str] = &[
+    "env", "names", "ls", "envs", "find", "info", "access", "insert", "request",
+];
+
+/// Whether broker op `op` may run in an opened protected environment; `force` would replace an
+/// entry.
+pub fn opened_allows(op: &str, force: bool) -> bool {
+    OPENED.contains(&op) && !force
+}
+
 /// How far up from `scope` a run takes values (core-policy §3, RT4): a direct caller from every
 /// level to the vault root, a brokered one from the served scope only unless a person said
 /// `--include-parents`.
@@ -336,6 +349,23 @@ mod tests {
             assert!(by_op(op).is_some(), "{op}");
         }
         assert!(by_op("").is_none() && by_op("show").is_none());
+    }
+
+    #[test]
+    fn an_opened_protected_environment_allows_only_what_is_listed() {
+        for op in [
+            "env", "names", "ls", "envs", "find", "info", "access", "insert", "request",
+        ] {
+            assert!(opened_allows(op, false), "{op}");
+        }
+        for op in ["generate", "tag", "rm", "anything-new"] {
+            assert!(!opened_allows(op, false), "{op}");
+        }
+        assert!(!opened_allows("insert", true) && !opened_allows("request", true));
+        // every op it lets through is one the table offers through a broker
+        for op in OPENED {
+            assert!(by_op(op).is_some(), "{op}");
+        }
     }
 
     #[test]

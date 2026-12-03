@@ -16,7 +16,7 @@ Scope: three reviewers that had not seen the maintainers' own view, each given o
 - `pazz broker --allow-protected` didn't check its names; a grant asked from a subdirectory was kept for the subdirectory.
 - Docs that said more than the code: the core as the only place that decides (the broker decides approvals too; RT22, RT23), Claude Code holding an opened protected environment's tagged keys (it doesn't), nothing process-wide in `ctx`.
 
-Also from this round, separately: fuzz targets for the HTTP and Postgres parsers, and the SCRAM login on the RustCrypto `hmac` and `pbkdf2` crates. Still open: RT22 and RT23, moving the broker's decisions and the duplicated writes into `pazz-core`.
+Also from this round, separately: fuzz targets for the HTTP and Postgres parsers, and the SCRAM login on the RustCrypto `hmac` and `pbkdf2` crates. Then RT22 and RT23: the broker's decisions and the duplicated writes moved into `pazz-core` (`approval`, `write`).
 
 ## 2026-11-30 to 2026-12-01: specs
 

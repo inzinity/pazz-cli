@@ -20,9 +20,11 @@ mod host;
 #[cfg(unix)]
 pub mod peer;
 
-pub use host::{Approval, Host, NO_ANSWER, Vault};
+pub use host::{Host, Vault};
 
 use anyhow::{Context, Result, bail};
+use pazz_core::approval::{Approval, Approvals};
+use pazz_core::write::{self, Opened, Put, Vault as _, Via};
 use pazz_core::{Caller, Code, Coded, Meta, Placeholder, Req, Resp};
 use pazz_proxy::Relay;
 #[cfg(unix)]
@@ -105,12 +107,8 @@ pub struct Policy<H> {
     pub uids: Vec<u32>,
     pub allow: Vec<PathBuf>,
     pub confirm: Confirm,
-    /// Entries (store paths, so environment and scope included) approved "for this session" in the
-    /// dialog; a release of only these needs no new answer.
-    pub approved: std::sync::Mutex<Vec<String>>,
-    /// After a "no" (denied or cancelled; not a dialog left unanswered), no new dialog until then: an agent can't wear the
-    /// person down with repeated prompts.
-    pub quiet_until: std::sync::Mutex<Option<Instant>>,
+    /// What the person allowed for this session, and the quiet period after their last "no".
+    pub approvals: Approvals,
     /// Also release secrets from scopes above the allowed directories (e.g. shared parent credentials).
     pub include_parents: bool,
     /// Environments the agent may ask for; none means shared values only.
@@ -504,8 +502,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         None => None,
     };
     if let Some(e) = &protected_env
-        && (matches!(req.op.as_str(), "generate" | "tag" | "rm")
-            || (matches!(req.op.as_str(), "insert" | "request") && req.force))
+        && !pazz_core::policy::opened_allows(&req.op, req.force)
     {
         refuse!(
             Refused,
@@ -538,6 +535,23 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         );
     }
     let floor = pazz_core::policy::floor(policy.caller(), &served, policy.include_parents);
+    let ask = |path: &str| ask_new(policy, who, protected_env.as_deref().unwrap_or_default(), path);
+    let via = Via::Broker {
+        approvals: &policy.approvals,
+        opened: protected_env.as_ref().map(|_| Opened {
+            scope: &scope,
+            name: &req.name,
+            asks: policy.confirm != Confirm::Off,
+            ask: &ask,
+        }),
+    };
+    let put = |path| Put {
+        caller: policy.caller(),
+        path,
+        force: req.force,
+        keywords: &req.keywords,
+        description: req.description.clone(),
+    };
     match req.op.as_str() {
         "env" => {
             let all = cx.scope_entries(&scope, floor)?;
@@ -594,7 +608,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                     .into_iter()
                     // in a Claude session its proxy holds tagged API keys; databases still come from
                     // here. Known by path, as `pazz claude` settled it: nothing is decrypted unapproved
-                    .filter(|(_, p)| !policy.held.as_ref().is_some_and(|h| h.contains(p)))
+                    .filter(|(_, p)| !pazz_core::session::is_held(policy.held.as_deref(), p))
                     .map(|(k, _)| k)
                     .collect(),
                 ..Default::default()
@@ -658,28 +672,10 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "request" => {
             let t = target(cx.env(), &scope, &req.name)?;
-            pazz_core::envs::check_shared_write(&t, &protected, || cx.guarded().names())
-                .map_err(|e| Code::Refused.on(e))?;
-            if cx.exists(&t)? && !req.force {
-                refuse!(
-                    Exists,
-                    "{} exists (use -f to ask for a new value)",
-                    pazz_core::clean(&t)
-                );
-            }
-            if protected_env.is_some() {
-                still_free(cx, &scope, &req.name, &t)?;
-            }
-            pazz_core::check_meta(&req.keywords, req.description.as_deref(), None)
-                .map_err(|e| Code::BadRequest.on(e))?;
-            check_quiet(policy)?;
-            eprintln!("[pazz broker] {who} asks the user for {}", pazz_core::clean(&t));
-            let v = dialog(cx, || policy.host.ask_value(&t, req.description.as_deref()))
-                .inspect_err(|e| quiet_after(policy, e))?;
-            if protected_env.is_some() {
-                still_free(cx, &scope, &req.name, &t)?;
-            }
-            cx.write(&t, &v, &req.keywords, req.description.clone(), "add")?;
+            write::request(cx, &via, put(&t), || {
+                eprintln!("[pazz broker] {who} asks the user for {}", pazz_core::clean(&t));
+                policy.host.ask_value(&t, req.description.as_deref())
+            })?;
             eprintln!("[pazz broker] {who} request {}: stored", pazz_core::clean(&t));
             Ok(Resp {
                 ok: true,
@@ -699,7 +695,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
             }
             // a malformed ask is the agent's mistake, not the user's "no": it doesn't silence asking
             pazz_core::grants::parse_all(&req.argv).map_err(|e| Code::BadRequest.on(e))?;
-            check_quiet(policy)?;
+            policy.approvals.check_quiet()?;
             eprintln!(
                 "[pazz broker] {who} asks for access: {:?}",
                 req.argv.iter().map(|a| pazz_core::clean(a)).collect::<Vec<_>>()
@@ -709,43 +705,31 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
                     .host
                     .request_grants(&project_of(root), &req.argv, req.description.as_deref())
             });
-            let msg = granted.inspect_err(|e| quiet_after(policy, e))?;
+            let msg = granted.inspect_err(|e| policy.approvals.quiet_after(e))?;
             Ok(Resp {
                 ok: true,
                 names: vec![msg],
                 ..Default::default()
             })
         }
-        "generate" | "insert" => {
+        "generate" => {
             let t = target(cx.env(), &scope, &req.name)?;
-            pazz_core::envs::check_shared_write(&t, &protected, || cx.guarded().names())
-                .map_err(|e| Code::Refused.on(e))?;
-            if cx.exists(&t)? && !req.force {
-                refuse!(Exists, "{} exists (use -f to overwrite)", pazz_core::clean(&t));
-            }
-            let value = if req.op == "generate" {
-                let len = req.length.unwrap_or(25);
-                if !(1..=1024).contains(&len) {
-                    refuse!(BadRequest, "length must be between 1 and 1024");
-                }
-                pazz_core::random_value(len, req.no_symbols)
-            } else {
-                let Some(v) = req.value.clone() else {
-                    refuse!(BadRequest, "no value given");
-                };
-                v
-            };
-            pazz_core::check_meta(&req.keywords, req.description.as_deref(), Some(&value))
-                .map_err(|e| Code::BadRequest.on(e))?;
-            if let Some(e) = &protected_env {
-                still_free(cx, &scope, &req.name, &t)?;
-                if !approved_write(cx, policy, who, e, &t)? {
-                    refuse!(Declined, "the user declined");
-                }
-                still_free(cx, &scope, &req.name, &t)?;
-            }
-            cx.write(&t, &value, &req.keywords, req.description.clone(), &req.op)?;
-            eprintln!("[pazz broker] {who} {} {}", req.op, pazz_core::clean(&t));
+            write::generate(cx, &via, put(&t), req.length.unwrap_or(25), req.no_symbols, false)?;
+            eprintln!("[pazz broker] {who} generate {}", pazz_core::clean(&t));
+            Ok(Resp {
+                ok: true,
+                names: vec![format!("stored {}", pazz_core::clean(&t))],
+                ..Default::default()
+            })
+        }
+        "insert" => {
+            let t = target(cx.env(), &scope, &req.name)?;
+            write::insert(cx, &via, put(&t), || {
+                req.value
+                    .clone()
+                    .ok_or_else(|| Coded(Code::BadRequest, "no value given".into()).into())
+            })?;
+            eprintln!("[pazz broker] {who} insert {}", pazz_core::clean(&t));
             Ok(Resp {
                 ok: true,
                 names: vec![format!("stored {}", pazz_core::clean(&t))],
@@ -754,9 +738,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "tag" => {
             let p = existing(cx, &scope, &req.name)?;
-            pazz_core::check_meta(&req.keywords, req.description.as_deref(), None)
-                .map_err(|e| Code::BadRequest.on(e))?;
-            cx.tag(&p, &req.keywords, req.description.clone())?;
+            write::tag(cx, &p, &req.keywords, req.description.clone())?;
             eprintln!("[pazz broker] {who} tag {}", pazz_core::clean(&p));
             Ok(Resp {
                 ok: true,
@@ -765,9 +747,13 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         }
         "rm" => {
             let p = existing(cx, &scope, &req.name)?;
-            pazz_core::envs::check_shared_write(&p, &protected, || cx.guarded().names())
-                .map_err(|e| Code::Refused.on(e))?;
-            cx.remove(&p)?;
+            if !write::rm(policy.caller(), cx, &via, &p, false, false)? {
+                refuse!(
+                    NotFound,
+                    "{} not found in this directory's scope",
+                    pazz_core::clean(&req.name)
+                );
+            }
             eprintln!("[pazz broker] {who} rm {}", pazz_core::clean(&p));
             Ok(Resp {
                 ok: true,
@@ -899,19 +885,11 @@ fn release<H: Host>(
     for (k, p) in entries {
         let hosts = cx.guarded().meta(p)?.hosts;
         // in a Claude session its own proxy holds tagged API keys; only databases come from here
-        if (policy.no_hosted || policy.held.is_some()) && !hosts.is_empty() {
-            match value(cx, p)? {
-                Some(v) if pazz_pg::is_url(&v) => {}
-                _ if policy.held.as_ref().is_some_and(|h| !h.contains(p)) => refuse!(
-                    Refused,
-                    "{} is tagged with a host, and Claude Code holds only the host-tagged secrets of this project's own scope and the session's environment; start `pazz claude` with that environment, or from that directory",
-                    pazz_core::clean(p)
-                ),
-                _ => {
-                    withheld.push(k.clone());
-                    continue;
-                }
-            }
+        if pazz_core::session::withheld(policy.held.as_deref(), policy.no_hosted, p, !hosts.is_empty(), || {
+            Ok(value(cx, p)?.is_some_and(|v| pazz_pg::is_url(&v)))
+        })? {
+            withheld.push(k.clone());
+            continue;
         }
         match &policy.placeholders {
             // AWS signs each request with its keys: only Claude Code's proxy re-signs them so far
@@ -1060,33 +1038,6 @@ fn existing(cx: &impl Vault, scope: &str, name: &str) -> Result<String> {
     )
 }
 
-/// Refuses a new dialog while the person's last "no" is recent.
-fn check_quiet<H>(policy: &Policy<H>) -> Result<()> {
-    if policy
-        .quiet_until
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_some_and(|t| Instant::now() < t)
-    {
-        refuse!(
-            Declined,
-            "the user declined a moment ago; wait a minute before asking again"
-        );
-    }
-    Ok(())
-}
-
-/// Only a "no" silences asking: no answer (the person away) or no desktop is not one.
-fn quiet_after<H>(policy: &Policy<H>, e: &anyhow::Error) {
-    if Code::of(e) == Code::Declined {
-        set_quiet(policy);
-    }
-}
-
-fn set_quiet<H>(policy: &Policy<H>) {
-    *policy.quiet_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(60));
-}
-
 /// `paths` are what would be released (their names shown as `names`); `protected`: from an opened
 /// protected environment, so never for the session.
 #[cfg_attr(not(unix), allow(unused_variables))]
@@ -1101,7 +1052,8 @@ fn approved<H: Host>(
     paths: &[&str],
     protected: bool,
 ) -> Result<bool> {
-    approve(policy, paths, protected, |session_ok| match policy.confirm {
+    let asks = policy.confirm != Confirm::Off;
+    policy.approvals.approve(asks, paths, protected, |session_ok| match policy.confirm {
         Confirm::Off => Ok(Approval::Once),
         #[cfg(unix)]
         Confirm::Terminal => dialog(cx, || ask(cx, who, scope, argv, names, session_ok)),
@@ -1122,95 +1074,24 @@ fn approved<H: Host>(
     })
 }
 
-/// The rules every way of asking shares: entries allowed for the session pass, no asking again
-/// soon after a "no", and never for the session in a protected environment.
-fn approve<H>(
-    policy: &Policy<H>,
-    paths: &[&str],
-    protected: bool,
-    ask: impl FnOnce(bool) -> Result<Approval>,
-) -> Result<bool> {
-    if policy.confirm == Confirm::Off {
-        return Ok(true);
-    }
-    // a protected environment's runs inherit shared entries, which may have been allowed for the
-    // session elsewhere: they are asked all the same
-    if !protected {
-        let ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
-        if paths.iter().all(|p| ok.iter().any(|a| a == p)) {
-            return Ok(true);
-        }
-    }
-    check_quiet(policy)?;
-    Ok(match ask(!protected)? {
-        Approval::Session => {
-            let mut ok = policy.approved.lock().unwrap_or_else(|e| e.into_inner());
-            ok.extend(paths.iter().map(|p| p.to_string()));
-            true
-        }
-        Approval::Once => true,
-        Approval::Deny => {
-            set_quiet(policy);
-            false
-        }
-        Approval::NoAnswer => refuse!(NoAnswer, "{NO_ANSWER}"),
-    })
-}
-
-/// An agent adding the new entry `path` to protected environment `env`, opened to this session:
-/// asked every time, never for the rest of the session.
+/// Asks the person to let an agent add `path` to protected environment `env`, opened to this
+/// session (`pazz_core::write`, `Approvals::approve_new`).
 #[cfg_attr(not(unix), allow(unused_variables))]
-fn approved_write<H: Host>(cx: &H::Vault, policy: &Policy<H>, who: &str, env: &str, path: &str) -> Result<bool> {
-    check_quiet(policy)?;
-    let answer = match policy.confirm {
-        // unreachable: `--allow-protected` forces approval on
-        Confirm::Off => return Ok(false),
+fn ask_new<H: Host>(policy: &Policy<H>, who: &str, env: &str, path: &str) -> Result<Approval> {
+    match policy.confirm {
+        // `approve_new` refuses before asking
+        Confirm::Off => Ok(Approval::Deny),
         #[cfg(unix)]
-        Confirm::Terminal => dialog(cx, || ask_write(who, env, path))?,
+        Confirm::Terminal => ask_write(who, env, path),
         Confirm::Dialog => {
             let msg = format!(
                 "An agent session wants to add a new secret to protected environment {}:\n  {}\n\nThe agent supplies the value, so treat it as seen by the agent. It adds a variable runs didn't have, overriding nothing, but code that reads it will use the agent's value: allow it only if you expect it.\n\nAllowing stores it in the vault.",
                 pazz_core::dialog_text(env, 40),
                 pazz_core::dialog_text(path, 160),
             );
-            dialog(cx, || policy.host.ask_approval(&msg, false))
+            Ok(policy.host.ask_approval(&msg, false))
         }
-    };
-    match answer {
-        Approval::Once | Approval::Session => Ok(true),
-        Approval::Deny => {
-            set_quiet(policy);
-            Ok(false)
-        }
-        Approval::NoAnswer => refuse!(NoAnswer, "{NO_ANSWER}"),
     }
-}
-
-/// A new entry in a protected environment adds a variable, never replaces one: its name must be
-/// free, and so must the variable it becomes wherever it would be run, since a new `database-url`
-/// would override `DATABASE_URL`, and a new `@prod` entry the shared or parent value prod used
-/// until then. Checked before the dialog and again after: other requests run while it is open.
-fn still_free(cx: &impl Vault, scope: &str, name: &str, path: &str) -> Result<()> {
-    if cx.exists(path)? || cx.guarded().taken(path)? {
-        refuse!(Exists, "{} exists; nothing replaced", pazz_core::clean(path));
-    }
-    let (sub, leaf) = name.trim_end_matches('/').rsplit_once('/').unwrap_or(("", name));
-    let at = [scope, sub]
-        .iter()
-        .filter(|p| !p.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join("/");
-    let var = pazz_core::env_name(leaf);
-    if let Some((_, used)) = cx.scope_entries(&at, "")?.into_iter().find(|(k, _)| *k == var) {
-        refuse!(
-            Refused,
-            "{} would override {var}, which runs here already use from {}; nothing replaced",
-            pazz_core::clean(path),
-            pazz_core::clean(&used)
-        );
-    }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -1286,43 +1167,6 @@ mod tests {
         }
         let path = std::env::join_paths([proj.join(".venv/bin"), PathBuf::from("rel"), sys.clone()]).unwrap();
         assert_eq!(trusted_path(&path, &[proj]), vec![sys]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn terminal_approvals_keep_the_quiet_period_and_the_session_list() {
-        let p = Policy {
-            uids: Vec::new(),
-            allow: Vec::new(),
-            confirm: Confirm::Terminal,
-            approved: Default::default(),
-            quiet_until: Default::default(),
-            include_parents: false,
-            envs: Vec::new(),
-            opened: Vec::new(),
-            no_hosted: false,
-            held: None,
-            session: None,
-            map: Vec::new(),
-            fixed: None,
-            homes: Vec::new(),
-            vault: None,
-            placeholders: None,
-            host: (),
-        };
-        let never = |_| -> Result<Approval> { panic!("asked again") };
-        assert!(!approve(&p, &["a"], false, |_| Ok(Approval::Deny)).unwrap());
-        let e = approve(&p, &["a"], false, never).unwrap_err();
-        assert!(e.to_string().contains("declined a moment ago"), "{e}");
-        *p.quiet_until.lock().unwrap() = None;
-        assert!(
-            approve(&p, &["a"], false, |session_ok| {
-                assert!(session_ok);
-                Ok(Approval::Session)
-            })
-            .unwrap()
-        );
-        assert!(approve(&p, &["a"], false, never).unwrap());
     }
 
     #[cfg(unix)]

@@ -4,7 +4,7 @@
 use crate::ctx::Ctx;
 use crate::{envs, grants, ops, runner, settings, store, vault};
 use anyhow::Result;
-use pazz_core::{Caller, Guarded, Store};
+use pazz_core::Caller;
 #[cfg(unix)]
 use pazz_core::{Req, Resp};
 #[cfg(unix)]
@@ -53,7 +53,7 @@ impl pazz_broker::Host for Cli {
         ops::ask_human(path, description)
     }
 
-    fn ask_approval(&self, msg: &str, session_ok: bool) -> pazz_broker::Approval {
+    fn ask_approval(&self, msg: &str, session_ok: bool) -> pazz_core::approval::Approval {
         ops::ask_approval(msg, session_ok)
     }
 
@@ -71,51 +71,8 @@ impl pazz_broker::Vault for Ctx {
         self.env.as_deref()
     }
 
-    fn forget(&self) {
-        Ctx::forget(self)
-    }
-
-    fn guarded(&self) -> Guarded<'_, Box<dyn Store + '_>> {
-        store::guarded(self)
-    }
-
-    fn protected(&self) -> Result<Vec<String>> {
-        envs::protected(&vault::load()?, Some(self))
-    }
-
-    fn scope_entries(&self, scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
-        runner::scope_entries(self, scope, floor)
-    }
-
     fn folder_entries(&self, folder: &str) -> Result<Vec<(String, String)>> {
         runner::folder_entries(self, folder)
-    }
-
-    fn exists(&self, path: &str) -> Result<bool> {
-        store::exists(self, path)
-    }
-
-    fn write(
-        &self,
-        path: &str,
-        value: &str,
-        keywords: &[String],
-        description: Option<String>,
-        verb: &str,
-    ) -> Result<()> {
-        ops::write_value(self, path, value, keywords, description, verb)
-    }
-
-    fn tag(&self, path: &str, keywords: &[String], description: Option<String>) -> Result<()> {
-        ops::apply_meta(self, path, keywords, description, None)?;
-        store::commit(&self.age, &format!("tag {path}"));
-        Ok(())
-    }
-
-    fn remove(&self, path: &str) -> Result<()> {
-        store::remove(self, path)?;
-        store::commit(&self.age, &format!("remove {path}"));
-        Ok(())
     }
 }
 
@@ -187,8 +144,7 @@ pub fn serve(o: Options) -> Result<()> {
         allow,
         homes,
         confirm: o.confirm,
-        approved: Default::default(),
-        quiet_until: Default::default(),
+        approvals: Default::default(),
         include_parents: o.include_parents,
         // a protected environment opened for this broker is one it serves, as in `pazz claude`
         envs: served,

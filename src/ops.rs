@@ -1,11 +1,77 @@
 use crate::ctx::Ctx;
 use crate::{store, vault};
 use anyhow::{Result, bail};
-use pazz_broker::Approval;
-use pazz_core::policy;
+use pazz_core::approval::{Approval, NO_ANSWER};
+use pazz_core::write::{self, Put, Via};
+use pazz_core::{Guarded, Store, policy};
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
+
+/// The vault as every write sees it (`pazz_core::write`), for a direct command and for a broker's
+/// request alike.
+impl write::Vault for Ctx {
+    fn guarded(&self) -> Guarded<'_, Box<dyn Store + '_>> {
+        store::guarded(self)
+    }
+
+    fn protected(&self) -> Result<Vec<String>> {
+        crate::envs::protected(&vault::load()?, Some(self))
+    }
+
+    fn scope_entries(&self, scope: &str, floor: &str) -> Result<Vec<(String, String)>> {
+        crate::runner::scope_entries(self, scope, floor)
+    }
+
+    fn exists(&self, path: &str) -> Result<bool> {
+        store::exists(self, path)
+    }
+
+    fn is_dir(&self, path: &str) -> Result<bool> {
+        store::is_dir(self, path)
+    }
+
+    fn forget(&self) {
+        Ctx::forget(self)
+    }
+
+    fn write(
+        &self,
+        path: &str,
+        value: &str,
+        keywords: &[String],
+        description: Option<String>,
+        verb: &str,
+    ) -> Result<()> {
+        write_value(self, path, value, keywords, description, verb)
+    }
+
+    fn tag(&self, path: &str, keywords: &[String], description: Option<String>) -> Result<()> {
+        apply_meta(self, path, keywords, description, None)?;
+        store::commit(&self.age, &format!("tag {path}"));
+        Ok(())
+    }
+
+    fn remove(&self, path: &str) -> Result<()> {
+        store::remove(self, path)?;
+        store::commit(&self.age, &format!("remove {path}"));
+        Ok(())
+    }
+
+    fn remove_dir(&self, path: &str) -> Result<()> {
+        store::remove_dir(self, path)?;
+        store::commit(&self.age, &format!("remove {path}"));
+        Ok(())
+    }
+}
+
+/// A direct command's writes: the person is asked at this terminal.
+fn direct(cx: &Ctx) -> Via<'static> {
+    Via::Direct {
+        confirm: &confirm,
+        shared_chosen: cx.shared_chosen,
+    }
+}
 
 pub fn ls(cx: &Ctx, path: Option<String>) -> Result<()> {
     let prefix = match path.as_deref() {
@@ -129,6 +195,9 @@ pub fn tag(
     exposed: Option<String>,
 ) -> Result<()> {
     let p = scoped(cx, store::resolve_any(cx, name)?)?;
+    if !remove && hosts.is_empty() && reach.is_empty() && expires.is_none() && exposed.is_none() {
+        return write::tag(cx, &p, keywords, description);
+    }
     // validate everything before writing, so a refused tag changes nothing
     if let Some(d) = &expires
         && d != "none"
@@ -217,17 +286,14 @@ pub fn insert(
     description: Option<String>,
 ) -> Result<()> {
     let t = scoped(cx, store::target(cx, name)?)?;
-    if cx.caller.is_agent() {
-        crate::envs::check_shared_write(cx, &t)?;
-    } else {
-        crate::envs::confirm_shared_write(cx, &t)?;
-    }
-    if store::exists(cx, &t)? && !force && !confirm(&format!("{t} exists, overwrite?"))? {
-        bail!("not overwritten (use -f)");
-    }
-    let v = read_value(multiline, echo)?;
-    pazz_core::check_meta(keywords, description.as_deref(), Some(&v))?;
-    write_value(cx, &t, &v, keywords, description, "add")?;
+    let put = Put {
+        caller: cx.caller,
+        path: &t,
+        force,
+        keywords,
+        description,
+    };
+    let v = write::insert(cx, &direct(cx), put, || read_value(multiline, echo))?;
     if let Some(h) = host_hint(cx, &t, &v) {
         eprintln!("[pazz] {h}");
     }
@@ -273,9 +339,7 @@ pub fn host_hint(cx: &Ctx, t: &str, v: &str) -> Option<String> {
 
 pub fn edit(cx: &Ctx, name: &str) -> Result<()> {
     let t = scoped(cx, store::resolve(cx, name).or_else(|_| store::target(cx, name))?)?;
-    if cx.caller.is_agent() {
-        crate::envs::check_shared_write(cx, &t)?;
-    }
+    write::check_shared(cx.caller, cx, &t, None)?;
     let old = if store::exists(cx, &t)? {
         store::read(cx, &t)?
     } else {
@@ -362,7 +426,7 @@ pub fn ask_human(path: &str, description: Option<&str>) -> Result<Zeroizing<Stri
     let value = Zeroizing::new(String::from_utf8(out.stdout).unwrap_or_default());
     // the person away is not a "no": osascript reports -1712 when the dialog gave up, zenity exits 5
     if out.status.code() == Some(5) || String::from_utf8_lossy(&out.stderr).contains("(-1712)") {
-        return Err(pazz_core::Coded(pazz_core::Code::NoAnswer, pazz_broker::NO_ANSWER.into()).into());
+        return Err(pazz_core::Coded(pazz_core::Code::NoAnswer, NO_ANSWER.into()).into());
     }
     if !out.status.success() {
         return Err(pazz_core::Coded(pazz_core::Code::Declined, "the user cancelled".into()).into());
@@ -540,15 +604,6 @@ $timer.Start()
 $script:answer
 "#;
 
-/// Asks the person for `t` and stores what they type. The agent chose the keywords and description,
-/// so they are checked before the dialog and never compared with the value: an answer that depended
-/// on the value would let the agent test guesses of it.
-fn request_into(cx: &Ctx, t: &str, keywords: &[String], description: Option<String>) -> Result<()> {
-    pazz_core::check_meta(keywords, description.as_deref(), None)?;
-    let v = ask_human(t, description.as_deref())?;
-    write_value(cx, t, &v, keywords, description, "add")
-}
-
 /// Writes a new value with its metadata and commits as `verb`; the caller has checked the path, the
 /// overwrite and, for a value the agent knows, the metadata against it.
 pub fn write_value(
@@ -569,15 +624,14 @@ pub fn write_value(
 /// `pazz request`: an agent asks for a value it needs; the person types it into a dialog.
 pub fn request(cx: &Ctx, name: &str, force: bool, keywords: &[String], description: Option<String>) -> Result<()> {
     let t = scoped(cx, store::target(cx, name)?)?;
-    if cx.caller.is_agent() {
-        crate::envs::check_shared_write(cx, &t)?;
-    } else {
-        crate::envs::confirm_shared_write(cx, &t)?;
-    }
-    if store::exists(cx, &t)? && !force {
-        bail!("{t} exists (use -f to ask for a new value)");
-    }
-    request_into(cx, &t, keywords, description)?;
+    let put = Put {
+        caller: cx.caller,
+        path: &t,
+        force,
+        keywords,
+        description: description.clone(),
+    };
+    write::request(cx, &direct(cx), put, || ask_human(&t, description.as_deref()))?;
     eprintln!("stored {t}");
     Ok(())
 }
@@ -594,33 +648,15 @@ pub fn generate(
     keywords: &[String],
     description: Option<String>,
 ) -> Result<()> {
-    if !(1..=1024).contains(&len) {
-        bail!("length must be between 1 and 1024");
-    }
     let t = scoped(cx, store::target(cx, name)?)?;
-    if cx.caller.is_agent() {
-        crate::envs::check_shared_write(cx, &t)?;
-    } else {
-        crate::envs::confirm_shared_write(cx, &t)?;
-    }
-    let exists = store::exists(cx, &t)?;
-    if exists && !force && !in_place && !confirm(&format!("{t} exists, overwrite?"))? {
-        bail!("not overwritten (use -f)");
-    }
-    let pw = pazz_core::random_value(len, no_symbols);
-    let content = if in_place && exists {
-        let old = store::read(cx, &t)?;
-        let old = Zeroizing::new(String::from_utf8_lossy(&old).to_string());
-        let rest = old.split_once('\n').map(|x| x.1).unwrap_or("");
-        Zeroizing::new(format!("{}\n{rest}", *pw))
-    } else {
-        Zeroizing::new(pw.to_string())
+    let put = Put {
+        caller: cx.caller,
+        path: &t,
+        force,
+        keywords,
+        description,
     };
-    pazz_core::check_meta(keywords, description.as_deref(), Some(&pw))?;
-    store::write(cx, &t, content.as_bytes())?;
-    store::rotated(cx, &t)?;
-    apply_meta(cx, &t, keywords, description, Some(&pw))?;
-    store::commit(&cx.age, &format!("generate {t}"));
+    let pw = write::generate(cx, &direct(cx), put, len, no_symbols, in_place)?;
     if !quiet {
         if pazz_core::policy::can_reveal(cx.caller) {
             println!("{}", *pw);
@@ -654,26 +690,9 @@ pub fn rm(cx: &Ctx, name: &str, recursive: bool, force: bool) -> Result<()> {
         bail!("refusing to remove the whole vault");
     }
     let t = scoped(cx, here(cx, name)?)?;
-    if cx.caller.is_agent() {
-        crate::envs::check_shared_write(cx, &t)?;
-    }
-    if !force && !confirm(&format!("remove {t}?"))? {
-        bail!("aborted (use -f)");
-    }
-    if store::exists(cx, &t)? {
-        store::remove(cx, &t)?;
-    } else if store::is_dir(cx, &t)? {
-        if !recursive {
-            bail!("{t} is a directory (use -r)");
-        }
-        if cx.caller.is_agent() {
-            bail!("agents cannot remove directories; ask the user");
-        }
-        store::remove_dir(cx, &t)?;
-    } else {
+    if !write::rm(cx.caller, cx, &direct(cx), &t, force, recursive)? {
         bail!("{name} not found");
     }
-    store::commit(&cx.age, &format!("remove {t}"));
     Ok(())
 }
 
@@ -705,10 +724,8 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
     let (dv, to_p) = split_spec(to);
     let cur = cx.vault.clone();
     // naming another vault is choosing it, which needs you, as `--vault` does
-    if (sv.as_ref().is_some_and(|v| v.name != cur.name) || dv.as_ref().is_some_and(|v| v.name != cur.name))
-        && cx.caller.is_agent()
-    {
-        bail!("agents use the vault this directory is bound to; copying from or into another one is for you");
+    if sv.as_ref().is_some_and(|v| v.name != cur.name) || dv.as_ref().is_some_and(|v| v.name != cur.name) {
+        write::check_other_vault(cx.caller)?;
     }
     let (sv, dv) = (sv.unwrap_or(cur.clone()), dv.unwrap_or(cur));
     // another vault named here gets its own context; the environment stays the one selected
@@ -807,12 +824,7 @@ pub fn transfer_within(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool
         },
     )?;
     let dst = scoped(cx, store::target(cx, to)?)?;
-    if cx.caller.is_agent() {
-        crate::envs::check_shared_write(cx, &dst)?;
-        if remove {
-            crate::envs::check_shared_write(cx, &src)?;
-        }
-    }
+    write::check_transfer(cx.caller, cx, &src, &dst, remove)?;
     let pairs: Vec<(String, String)> = if store::exists(cx, &src)? {
         let d = if store::is_dir(cx, &dst)? {
             format!("{dst}/{}", src.rsplit('/').next().unwrap())
@@ -829,9 +841,6 @@ pub fn transfer_within(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool
         bail!("{from} not found");
     };
     check_destinations(cx, pairs.iter().map(|(s, d)| (s.as_str(), d.as_str())), force)?;
-    if cx.caller.is_agent() && remove && !store::exists(cx, &src)? {
-        bail!("agents cannot move directories; ask the user");
-    }
     // a move removes the original: refused before anything is copied where that would be refused
     if remove {
         store::guarded(cx).may_delete()?;

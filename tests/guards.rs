@@ -117,6 +117,160 @@ fn agent_can_still_run_find_info_and_insert() {
     assert!(r.ok && r.out.contains("***") && !r.out.contains("Sup3rS3cret"));
 }
 
+/// The command table (`pazz_core::policy::COMMANDS`) and the direct path can't drift apart: every
+/// row an agent may run itself works for a plain agent, and every row gated to a person refuses one.
+/// A new row fails here until it is given a command line.
+#[test]
+fn the_command_table_and_the_direct_path_agree_for_a_plain_agent() {
+    use pazz_core::policy::{COMMANDS, Gate};
+    use std::os::unix::fs::PermissionsExt;
+    let e = seeded();
+    for n in ["to-rm", "to-mv"] {
+        e.ok(&["insert", n], Some("v"));
+    }
+    fs::write(e.dir("proj/app/.env"), "IMPORTED=v\n").unwrap();
+    fs::write(e.dir("proj/app/pazz.toml"), "[needs]\ndb-url = \"the database\"\n").unwrap();
+    // the person's answer to `request`, without a desktop
+    let bin = e.dir("dialogbin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in ["osascript", "zenity"] {
+        let p = bin.join(name);
+        fs::write(&p, "#!/bin/sh\necho typed\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let agent = [AGENT[0], ("PATH", &path), ("DISPLAY", ":0")];
+    // `lock` last: what follows would need the vault unlocked again
+    let allowed: &[(&str, &[&str], Option<&str>)] = &[
+        ("run", &["run", "--", "true"], None),
+        ("ls", &["ls"], None),
+        ("needs", &["needs"], None),
+        ("env ls", &["env", "ls"], None),
+        ("find", &["find", "postgres"], None),
+        ("info", &["info", "db-url"], None),
+        ("generate", &["generate", "generated"], None),
+        ("insert", &["insert", "inserted"], Some("v")),
+        ("request", &["request", "requested"], None),
+        ("import", &["import"], None),
+        ("tag", &["tag", "db-url", "-d", "the database"], None),
+        ("rm", &["rm", "-f", "to-rm"], None),
+        ("request-access", &["request-access", "host", "api.example.com"], None),
+        ("set", &["set", "PORT", "8080"], None),
+        ("unset", &["unset", "PORT"], None),
+        ("settings", &["settings"], None),
+        ("generate -i", &["generate", "-i", "generated"], None),
+        ("tag --remove", &["tag", "db-url", "--remove", "-k", "postgres"], None),
+        ("tag --expires", &["tag", "db-url", "--expires", "2099-01-01"], None),
+        ("tag --exposed", &["tag", "db-url", "--exposed", "a ci log"], None),
+        ("mv", &["mv", "to-mv", "moved"], None),
+        ("cp", &["cp", "db-url", "copied"], None),
+        ("sync", &["sync"], None),
+        ("status", &["status"], None),
+        ("which", &["which"], None),
+        ("vault ls", &["vault", "ls"], None),
+        ("trust verify", &["trust", "verify"], None),
+        ("trust fingerprint", &["trust", "fingerprint"], None),
+        ("agent-docs", &["agent-docs"], None),
+        ("completions", &["completions", "zsh"], None),
+        ("help", &["help"], None),
+        ("--help", &["--help"], None),
+        ("-h", &["-h"], None),
+        ("--version", &["--version"], None),
+        ("-V", &["-V"], None),
+        ("lock", &["lock"], None),
+    ];
+    let rows: Vec<&str> = COMMANDS.iter().filter(|c| c.agent).map(|c| c.name).collect();
+    let mapped: Vec<&str> = allowed.iter().map(|a| a.0).collect();
+    assert_eq!(
+        sorted(&rows),
+        sorted(&mapped),
+        "every row an agent may run needs a command line here"
+    );
+    for (row, args, stdin) in allowed {
+        let r = pz(&e, args, *stdin, &agent);
+        if r.ok {
+            continue;
+        }
+        // refused to everyone, not to agents: the person gets the same answer
+        let h = pz(&e, args, *stdin, &[("PATH", &path), ("DISPLAY", ":0")]);
+        assert!(
+            !h.ok && h.err.lines().last() == r.err.lines().last(),
+            "{row}: refused to a plain agent: {}",
+            r.err
+        );
+    }
+
+    let e = seeded();
+    let gated: &[(&str, &[&str])] = &[
+        ("show", &["show", "db-url"]),
+        ("edit", &["edit", "db-url"]),
+        ("run --no-mask", &["run", "--no-mask", "--", "true"]),
+        ("init", &["init"]),
+        ("bind", &["bind", "default"]),
+        ("unbind", &["unbind"]),
+        ("scope set", &["scope", "set", "x"]),
+        ("scope unset", &["scope", "unset"]),
+        ("env set", &["env", "set", "dev"]),
+        ("env unset", &["env", "unset"]),
+        ("env protect", &["env", "protect", "staging"]),
+        ("env unprotect", &["env", "unprotect", "prod"]),
+        ("vault add", &["vault", "add", "x"]),
+        ("vault pin", &["vault", "pin", "default"]),
+        ("vault rm", &["vault", "rm", "default"]),
+        ("trust", &["trust"]),
+        ("trust resign", &["trust", "resign"]),
+        ("trust window", &["trust", "window", "3"]),
+        ("sync --prefer", &["sync", "--prefer", "local"]),
+        ("history --restore", &["history", "db-url", "--restore", "HEAD"]),
+        ("push github", &["push", "github", "db-url"]),
+        ("scan", &["scan"]),
+        ("autosync on", &["autosync", "on"]),
+        ("autosync off", &["autosync", "off"]),
+        ("allow host", &["allow", "host", "api.example.com"]),
+        ("allow tls-compat", &["allow", "tls-compat"]),
+        ("allow local-ports", &["allow", "local-ports"]),
+        ("allow rm", &["allow", "rm", "api.example.com"]),
+        ("deploy add", &["deploy", "add", "x", "--path", "proj"]),
+        ("deploy rm", &["deploy", "rm", "x"]),
+        ("deploy serve --allow-expired", &["deploy", "serve", "--allow-expired"]),
+        ("broker", &["broker", "--for", "nobody", "--allow", "."]),
+        ("container", &["container"]),
+        ("claude", &["claude"]),
+        ("codex", &["codex"]),
+        (
+            "set --force",
+            &["set", "TOKEN", "ghp_0123456789abcdefABCDEF0123456789", "--force"],
+        ),
+        ("tag --host", &["tag", "db-url", "--host", "api.example.com"]),
+        ("tag --reach", &["tag", "db-url", "--reach", "api.example.com"]),
+    ];
+    let rows: Vec<&str> = COMMANDS
+        .iter()
+        .filter(|c| c.gate != Gate::None)
+        .map(|c| c.name)
+        .collect();
+    let mapped: Vec<&str> = gated.iter().map(|a| a.0).collect();
+    assert_eq!(
+        sorted(&rows),
+        sorted(&mapped),
+        "every row gated to a person needs a command line here"
+    );
+    for (row, args) in gated {
+        let r = pz(&e, args, None, AGENT);
+        assert!(
+            !r.ok && (r.err.contains("only available outside agent sessions") || r.err.contains("pazz run")),
+            "{row}: {}",
+            r.err
+        );
+    }
+}
+
+fn sorted<'a>(v: &[&'a str]) -> Vec<&'a str> {
+    let mut v = v.to_vec();
+    v.sort();
+    v
+}
+
 // ---- access-rule changes are human only
 
 #[test]

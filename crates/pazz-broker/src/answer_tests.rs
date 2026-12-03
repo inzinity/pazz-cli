@@ -114,16 +114,6 @@ impl Vault for FakeVault {
     fn env(&self) -> Option<&str> {
         self.env.as_deref()
     }
-    fn forget(&self) {}
-    fn guarded(&self) -> Guarded<'_, Box<dyn Store + '_>> {
-        Guarded::new(Box::new(Mem(self.entries.clone())), self.caller, &self.cache)
-    }
-    fn protected(&self) -> Result<Vec<String>> {
-        Ok(vec!["prod".into()])
-    }
-    fn scope_entries(&self, scope: &str, _: &str) -> Result<Vec<(String, String)>> {
-        self.folder_entries(scope)
-    }
     fn folder_entries(&self, folder: &str) -> Result<Vec<(String, String)>> {
         Ok(self
             .entries
@@ -136,8 +126,29 @@ impl Vault for FakeVault {
             })
             .collect())
     }
+}
+
+impl pazz_core::write::Vault for FakeVault {
+    fn forget(&self) {}
+    fn guarded(&self) -> Guarded<'_, Box<dyn Store + '_>> {
+        Guarded::new(Box::new(Mem(self.entries.clone())), self.caller, &self.cache)
+    }
+    fn protected(&self) -> Result<Vec<String>> {
+        Ok(vec!["prod".into()])
+    }
+    fn scope_entries(&self, scope: &str, _: &str) -> Result<Vec<(String, String)>> {
+        self.folder_entries(scope)
+    }
     fn exists(&self, path: &str) -> Result<bool> {
         Ok(self.entries.lock().unwrap().contains_key(path))
+    }
+    fn is_dir(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .entries
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|k| k.starts_with(&format!("{path}/"))))
     }
     fn write(&self, path: &str, value: &str, _: &[String], _: Option<String>, _: &str) -> Result<()> {
         self.entries.lock().unwrap().insert(path.into(), value.into());
@@ -148,6 +159,13 @@ impl Vault for FakeVault {
     }
     fn remove(&self, path: &str) -> Result<()> {
         self.entries.lock().unwrap().remove(path);
+        Ok(())
+    }
+    fn remove_dir(&self, path: &str) -> Result<()> {
+        self.entries
+            .lock()
+            .unwrap()
+            .retain(|k, _| !k.starts_with(&format!("{path}/")));
         Ok(())
     }
 }
@@ -161,8 +179,7 @@ fn broker(confirm: Confirm, opened: &[&str]) -> (tempfile::TempDir, Policy<Fake>
         uids: Vec::new(),
         allow: vec![root.clone()],
         confirm,
-        approved: Default::default(),
-        quiet_until: Default::default(),
+        approvals: Default::default(),
         include_parents: false,
         envs: vec!["dev".into(), "prod".into()],
         opened: opened.iter().map(|e| e.to_string()).collect(),
@@ -335,14 +352,14 @@ fn refusals_carry_their_codes() {
 #[test]
 fn approvals_answer_declined_or_no_answer_and_decide_before_any_value_is_read() {
     let (_t, p) = broker(Confirm::Dialog, &[]);
-    let answers = |a: Vec<Approval>| *p.host.answers.lock().unwrap() = a;
-    answers(vec![Approval::Deny]);
+    *p.host.answers.lock().unwrap() = vec![Approval::Deny];
     assert_eq!(code(&p, req(&p, "env")), Code::Declined);
     // within the quiet period nobody is asked: the fake would fail the test
     assert_eq!(code(&p, req(&p, "env")), Code::Declined);
-    *p.quiet_until.lock().unwrap() = None;
 
     // a timed-out dialog is not a "no": no quiet period follows
+    let (_t, p) = broker(Confirm::Dialog, &[]);
+    let answers = |a: Vec<Approval>| *p.host.answers.lock().unwrap() = a;
     answers(vec![Approval::NoAnswer, Approval::Once]);
     assert_eq!(code(&p, req(&p, "env")), Code::NoAnswer);
     let r = answer("test", req(&p, "env"), &p).unwrap();
@@ -382,7 +399,14 @@ fn a_protected_environment_gains_only_approved_new_entries() {
     *p.host.answers.lock().unwrap() = vec![Approval::Deny];
     assert_eq!(code(&p, prod("insert", "new")), Code::Declined);
     assert!(!p.host.entries.lock().unwrap().contains_key("proj/@prod/new"));
-    *p.quiet_until.lock().unwrap() = None;
+    // past the quiet period
+    let (_t, p) = broker(Confirm::Dialog, &["prod"]);
+    let prod = |op: &str, name: &str| Req {
+        env: Some("prod".into()),
+        name: name.into(),
+        value: Some(Zeroizing::new("v".into())),
+        ..req(&p, op)
+    };
     *p.host.answers.lock().unwrap() = vec![Approval::Session];
     answer("test", prod("insert", "new"), &p).unwrap();
     // never remembered for the session

@@ -175,7 +175,7 @@ pub fn scan(cx: &Ctx, o: Opts) -> Result<()> {
         }
     }
     if !sent.is_empty() {
-        store::commit(&cx.age, "mark secrets found in agent transcripts as exposed");
+        store::commit(cx, "mark secrets found in agent transcripts as exposed");
         eprintln!(
             "  marked {} as exposed: `pazz run` warns until you store a new value",
             sent.join(", ")

@@ -55,8 +55,8 @@ Not seams (one implementation): env injection and output masking (`pazz run`), t
 | Helpers | `contrib/backends/pazz-backend-{1password,himitsu,dir}` | Python, stdlib only |
 | Config | root `vault::VaultCfg.backend: Option<pazz_store_helper::Backend>` | `command = "vault"` means built-in |
 | Path resolution | `pazz_store_helper::resolve_command` | at `vault add` only |
-| Hash pin | `pazz_store_helper::sha256`, `Backend.sha256`; `vault add`/`vault pin` in root `admin::vault_cmd` | 6.2 |
-| Helper environment | `pazz_store_helper::BASE_ENV`, `Backend.env`; root `admin::helper_env` | 1.4 |
+| Hash pin | `pazz_store_helper::sha256`, `Backend.sha256`; `vault add`/`vault pin` in root `admin::vaults::vault_cmd` | 6.2 |
+| Helper environment | `pazz_store_helper::BASE_ENV`, `Backend.env`; root `admin::vaults::helper_env` | 1.4 |
 | Sandbox denies | `pazz_store_helper::private`, used by root `launch::private_paths` and `launch::run` | |
 | Git-only commands on a backend vault | root `store::refuse` | `init`, `sync`, `history`, `trust`, `git`, `deploy` refuse |
 
@@ -70,6 +70,8 @@ pub struct Caps {
     #[serde(default)] pub meta: bool,
     /// pazz's own git vault only; never read from a helper's answer
     #[serde(skip)]    pub history: bool,
+    /// read afresh instead of cached per request: pazz's own git vault only; never from a helper
+    #[serde(skip)]    pub uncached: bool,
     /// as the store gives them; `~/` is the user's home
     #[serde(default)] pub private_paths: Vec<String>,
     #[serde(default)] pub private_env: Vec<String>,
@@ -119,7 +121,7 @@ Every read and write goes through `Guarded`. It owns:
 - **Metadata hosts**: `hosts` and `reach` from the store pass `check_hosts` or the read fails.
 - **Capabilities**: `put`, `delete`, `meta_put` refuse on `write: false` ("this vault's backend is read-only; change values in the store itself"); `meta_put` also refuses on `meta: false`; `meta` returns empty metadata on `meta: false`.
 - **Agent write limits**: when the caller is an agent and `caps.history` is false, `put` refuses if the name is `taken` (no replace, in any case), and `delete` refuses outright. The caller comes from the context, so the limits hold for brokered callers too.
-- **Cache**: answers are kept in `Cache` for the rest of one command or broker request, only for stores without history. pazz's own vault is read from disk each time: a sync or re-sign changes it outside this layer.
+- **Cache**: answers are kept in `Cache` for the rest of one command or broker request, unless the store's `caps.uncached` is set, which only pazz's own vault sets (never a helper): it is read from disk each time, as a sync or re-sign changes it outside this layer.
 
 Git-only operations (sync, history, trust, deploy, fingerprint) are functions on `AgeGit` in `pazz-store-age` and the root crate, not trait methods; the CLI refuses them on a backend vault with root `store::refuse`. The trait MUST NOT grow them: only one implementation has them.
 
@@ -216,8 +218,8 @@ Accepted trust ([backends.md#what-changes-in-the-security-model](../backends.md#
 
 | Implementation | Where | Selected when |
 |---|---|---|
-| Claude Code native (settings JSON) | `impl Sandbox for pazz_agent_claude::Claude` (`id` `claude-native`) | `pazz claude` on macOS/Linux |
-| Codex native (`-c` overrides) | `impl Sandbox for pazz_agent_codex::Codex` (`id` `codex-native`) | `pazz codex` on macOS/Linux |
+| Claude Code native (settings JSON) | `impl Sandbox for pazz_agents::claude::Claude` (`id` `claude-native`) | `pazz claude` on macOS/Linux |
+| Codex native (`-c` overrides) | `impl Sandbox for pazz_agents::codex::Codex` (`id` `codex-native`) | `pazz codex` on macOS/Linux |
 | Windows agent container | `pazz_sandbox_container::agent` (`image`, `Container`), engine `pazz_sandbox_container::engine_from(["podman","docker"])`; root `agent_container::run`, `agent_container::check_project` | `pazz claude`/`codex` on Windows |
 | External boundary, broker only | `pazz broker`, `pazz container` (`pazz_sandbox_container::serve`), `pazz relay` (`pazz_sandbox_container::relay`); inside: root `launch::run_brokered` | nono, dev containers, a separate OS user: the boundary is someone else's; pazz serves one socket |
 
@@ -280,7 +282,7 @@ How the root uses it (`launch::run`, generic over `T: Agent + Sandbox`, so each 
 - `probe`, when a sandbox has one, runs before every launch with the same `Plan`; anything but exit 0 refuses the session.
 - `launch` returns the command and optional config bytes; the root writes the config privately at `Plan::config_file`, sets `PAZZ_AGENT=1`, removes every backend's `private_env` from the command's environment, and `launch::Session` removes the file and stops the broker when the session ends.
 - `PAZZ_BROKER` is rendered from `broker_socket`; `PAZZ_ENV` from `env`.
-- `native_credentials` is `Some` only for `claude-native` (`min_version` = `pazz_agent_claude::MASKING`, 2.1.224). `takes_grants` is true only for `claude-native`. `note` is Claude Code's Linux socket warning.
+- `native_credentials` is `Some` only for `claude-native` (`min_version` = `pazz_agents::claude::MASKING`, 2.1.224). `takes_grants` is true only for `claude-native`. `note` is Claude Code's Linux socket warning.
 
 ### 2.3 MUST / MUST NOT
 
@@ -313,7 +315,7 @@ How the root uses it (`launch::run`, generic over `T: Agent + Sandbox`, so each 
 | Mechanism | Where | Value location |
 |---|---|---|
 | Env + masking (`pazz run`) | root `runner::run_with_secrets`, `runner::exec`; `pazz_core::mask_needles`, `pazz_core::Masker` | in the command's env, output masked. **Core, not a seam** |
-| HTTP placeholder via Claude Code's proxy | root `launch::hosted_secrets` → `Plan::held`; rendered as `credentials.envVars` / `awsPairs` by `pazz_agent_claude`; the broker withholds held names (`pazz_broker::release`) | Claude Code's process, outside its command sandbox |
+| HTTP placeholder via Claude Code's proxy | root `launch::hosted_secrets` → `Plan::held`; rendered as `credentials.envVars` / `awsPairs` by `pazz_agents::claude`; the broker withholds held names (`pazz_broker::release`) | Claude Code's process, outside its command sandbox |
 | HTTP placeholder via pazz gateway | `pazz_proxy::Http` (`Relay`), broker side `pazz_proxy::gateway::serve` with `EchoMask`, `pazz run`'s port `pazz_proxy::listen` | broker |
 | Postgres placeholder login | `pazz_pg::Postgres` (`Relay`), SCRAM and TLS per `sslmode`, `pazz_pg::is_url` | broker |
 | Dispatch | `pazz_broker::RELAYS` (`[Postgres, Http]`): a tunnel request goes to the relay whose `op()` it names; `pazz_broker::relay_of` picks a placeholder's relay by `pg_database` | |
@@ -391,7 +393,7 @@ Core order in `pazz_broker::release`: read all metadata first (`prefetch_meta`) 
 
 | Concern | claude | codex | Where |
 |---|---|---|---|
-| program, subcommand | `claude` | `codex`, `-c` after a subcommand | `Agent::program`; `pazz_agent_codex` `command` |
+| program, subcommand | `claude` | `codex`, `-c` after a subcommand | `Agent::program`; `pazz_agents::codex` `command` |
 | session markers | `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` | `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED` | `Agent::session_markers`; core keeps `pazz_core::policy::GENERIC_MARKERS` (`AI_AGENT`, `PAZZ_AGENT`); root `agents::markers` is the union |
 | instructions | `--append-system-prompt` | `developer_instructions` | rendered by `Sandbox::launch` and `Agent::brokered`; text root `guard::agent_doc` |
 | hooks | settings `hooks` | `-c hooks.*` | same; one handler root `guard::hook` (same JSON shape for both) |
@@ -597,13 +599,13 @@ The store suite runs each check once per store pazz ships (`Kind` in `tests/conf
 | Crate | Holds | Depends on (workspace) |
 |---|---|---|
 | `pazz-core` | names, `Meta`, masking, wire types (`Req`, `Resp`, `Placeholder`), policy (`Caller`, command table, envs, session, grants, reach), the `Store`/`Agent`/`Sandbox` traits, `Guarded`, `Plan` | none |
-| `pazz-proxy` | `Relay`, `Registry`, `Pool`, `Http` and the gateway, `pazz run`'s local port, the HTTPS client | core |
+| `pazz-proxy` | `Relay`, `Registry`, `Pool`, `Http` and the gateway, `pazz run`'s local port | core, http |
+| `pazz-http` | the HTTPS client | — |
 | `pazz-pg` | `Postgres` relay | core, proxy |
 | `pazz-store-helper` | store protocol v1 runner (`Helper`), the built-in Vault/OpenBao client | core, proxy (HTTPS client) |
 | `pazz-store-age` | `AgeGit`: crypto, manifest, trust pin, the vault's git; `Keys` | core |
 | `pazz-broker` | `Policy`, `answer`, `release`, approvals, the socket server, peer checks, relay dispatch, the request log; `Host`/`Vault` traits the root implements (`broker::Cli`, `Ctx`) | core, proxy, pg |
-| `pazz-agent-claude` | `Claude`: `Agent` + `claude-native` `Sandbox` | core |
-| `pazz-agent-codex` | `Codex`: `Agent` + `codex-native` `Sandbox` | core |
+| `pazz-agents` | `claude::Claude`: `Agent` + `claude-native` `Sandbox`; `codex::Codex`: `Agent` + `codex-native` `Sandbox` | core |
 | `pazz-sandbox-container` | engine, dev container mounts, the exec pipe (`serve`), `pazz relay`, the Windows agent container | core, broker |
 | `pazz` (root, `src/`) | CLI, commands, selection, launch orchestration (`launch`), guard rules and hook, the unlock agent, autosync, deploy, `pazz run` | all of the above |
 

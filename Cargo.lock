@@ -1348,8 +1348,7 @@ dependencies = [
  "interprocess",
  "libc",
  "memchr",
- "pazz-agent-claude",
- "pazz-agent-codex",
+ "pazz-agents",
  "pazz-broker",
  "pazz-core",
  "pazz-pg",
@@ -1370,7 +1369,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pazz-agent-claude"
+name = "pazz-agents"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1378,17 +1377,8 @@ dependencies = [
  "pazz-core",
  "rand 0.10.4",
  "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "pazz-agent-codex"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dirs",
- "pazz-core",
  "toml 1.2.2+spec-1.1.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -1418,6 +1408,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pazz-http"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "memchr",
+ "rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "pazz-pg"
 version = "0.1.0"
 dependencies = [
@@ -1425,6 +1425,7 @@ dependencies = [
  "base64 0.23.1",
  "hmac 0.13.0",
  "pazz-core",
+ "pazz-http",
  "pazz-proxy",
  "pbkdf2 0.13.0",
  "rand 0.10.4",
@@ -1443,12 +1444,12 @@ dependencies = [
  "libc",
  "memchr",
  "pazz-core",
+ "pazz-http",
  "rand 0.10.4",
  "rcgen",
  "rustls",
  "serde_json",
  "tempfile",
- "webpki-roots",
  "zeroize",
 ]
 
@@ -1495,7 +1496,7 @@ dependencies = [
  "dirs",
  "libc",
  "pazz-core",
- "pazz-proxy",
+ "pazz-http",
  "serde",
  "serde_json",
  "sha2 0.11.1",

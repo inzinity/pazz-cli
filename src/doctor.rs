@@ -69,13 +69,13 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
         }
         match store::manifest(cx) {
             Ok(m) => {
-                match manifest::audit(&cx.age, &m).len() {
+                match manifest::audit(cx.age()?, &m).len() {
                     0 => r.ok(&format!("{} entries, all match the signed manifest", m.entries.len())),
                     n => r.fail(&format!(
                         "{n} entries differ from the signed manifest; see `pazz trust verify`"
                     )),
                 }
-                match (&m.expires, manifest::expiry_warning(&cx.age, &m)) {
+                match (&m.expires, manifest::expiry_warning(cx.age()?, &m)) {
                     (_, Some(w)) => r.warn(&w),
                     (Some(e), None) => r.ok(&format!("signed state valid until {e}; sync renews it")),
                     (None, None) => r.warn(
@@ -117,7 +117,7 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
     }
     // a store keeps every machine in step by itself; only a git vault has a remote to check
     if v.backend.is_none() {
-        let remote = crate::admin::git_out(cx, &["remote"]).unwrap_or_default();
+        let remote = crate::admin::sync::git_out(cx, &["remote"]).unwrap_or_default();
         if remote.trim().is_empty() {
             r.warn("no remote: the vault lives only on this machine (`pazz git remote add origin <url>`)");
         } else {
@@ -172,10 +172,10 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
     #[cfg(unix)]
     match version("claude") {
         Some(ver) => {
-            if pazz_agent_claude::masking_ok().unwrap_or(false) {
+            if pazz_agents::claude::masking_ok().unwrap_or(false) {
                 r.ok(&format!("Claude Code {ver}: `pazz claude` with host masking"));
             } else {
-                let (a, b, c) = pazz_agent_claude::MASKING;
+                let (a, b, c) = pazz_agents::claude::MASKING;
                 r.warn(&format!(
                     "Claude Code {ver}: update for host-tagged secrets (needs {a}.{b}.{c} or later)"
                 ));
@@ -275,7 +275,8 @@ fn audit_protected(cx: &Ctx, r: &Report) {
         }
     }
     for f in &folders {
-        if let Ok((from, n)) = store::readers_of(&cx.age, f)
+        if let Some(g) = cx.git()
+            && let Ok((from, n)) = store::readers_of(g, f)
             && from != *f
             && n > 1
         {
@@ -288,7 +289,7 @@ fn audit_protected(cx: &Ctx, r: &Report) {
         }
     }
     // newest change per entry, from one pass over history
-    let log = crate::admin::git_out(cx, &["log", "--format=%x00%ct", "--name-only"]).unwrap_or_default();
+    let log = crate::admin::sync::git_out(cx, &["log", "--format=%x00%ct", "--name-only"]).unwrap_or_default();
     let mut changed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let mut when = 0;
     for l in log.lines() {

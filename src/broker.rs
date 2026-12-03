@@ -324,6 +324,147 @@ pub fn client(sock: &Path, mut req: Req) -> Result<()> {
     Ok(())
 }
 
+/// A command in the agent's account, which has no vaults: everything goes through the user's broker.
+#[cfg(unix)]
+pub fn client_cmd(sock: &Path, command: &pazz_core::policy::Command, cli: crate::cli::Cli) -> Result<()> {
+    use crate::cli::{Cmd, EnvCmd};
+    // what a broker takes is the policy table's; anything else has no way through one
+    let refused = || {
+        anyhow::anyhow!(
+            "with PAZZ_BROKER set, pazz can {}; values are never shown",
+            pazz_core::policy::broker_commands()
+        )
+    };
+    if command.broker.is_none() {
+        return Err(refused());
+    }
+    let req = |op: &str| pazz_core::Req {
+        op: op.into(),
+        env: cli.environment.clone(),
+        ..Default::default()
+    };
+    match cli.cmd {
+        Some(Cmd::Run { no_mask, only, cmd }) => client_run(sock, &cmd, !no_mask, cli.environment.as_deref(), only),
+        Some(Cmd::Ls { .. }) | None => client(sock, req("ls")),
+        Some(Cmd::Env { cmd: EnvCmd::Ls }) => client(
+            sock,
+            pazz_core::Req {
+                env: cli.environment.clone(),
+                ..req("envs")
+            },
+        ),
+        Some(Cmd::Needs) => crate::needs::report(
+            &call(
+                sock,
+                pazz_core::Req {
+                    cwd: std::env::current_dir()?,
+                    env: cli.environment.clone().filter(|e| e != "none"),
+                    ..req("names")
+                },
+            )?
+            .names,
+        ),
+        Some(Cmd::Find { pattern }) => client(
+            sock,
+            pazz_core::Req {
+                name: pattern,
+                ..req("find")
+            },
+        ),
+        Some(Cmd::Info { name }) => client(sock, pazz_core::Req { name, ..req("info") }),
+        Some(Cmd::Generate {
+            name,
+            length,
+            no_symbols,
+            in_place: false,
+            force,
+            keyword,
+            description,
+            ..
+        }) => client(
+            sock,
+            pazz_core::Req {
+                name,
+                length,
+                no_symbols,
+                force,
+                keywords: keyword,
+                description,
+                ..req("generate")
+            },
+        ),
+        Some(Cmd::Insert {
+            name,
+            multiline,
+            echo,
+            force,
+            keyword,
+            description,
+        }) => client(
+            sock,
+            pazz_core::Req {
+                name,
+                value: Some(ops::read_value(multiline, echo)?),
+                force,
+                keywords: keyword,
+                description,
+                ..req("insert")
+            },
+        ),
+        Some(Cmd::Tag {
+            name,
+            keywords,
+            description,
+            remove: false,
+            hosts,
+            reach,
+            expires: None,
+            exposed: None,
+        }) if hosts.is_empty() && reach.is_empty() => client(
+            sock,
+            pazz_core::Req {
+                name,
+                keywords,
+                description,
+                ..req("tag")
+            },
+        ),
+        Some(Cmd::Rm {
+            name, recursive: false, ..
+        }) => client(sock, pazz_core::Req { name, ..req("rm") }),
+        Some(Cmd::RequestAccess { grants, why }) => client(
+            sock,
+            pazz_core::Req {
+                argv: grants,
+                description: why,
+                ..req("access")
+            },
+        ),
+        Some(Cmd::Request {
+            name,
+            force,
+            keyword,
+            description,
+        }) => client(
+            sock,
+            pazz_core::Req {
+                name,
+                force,
+                keywords: keyword,
+                description,
+                ..req("request")
+            },
+        ),
+        Some(Cmd::Import { files, force, dry_run }) => {
+            crate::dotenv::import_via(sock, &crate::default_env_file(files), force, dry_run)
+        }
+        // inside a container (or for an agent account): no sandbox to set up, the boundary is here
+        Some(Cmd::Claude { args, .. }) => crate::launch::run_brokered(&pazz_agents::claude::Claude, sock, &args),
+        Some(Cmd::Codex { args, .. }) => crate::launch::run_brokered(&pazz_agents::codex::Codex, sock, &args),
+        _ => Err(refused()),
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

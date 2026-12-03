@@ -28,6 +28,7 @@ Nothing to do by hand, and sidecars, containers and agents can be upgraded in an
 - Access an agent asks for from a subdirectory is kept for the project, so later sessions get it.
 - `rm -r` is no longer offered to agents in pazz's command list; it was always refused to them.
 - `cargo t` runs the test suite.
+- Code layout, no change in behaviour: a vault in another store can't reach the git vault's code (`ctx::Backing`); `pazz-http` holds the HTTPS client, so the store helper no longer pulls in `pazz-proxy`; Claude Code and Codex share one `pazz-agents` crate; `admin` and the broker's ops are split by responsibility.
 
 ### Vault
 - A refused `pazz tag` changes nothing: `--expires` and `--exposed` were saved before the `--host`/`--reach` checks ran, so an agent's refused tag still altered metadata.

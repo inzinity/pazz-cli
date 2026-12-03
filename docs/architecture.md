@@ -73,7 +73,7 @@ The core is `pazz-core`, which decides, and `pazz-broker`, which applies those d
 | Seam | Question it answers | Implementations | Trait |
 |---|---|---|---|
 | Store | which names exist; these values, this metadata; put, delete | `pazz-store-age` (git vault), `pazz-store-helper` (built-in Vault/OpenBao client, helper programs) | `pazz_core::Store`, always wrapped in `Guarded` |
-| Sandbox and agent | render this `Plan` into the agent's config; which flags and project settings open or widen the sandbox; markers, transcripts, resume | `pazz-agent-claude`, `pazz-agent-codex`; `pazz-sandbox-container` for containers | `pazz_core::agent::{Agent, Sandbox}` |
+| Sandbox and agent | render this `Plan` into the agent's config; which flags and project settings open or widen the sandbox; markers, transcripts, resume | `pazz-agents`; `pazz-sandbox-container` for containers | `pazz_core::agent::{Agent, Sandbox}` |
 | Injector | carry a released placeholder to its host | `pazz-proxy` (HTTP), `pazz-pg` (Postgres); env injection and masking are `pazz run`'s own | `pazz_proxy::Relay` |
 
 What keeps them answering, not deciding:
@@ -95,30 +95,31 @@ flowchart BT
     helper["pazz-store-helper"]
     pg["pazz-pg"]
     proxy["pazz-proxy"]
+    http["pazz-http"]
     age["pazz-store-age"]
-    claude["pazz-agent-claude"]
-    codex["pazz-agent-codex"]
+    agents["pazz-agents"]
     core["pazz-core"]
-    cli --> container & broker & helper & age & claude & codex
+    cli --> container & broker & helper & age & agents
     container --> broker
     broker --> pg & proxy
-    helper --> proxy
-    pg --> proxy
-    proxy & age & claude & codex --> core
+    helper --> http
+    pg --> proxy & http
+    proxy --> http
+    proxy & age & agents --> core
 ```
 
-Arrows point at what a crate depends on. Every crate depends on `pazz-core`; only the arrows from crates that depend on nothing else are drawn. Nothing depends on the root package, and `pazz-core` depends on none of the others (nor on git, sockets, crypto or the CLI). `pazz-broker` reaches stores, the user's config and dialogs only through its `Host` and `Vault` traits, which the root package implements (`broker::Cli`, `ctx::Ctx`); `Vault` extends `pazz_core::write::Vault`, the same view of a vault a direct command's writes use.
+Arrows point at what a crate depends on. Every crate but `pazz-http` depends on `pazz-core`; only the arrows from crates that depend on nothing else are drawn. Nothing depends on the root package, and `pazz-core` depends on none of the others (nor on git, sockets, crypto or the CLI). `pazz-broker` reaches stores, the user's config and dialogs only through its `Host` and `Vault` traits, which the root package implements (`broker::Cli`, `ctx::Ctx`); `Vault` extends `pazz_core::write::Vault`, the same view of a vault a direct command's writes use.
 
 | Crate | Holds | Depends on |
 |---|---|---|
 | `pazz-core` | `Caller` and the command table (`policy::COMMANDS`: gate, whether agents may run it, broker op, whether a deployment answers); environments (`envs`), what a session is served (`session`), approvals (`approval`), every write's checks (`write`), sandbox grants (`grants`), reach and run floor; names, metadata, masking; the `Store` trait and `Guarded`; the `Agent` and `Sandbox` traits and `Plan`; the broker's wire types (`Req`, `Resp`, `Code`) | — |
 | `pazz-broker` | `Policy`, `answer` (and the deployment's `answer_fixed`), release, approvals with the quiet period and session allow-list, the unix-socket server with peer uid and session checks (`peer`), tunnel dispatch to the relays, the request log | core, proxy, pg |
 | `pazz-store-age` | the git vault as `AgeGit`: entries, metadata, the signed manifest, trust pin and fingerprint, the vault's git, age and Ed25519 crypto; its key through `Keys`, so it never prompts | core |
-| `pazz-store-helper` | `Helper`: the store protocol v1 runner (absolute path, sha256 pin, one request per process, output caps, deadline, process group or job object) and the built-in Vault/OpenBao KV v2 client | core, proxy (HTTPS client) |
-| `pazz-proxy` | the `Relay` trait, the token `Registry`, the broker's pools; the HTTP relay (`gateway`), `pazz run`'s loopback port and HTTPS proxy (`local`), a small HTTP/1.1 and TLS client (`http`) | core |
-| `pazz-pg` | the Postgres relay: the client's startup and token, the broker's own login (SCRAM-SHA-256, TLS per `sslmode`), the relay | core, proxy |
-| `pazz-agent-claude` | Claude Code: flags, markers, transcripts, resume; the settings file rendered from a `Plan`; which settings files apply and what they set | core |
-| `pazz-agent-codex` | Codex: flags, markers, transcripts; the `-c` overrides rendered from a `Plan`; what `.codex/config.toml` sets | core |
+| `pazz-store-helper` | `Helper`: the store protocol v1 runner (absolute path, sha256 pin, one request per process, output caps, deadline, process group or job object) and the built-in Vault/OpenBao KV v2 client | core, http |
+| `pazz-proxy` | the `Relay` trait, the token `Registry`, the broker's pools; the HTTP relay (`gateway`), `pazz run`'s loopback port and HTTPS proxy (`local`) | core, http |
+| `pazz-http` | a small HTTP/1.1 and TLS client: the gateway's and Postgres' connections, the built-in store client | — |
+| `pazz-pg` | the Postgres relay: the client's startup and token, the broker's own login (SCRAM-SHA-256, TLS per `sslmode`), the relay | core, proxy, http |
+| `pazz-agents` | Claude Code (`claude`): flags, markers, transcripts, resume; the settings file rendered from a `Plan`; which settings files apply and what they set. Codex (`codex`): flags, markers, transcripts; the `-c` overrides rendered from a `Plan`; what `.codex/config.toml` sets | core |
 | `pazz-sandbox-container` | containers as the boundary: the engine, a dev container's mounts, the exec pipe (`serve`) and `pazz relay`, Windows' agent container | core, broker |
 | `pazz` (root, `src/`) | the CLI: dispatch and the one gate (`main`), each command's context (`ctx::Ctx`), commands (`ops`, `admin`), `pazz run` (`runner`), launchers (`launch`, `agent_container`), the broker's host and client (`broker`), `pazz container`, deployments, the unlock agent (`agent`), autosync, project tools | all |
 

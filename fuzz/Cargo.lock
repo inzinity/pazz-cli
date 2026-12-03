@@ -406,6 +406,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pazz-http"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "memchr",
+ "rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "pazz-pg"
 version = "0.1.0"
 dependencies = [
@@ -413,6 +423,7 @@ dependencies = [
  "base64",
  "hmac",
  "pazz-core",
+ "pazz-http",
  "pazz-proxy",
  "pbkdf2",
  "rand",
@@ -431,12 +442,12 @@ dependencies = [
  "libc",
  "memchr",
  "pazz-core",
+ "pazz-http",
  "rand",
  "rcgen",
  "rustls",
  "serde_json",
  "tempfile",
- "webpki-roots",
  "zeroize",
 ]
 

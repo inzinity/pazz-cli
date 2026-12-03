@@ -1,9 +1,9 @@
 //! `pazz run`'s side: a loopback port that tunnels placeholder requests to the broker, and for
 //! programs that honour `HTTPS_PROXY`, opens connections to tagged hosts with a per-run CA.
 use super::gateway::{copy_body, parse_head};
-use super::http::tcp_connect;
 use super::*;
 use pazz_core::Placeholder;
+use pazz_http::tcp_connect;
 
 /// What `pazz run` serves its command for placeholders: the base-URL port, which is also an
 /// HTTPS proxy, the CA bundle that makes the command trust this run's own CA for tagged hosts, and

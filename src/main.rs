@@ -36,13 +36,13 @@ use cli::{AutosyncCmd, Cli, Cmd, TrustCmd};
 use pazz_core::policy;
 use std::time::Duration;
 
-use crate::admin::init;
-use crate::admin::parse_ttl;
-use crate::admin::scope_cmd;
-use crate::admin::select_for_init;
-use crate::admin::status;
-use crate::admin::sync;
-use crate::admin::vault_cmd;
+use crate::admin::scope::scope_cmd;
+use crate::admin::sync::sync;
+use crate::admin::vaults::init;
+use crate::admin::vaults::parse_ttl;
+use crate::admin::vaults::select_for_init;
+use crate::admin::vaults::status;
+use crate::admin::vaults::vault_cmd;
 use crate::ops::edit;
 use crate::ops::generate;
 use crate::ops::insert;
@@ -71,11 +71,12 @@ fn run() -> Result<()> {
     if matches!(cli.cmd, Some(Cmd::Hook)) {
         return guard::hook();
     }
+    // the session's broker, decided once: every brokered path below follows this one reading
+    let broker_sock = std::env::var_os("PAZZ_BROKER").map(std::path::PathBuf::from);
     let command = policy::command(cli.cmd.as_ref().map_or("ls", Cmd::policy_name)).expect("every command has a row");
     // inside a broker's boundary `claude` and `codex` start the agent without a sandbox of their own:
     // there is nothing for a person to set up
-    let in_boundary =
-        std::env::var_os("PAZZ_BROKER").is_some() && matches!(cli.cmd, Some(Cmd::Claude { .. } | Cmd::Codex { .. }));
+    let in_boundary = broker_sock.is_some() && matches!(cli.cmd, Some(Cmd::Claude { .. } | Cmd::Codex { .. }));
     if !in_boundary {
         policy::gate(ctx::caller(), command)?;
     }
@@ -91,7 +92,7 @@ fn run() -> Result<()> {
         vault::first_run()?;
     }
     // inside a session or container pazz started, pazz is reached through PAZZ_BROKER (unix only)
-    let started_by_pazz = cfg!(unix) && std::env::var_os("PAZZ_BROKER").is_some();
+    let started_by_pazz = cfg!(unix) && broker_sock.is_some();
     if ctx::caller() == pazz_core::Caller::PlainAgent && !started_by_pazz {
         agents::check_plain(vault::load()?.plain_agents)?;
     }
@@ -104,7 +105,7 @@ fn run() -> Result<()> {
         Some(Cmd::Unset { name }) => return settings::unset(name, set_env),
         Some(Cmd::Settings) => {
             // in a session the environment comes with it (PAZZ_ENV); the agent can't read your config
-            let env = if std::env::var_os("PAZZ_BROKER").is_some() {
+            let env = if broker_sock.is_some() {
                 cli.environment.clone().filter(|e| e != "none")
             } else {
                 envs::select(None, cli.environment.as_deref(), &vault::project_of(&vault::cwd()?))?
@@ -133,145 +134,8 @@ fn run() -> Result<()> {
     }
     // the agent's own OS account has no vaults: everything goes through the user's broker
     #[cfg(unix)]
-    if let Some(sock) = std::env::var_os("PAZZ_BROKER") {
-        // what a broker takes is the policy table's; anything else has no way through one
-        let refused = || {
-            anyhow::anyhow!(
-                "with PAZZ_BROKER set, pazz can {}; values are never shown",
-                policy::broker_commands()
-            )
-        };
-        if command.broker.is_none() {
-            return Err(refused());
-        }
-        let sock = std::path::PathBuf::from(sock);
-        let req = |op: &str| pazz_core::Req {
-            op: op.into(),
-            env: cli.environment.clone(),
-            ..Default::default()
-        };
-        return match cli.cmd {
-            Some(Cmd::Run { no_mask, only, cmd }) => {
-                broker::client_run(&sock, &cmd, !no_mask, cli.environment.as_deref(), only)
-            }
-            Some(Cmd::Ls { .. }) | None => broker::client(&sock, req("ls")),
-            Some(Cmd::Env { cmd: cli::EnvCmd::Ls }) => broker::client(
-                &sock,
-                pazz_core::Req {
-                    env: cli.environment.clone(),
-                    ..req("envs")
-                },
-            ),
-            Some(Cmd::Needs) => needs::report(
-                &broker::call(
-                    &sock,
-                    pazz_core::Req {
-                        cwd: std::env::current_dir()?,
-                        env: cli.environment.clone().filter(|e| e != "none"),
-                        ..req("names")
-                    },
-                )?
-                .names,
-            ),
-            Some(Cmd::Find { pattern }) => broker::client(
-                &sock,
-                pazz_core::Req {
-                    name: pattern,
-                    ..req("find")
-                },
-            ),
-            Some(Cmd::Info { name }) => broker::client(&sock, pazz_core::Req { name, ..req("info") }),
-            Some(Cmd::Generate {
-                name,
-                length,
-                no_symbols,
-                in_place: false,
-                force,
-                keyword,
-                description,
-                ..
-            }) => broker::client(
-                &sock,
-                pazz_core::Req {
-                    name,
-                    length,
-                    no_symbols,
-                    force,
-                    keywords: keyword,
-                    description,
-                    ..req("generate")
-                },
-            ),
-            Some(Cmd::Insert {
-                name,
-                multiline,
-                echo,
-                force,
-                keyword,
-                description,
-            }) => broker::client(
-                &sock,
-                pazz_core::Req {
-                    name,
-                    value: Some(ops::read_value(multiline, echo)?),
-                    force,
-                    keywords: keyword,
-                    description,
-                    ..req("insert")
-                },
-            ),
-            Some(Cmd::Tag {
-                name,
-                keywords,
-                description,
-                remove: false,
-                hosts,
-                reach,
-                expires: None,
-                exposed: None,
-            }) if hosts.is_empty() && reach.is_empty() => broker::client(
-                &sock,
-                pazz_core::Req {
-                    name,
-                    keywords,
-                    description,
-                    ..req("tag")
-                },
-            ),
-            Some(Cmd::Rm {
-                name, recursive: false, ..
-            }) => broker::client(&sock, pazz_core::Req { name, ..req("rm") }),
-            Some(Cmd::RequestAccess { grants, why }) => broker::client(
-                &sock,
-                pazz_core::Req {
-                    argv: grants,
-                    description: why,
-                    ..req("access")
-                },
-            ),
-            Some(Cmd::Request {
-                name,
-                force,
-                keyword,
-                description,
-            }) => broker::client(
-                &sock,
-                pazz_core::Req {
-                    name,
-                    force,
-                    keywords: keyword,
-                    description,
-                    ..req("request")
-                },
-            ),
-            Some(Cmd::Import { files, force, dry_run }) => {
-                dotenv::import_via(&sock, &default_env_file(files), force, dry_run)
-            }
-            // inside a container (or for an agent account): no sandbox to set up, the boundary is here
-            Some(Cmd::Claude { args, .. }) => launch::run_brokered(&pazz_agent_claude::Claude, &sock, &args),
-            Some(Cmd::Codex { args, .. }) => launch::run_brokered(&pazz_agent_codex::Codex, &sock, &args),
-            _ => Err(refused()),
-        };
+    if let Some(sock) = &broker_sock {
+        return broker::client_cmd(sock, command, cli);
     }
     let v = cli.vault.as_deref();
     let selected = match &cli.cmd {
@@ -401,7 +265,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Scope { cmd }) => scope_cmd(cmd),
-        Some(Cmd::Env { cmd }) => admin::env_cmd(cmd),
+        Some(Cmd::Env { cmd }) => admin::scope::env_cmd(cmd),
         Some(Cmd::Ls { path }) => ls(cx(), path),
         Some(Cmd::Show { name }) => show(cx(), &name),
         Some(Cmd::Find { pattern }) => {
@@ -491,12 +355,12 @@ fn run() -> Result<()> {
             )
         }
         Some(Cmd::Scan { paths, staged, agents }) => scan::scan(cx(), scan::Opts { paths, staged, agents }),
-        Some(Cmd::History { name, restore: None }) => admin::history(cx(), &name),
+        Some(Cmd::History { name, restore: None }) => admin::sync::history(cx(), &name),
         Some(Cmd::History {
             name,
             restore: Some(commit),
-        }) => admin::restore(cx(), &name, &commit),
-        Some(Cmd::Log { lines }) => admin::log(cx(), lines),
+        }) => admin::sync::restore(cx(), &name, &commit),
+        Some(Cmd::Log { lines }) => admin::sync::log(cx(), lines),
         Some(Cmd::Edit { name }) => edit(cx(), &name),
         Some(Cmd::Generate {
             name,
@@ -523,7 +387,7 @@ fn run() -> Result<()> {
         Some(Cmd::Cp { from, to, force }) => transfer(cx(), &from, &to, false, force),
         Some(Cmd::Git { args }) => {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            if !store::git(&cx().age, &a)? {
+            if !store::git(cx().age()?, &a)? {
                 std::process::exit(1);
             }
             Ok(())
@@ -545,7 +409,7 @@ fn run() -> Result<()> {
                 autosync::trim_log();
                 #[cfg(windows)]
                 autosync::redirect_output()?;
-                eprintln!("[pazz autosync] {}", admin::now_utc());
+                eprintln!("[pazz autosync] {}", admin::sync::now_utc());
                 if prefer.is_some() {
                     anyhow::bail!("--prefer needs you");
                 }
@@ -557,12 +421,12 @@ fn run() -> Result<()> {
             AutosyncCmd::Off => autosync::off(),
             AutosyncCmd::Status => autosync::status(),
         },
-        Some(Cmd::Trust { cmd: None, yes }) => admin::trust(cx(), yes),
+        Some(Cmd::Trust { cmd: None, yes }) => admin::trust::trust(cx(), yes),
         Some(Cmd::Trust {
             cmd: Some(TrustCmd::Fingerprint),
             ..
         }) => {
-            println!("{}", store::fingerprint(&cx().age));
+            println!("{}", store::fingerprint(cx().age()?));
             if !store::pin_matches(cx()) {
                 eprintln!("note: this differs from what you last trusted here; see `pazz trust`");
             }
@@ -571,15 +435,15 @@ fn run() -> Result<()> {
         Some(Cmd::Trust {
             cmd: Some(TrustCmd::Verify),
             ..
-        }) => admin::verify(cx()),
+        }) => admin::trust::verify(cx()),
         Some(Cmd::Trust {
             cmd: Some(TrustCmd::Resign { yes }),
             ..
-        }) => admin::resign(cx(), yes),
+        }) => admin::trust::resign(cx(), yes),
         Some(Cmd::Trust {
             cmd: Some(TrustCmd::Window { days }),
             ..
-        }) => admin::window(cx(), days),
+        }) => admin::trust::window(cx(), days),
         Some(Cmd::Hook) => guard::hook(),
         Some(Cmd::Set { .. } | Cmd::Unset { .. } | Cmd::Settings) => unreachable!("handled before any vault is chosen"),
         Some(Cmd::AgentDocs { write, dir }) => {
@@ -630,7 +494,7 @@ fn run() -> Result<()> {
             args,
         }) => launch::run(
             cx(),
-            &pazz_agent_claude::Claude,
+            &pazz_agents::claude::Claude,
             &allow_env,
             &allow_protected,
             confirm,
@@ -644,7 +508,7 @@ fn run() -> Result<()> {
             args,
         }) => launch::run(
             cx(),
-            &pazz_agent_codex::Codex,
+            &pazz_agents::codex::Codex,
             &allow_env,
             &allow_protected,
             confirm,
@@ -659,7 +523,7 @@ fn run() -> Result<()> {
             args,
         }) => agent_container::run(
             cx(),
-            &pazz_agent_claude::Claude,
+            &pazz_agents::claude::Claude,
             &allow_env,
             &allow_protected,
             confirm,
@@ -673,7 +537,7 @@ fn run() -> Result<()> {
             args,
         }) => agent_container::run(
             cx(),
-            &pazz_agent_codex::Codex,
+            &pazz_agents::codex::Codex,
             &allow_env,
             &allow_protected,
             confirm,

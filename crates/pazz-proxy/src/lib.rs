@@ -5,8 +5,8 @@
 //! sandbox. No TLS is intercepted: clients reach the API through its base URL.
 //!
 //! Also the token registry and the `Relay` seam every placeholder protocol (HTTP here, Postgres in
-//! `pazz-pg`) plugs into, and the small HTTPS client the built-in store client uses.
-// Windows builds only what a container host passes on: placeholder types, the registry and the client
+//! `pazz-pg`) plugs into.
+// Windows builds only what a container host passes on: placeholder types and the registry
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -27,13 +27,11 @@ use zeroize::Zeroizing;
 pub mod fuzz_api;
 #[cfg(unix)]
 mod gateway;
-mod http;
 #[cfg(unix)]
 mod local;
 
 #[cfg(unix)]
 use gateway::Head;
-pub use http::{http, tcp_connect};
 #[cfg(unix)]
 pub use local::{Local, listen};
 
@@ -257,18 +255,6 @@ impl Registry {
             .find(|(t, _)| places.iter().any(|p| p.contains(t.as_str())))
             .map(|(t, (v, h, _, _))| (t.clone(), v.clone(), h.clone()))
     }
-}
-
-fn read_line(from: &mut impl Read) -> Result<String> {
-    let mut out = Vec::new();
-    let mut b = [0u8; 1];
-    while !out.ends_with(b"\r\n") {
-        if from.read(&mut b)? == 0 || out.len() > 4096 {
-            bail!("bad chunked body");
-        }
-        out.push(b[0]);
-    }
-    Ok(String::from_utf8(out)?)
 }
 
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {

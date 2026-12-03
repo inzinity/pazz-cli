@@ -274,7 +274,7 @@ On Linux the port answers only connections whose other end belongs to the same u
 1. The head within 30 s, at most 64 KiB, parsed strictly (`gateway::parse_head`): ASCII, CRLF only, an origin-form target, no `CONNECT`, HTTP/1.0 or 1.1, token-character header names, one `Content-Length` or `Transfer-Encoding: chunked`, never both. Otherwise `400`.
 2. The token is looked for in the target, every header value and Basic-decoded `Authorization`, among this owner's HTTP tokens only (`Registry::find`). None: `401`.
 3. `gateway::rewrite`: refused if another `Authorization` without the token is present, or the value holds control characters; the first path segment (`/VAR`) dropped; the token replaced by the value (percent-encoded in the path); `Host:` set to the tagged host; hop-by-hop, `Proxy-Authorization`, `Accept-Encoding`, `Expect`, `Upgrade`, `TE`, `Trailer` dropped; `Accept-Encoding: identity` and `Connection: close` added.
-4. TLS to `host:443`, verified against the webpki roots (`pazz_proxy::http::connect`); the body copied by length or re-framed chunk by chunk without extensions or trailers, at most 64 MiB (`gateway::copy_body`).
+4. TLS to `host:443`, verified against the webpki roots (`pazz_http::connect`); the body copied by length or re-framed chunk by chunk without extensions or trailers, at most 64 MiB (`gateway::copy_body`).
 5. The response (`gateway::respond`): interim `1xx` passed on; a transfer coding other than `chunked`, or a `Content-Encoding` other than `identity`, is `502`; chunked bodies de-chunked; every byte through `EchoMask`, so an echo of the value is masked in any split; `Connection: close`.
 
 ### 2.7 Postgres tunnel

@@ -7,10 +7,11 @@ authors = ["Stefan Zvonar"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/inzinity/pazz-cli"
 publish = false
-description = "pazz's HTTP placeholders: the token registry, the relay seam, the broker's gateway, pazz run's local port and a small HTTPS client"
+description = "pazz's HTTP placeholders: the token registry, the relay seam, the broker's gateway and pazz run's local port"
 
 [dependencies]
 pazz-core = { path = "../pazz-core" }
+pazz-http = { path = "../pazz-http" }
 anyhow = "1.0.104"
 base64 = "0.23.1"
 libc = "0.2.191"
@@ -20,7 +21,6 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
-webpki-roots = "1.0.12"
 zeroize = { version = "1.9.1", features = ["serde"] }
 
 [features]

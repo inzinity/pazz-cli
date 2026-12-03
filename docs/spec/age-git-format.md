@@ -1,6 +1,6 @@
 # pazz git vault format (age-git)
 
-Status: normative, implemented. Describes vault format 2 as pazz writes it, and how pazz still reads and upgrades format 1 vaults, trust pins, fingerprints and deploy tokens. Section 16 lists known weaknesses; section 17 the proposals, implemented and open. References name the crate module or function to read (`pazz_store_age::manifest::covers`, `src/admin.rs` `sync_one`).
+Status: normative, implemented. Describes vault format 2 as pazz writes it, and how pazz still reads and upgrades format 1 vaults, trust pins, fingerprints and deploy tokens. Section 16 lists known weaknesses; section 17 the proposals, implemented and open. References name the crate module or function to read (`pazz_store_age::manifest::covers`, `src/admin/sync.rs` `sync_one`).
 
 Key words MUST, MUST NOT, SHOULD, MAY are as in RFC 2119. "pazz" means the reference implementation. A **reader** decrypts entries. A **verifier** checks a checkout against signatures, the trust pin and rollback state. A **writer** changes the vault and re-signs it.
 
@@ -66,7 +66,7 @@ Paths are compared byte-for-byte. No Unicode normalisation or case folding is ap
 - `.identity.age` is an **armored** age file (`-----BEGIN AGE ENCRYPTED FILE-----`) with exactly one `scrypt` stanza. Its plaintext is the identity string with no trailing newline (`crypto::wrap_identity`). Readers also accept the binary form.
 - Writers MUST use scrypt work factor (log2 N) **18** (`crypto::WORK_FACTOR`). A `fast-kdf` test build uses 10 and prints a warning; such files MUST NOT be produced for real vaults.
 - Readers MUST refuse a work factor above **20** before running scrypt (`crypto::unwrap_identity`). They trim whitespace from the plaintext before parsing it.
-- `.identity.pub` is `identity.to_public()` (`age1…`) with no newline (`src/admin.rs` `init`).
+- `.identity.pub` is `identity.to_public()` (`age1…`) with no newline (`src/admin/vaults.rs` `init`).
 - Each machine keeps local copies of both files, taken at init or clone (§8). Unlocking uses the local `identity.age` and MUST refuse a key whose public key differs from the local `identity.pub` (`src/store/mod.rs` `load_identity`; skipped only if that copy is missing).
 
 ### 4.2 Recipients files (`.age-recipients`)
@@ -177,7 +177,7 @@ Loading the local manifest (`manifest::load`, via `load_checked` and `parse_veri
 6. Vault id against the recorded one (§5.6).
 7. Format 2: `trust` against the disk (§5.6).
 
-Manifests read from git history (the remote, the merge base, a restore) get steps 1–4 only, with sizes checked by `git cat-file -s` before reading (`src/admin.rs` `manifest_at`); the caller applies the rest as §10 says.
+Manifests read from git history (the remote, the merge base, a restore) get steps 1–4 only, with sizes checked by `git cat-file -s` before reading (`src/admin/sync.rs` `manifest_at`); the caller applies the rest as §10 says.
 
 ### 5.4 Version clock and rollback rule
 
@@ -198,7 +198,7 @@ Manifests read from git history (the remote, the merge base, a restore) get step
 
 **Trust map** (`pazz_store_age::trust_map`): for every trust file selected as in §7.1, plus root `.identity.age` if present, `trust[path] = hex(SHA-256(item))`, with `item` the tagged encoding of §7.2. A writer computes it from disk at every seal. Every load of a format 2 manifest MUST check that `trust` equals the map computed from disk, or refuse ("review with `pazz trust`"). So a clone with no pin yet still refuses a reader, signer, protected list or wrapped key that no signer signed, and so does a deployment.
 - pazz's own trust edits (`init -p`, git setup adding the merge-driver lines to a pinned `.gitattributes`, `deploy add`/`rm`, `env protect --team`, removing a folder that has its own recipients) re-pin and re-seal (`pazz_store_age::trust_and_reseal`). `pazz trust resign` re-pins and re-seals from disk (`reseal_from_disk`).
-- `pazz trust` re-pins after confirmation, then, if the signed map differs from disk, lists the differing paths, asks, and re-seals (`src/admin.rs` `trust`).
+- `pazz trust` re-pins after confirmation, then, if the signed map differs from disk, lists the differing paths, asks, and re-seals (`src/admin/trust.rs` `trust`).
 - Sync, after the rebase and the pin check, whenever at least one of `L` and `R` is format 2, refuses unless every path on disk or in `L.trust` or `R.trust` (including `.identity.age`) is, on disk, as some format 2 side lists it. Absent counts as a value: a deletion passes only if one side signed the file absent (W18).
 
 **Vault id**: `vault` names the vault.
@@ -210,7 +210,7 @@ Manifests read from git history (the remote, the merge base, a restore) get step
 
 ### 5.7 Expiry
 
-- Each seal sets `expires = now + window·86400 s` as a time (§3). `window` is carried from the sealed manifest (default 14) and changed with `pazz trust window <1..365>`, which re-seals (`src/admin.rs` `window`). When sync re-seals a merge, it takes the remote's `window` if `covers(R.clock, L.clock)` (equal clocks included), else the local one; a side without one falls back to the other.
+- Each seal sets `expires = now + window·86400 s` as a time (§3). `window` is carried from the sealed manifest (default 14) and changed with `pazz trust window <1..365>`, which re-seals (`src/admin/trust.rs` `window`). When sync re-seals a merge, it takes the remote's `window` if `covers(R.clock, L.clock)` (equal clocks included), else the local one; a side without one falls back to the other.
 - **Developer machines** never refuse an expired manifest. `pazz status`, `pazz doctor` and `pazz sync` warn when fewer than 3 days are left, or it has expired (`manifest::expiry_warning`).
 - **Renewal**: a `sync` re-seals (same entries, merged clock, new `expires`) and pushes when the manifest it would otherwise leave on disk fails to load or needs renewal, **and** the unlock agent is running. A manifest needs renewal if it has no `expires` or less than `window/2` is left (`manifest::needs_renewal`). A locked machine syncs without renewing. Autosync runs `sync`, so an unlocked machine with autosync keeps the vault fresh unattended; the same rule upgrades a format 1 vault.
 - **Deployments**: §11.3.
@@ -293,13 +293,13 @@ A compatible verifier MUST keep equivalents of `manifest.acked`, `recipients.pin
 
 ## 9. Git requirements
 
-- Bytes MUST round-trip exactly. pazz writes `.git/info/attributes` = `* -text\n` and sets `core.autocrlf=false` (`keep_bytes_exact`). A clone is made with `--no-checkout` and checked out only after this (`src/admin.rs` `init`).
+- Bytes MUST round-trip exactly. pazz writes `.git/info/attributes` = `* -text\n` and sets `core.autocrlf=false` (`keep_bytes_exact`). A clone is made with `--no-checkout` and checked out only after this (`src/admin/vaults.rs` `init`).
 - Root `.gitattributes` contains `.pazz-manifest merge=pazz-manifest` and `.pazz-manifest.sig merge=pazz-manifest`. The local config sets `merge.pazz-manifest.driver=true` (keep ours), because sync rebuilds the manifest (`git_setup`).
 - Git history and commit messages are not part of the format and are not trusted. History is used only to find the merge base (§10) and old versions (§10.1), both re-verified.
 
 ## 10. Sync algorithm
 
-`src/admin.rs` `sync_one`. A vault without a git remote is an error. Under the vault lock:
+`src/admin/sync.rs` `sync_one`. A vault without a git remote is an error. Under the vault lock:
 1. Run `git_setup`. `L` = local manifest, loaded per §5.3. Commit any pending changes and abort if they can't be committed.
 2. `git fetch`. If the branch has no upstream, push with `-u origin HEAD`, ack `L.clock`, and stop.
 3. `R` = manifest at `@{u}`, read with `git cat-file`/`git show` **without touching the working tree** and verified with the **local, pinned** signer set (`manifest_at`). If `@{u}` has no manifest: refuse if that revision has entries (`*.age` not starting with `.identity`); otherwise use an empty manifest if the acked clock is empty, and refuse if it isn't.
@@ -321,7 +321,7 @@ The working tree changes only at step 7. Steps 8–10 undo it on any failure.
 
 ### 10.1 Restoring from history
 
-`pazz history <name> --restore <rev>` (`src/admin.rs` `restore`). `rev` MUST NOT start with `-` or contain `:`. The `.age` and `.meta` blobs at `rev` are size-checked with `git cat-file -s` against the caps of §12 before reading. A past version is accepted only if the manifest at `rev`, verified with the **current** signers (`manifest_at`), maps `P` to `hash(ct@rev, meta@rev)`. The value is then written as a new version: encrypted to the current recipients, with the entry's current metadata, and sealed with a new clock.
+`pazz history <name> --restore <rev>` (`src/admin/sync.rs` `restore`). `rev` MUST NOT start with `-` or contain `:`. The `.age` and `.meta` blobs at `rev` are size-checked with `git cat-file -s` against the caps of §12 before reading. A past version is accepted only if the manifest at `rev`, verified with the **current** signers (`manifest_at`), maps `P` to `hash(ct@rev, meta@rev)`. The value is then written as a new version: encrypted to the current recipients, with the entry's current metadata, and sealed with a new clock.
 
 ## 11. Deployments
 
@@ -376,7 +376,7 @@ Deployments are read-only and hold no signing key.
 | entry `.age` | 1 MiB | `MAX_SECRET_FILE` (`pazz_store_age`) |
 | `.meta` | 64 KiB | `meta_bytes` |
 | recipients, signers, protected, wrapped identity at clone; trust file content hashed | 1 MiB | `TRUST_CAP` |
-| manifest | 16 MiB | `manifest::load_checked`, `src/admin.rs` `manifest_at`, `deploy::refresh_checkout` |
+| manifest | 16 MiB | `manifest::load_checked`, `src/admin/sync.rs` `manifest_at`, `deploy::refresh_checkout` |
 | manifest signature file | 1024 B | same |
 | deploy token file | 64 KiB | `deploy::token` |
 | scrypt work factor accepted | ≤ 20 | `crypto::unwrap_identity` |

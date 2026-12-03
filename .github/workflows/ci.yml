@@ -1,18 +1,14 @@
 name: ci
-# Day-to-day CI runs locally (scripts/ci.sh, also as the pre-push hook). GitHub runs it only:
-# - when an owner, member or collaborator approves a pull request to main (anyone can approve a
-#   public repo's pull request), so contributions are checked before they merge;
-# - by hand (Actions -> ci -> Run workflow), e.g. before a release.
-# This is also the only place the Windows build is checked. Actions are pinned to commits.
+# Runs on every pull request to main (free on a public repo) and by hand, e.g. before a release.
+# This is the only place the Windows build is checked. Actions are pinned to commits.
 on:
   workflow_dispatch:
-  pull_request_review:
-    types: [submitted]
+  pull_request:
+    branches: [main]
 permissions:
   contents: read
 jobs:
   test:
-    if: github.event_name == 'workflow_dispatch' || (github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -39,7 +35,6 @@ jobs:
           PAZZ_TEST_CODEX: "1"
       - run: cargo test --locked --bin pazz release_builds_use_the_full_work_factor
   build-windows:
-    if: github.event_name == 'workflow_dispatch' || (github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,7 +49,6 @@ jobs:
       # every unit test of every crate; the integration suites in tests/ are unix-only
       - run: cargo test --locked --features fast-kdf --workspace --lib --bins
   deny:
-    if: github.event_name == 'workflow_dispatch' || (github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

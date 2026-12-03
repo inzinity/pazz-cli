@@ -72,11 +72,12 @@ fn run() -> Result<()> {
     if matches!(cli.cmd, Some(Cmd::Hook)) {
         return guard::hook();
     }
+    // the session's broker, decided once: every brokered path below follows this one reading
+    let broker_sock = std::env::var_os("PAZZ_BROKER").map(std::path::PathBuf::from);
     let command = policy::command(cli.cmd.as_ref().map_or("ls", Cmd::policy_name)).expect("every command has a row");
     // inside a broker's boundary `claude` and `codex` start the agent without a sandbox of their own:
     // there is nothing for a person to set up
-    let in_boundary =
-        std::env::var_os("PAZZ_BROKER").is_some() && matches!(cli.cmd, Some(Cmd::Claude { .. } | Cmd::Codex { .. }));
+    let in_boundary = broker_sock.is_some() && matches!(cli.cmd, Some(Cmd::Claude { .. } | Cmd::Codex { .. }));
     if !in_boundary {
         policy::gate(ctx::caller(), command)?;
     }
@@ -92,7 +93,7 @@ fn run() -> Result<()> {
         vault::first_run()?;
     }
     // inside a session or container pazz started, pazz is reached through PAZZ_BROKER (unix only)
-    let started_by_pazz = cfg!(unix) && std::env::var_os("PAZZ_BROKER").is_some();
+    let started_by_pazz = cfg!(unix) && broker_sock.is_some();
     if ctx::caller() == pazz_core::Caller::PlainAgent && !started_by_pazz {
         agents::check_plain(vault::load()?.plain_agents)?;
     }
@@ -105,7 +106,7 @@ fn run() -> Result<()> {
         Some(Cmd::Unset { name }) => return settings::unset(name, set_env),
         Some(Cmd::Settings) => {
             // in a session the environment comes with it (PAZZ_ENV); the agent can't read your config
-            let env = if std::env::var_os("PAZZ_BROKER").is_some() {
+            let env = if broker_sock.is_some() {
                 cli.environment.clone().filter(|e| e != "none")
             } else {
                 envs::select(None, cli.environment.as_deref(), &vault::project_of(&vault::cwd()?))?
@@ -134,8 +135,8 @@ fn run() -> Result<()> {
     }
     // the agent's own OS account has no vaults: everything goes through the user's broker
     #[cfg(unix)]
-    if let Some(sock) = std::env::var_os("PAZZ_BROKER") {
-        return broker::client_cmd(std::path::Path::new(&sock), command, cli);
+    if let Some(sock) = &broker_sock {
+        return broker::client_cmd(sock, command, cli);
     }
     let v = cli.vault.as_deref();
     let selected = match &cli.cmd {

@@ -85,7 +85,7 @@ Ten crates (dependency graph in [architecture.md](architecture.md#crates)): `cra
 | `scan.rs` | `pazz scan`: stored values in files, staged changes, transcripts (where each agent adapter says it keeps them) | git in untrusted repos, human-only |
 | `push.rs` | `pazz push github`: values to `gh secret set` on stdin | human-only, never an argument, repo and environment names checked before they reach `gh` |
 | `settings.rs`, `needs.rs`, `doctor.rs` | `pazz.toml` (settings, `[needs]`), `pazz doctor` | untrusted project file; a secret written into a committed file (`looks_secret`, the checks in `run`); settings named like `PATH` or `LD_PRELOAD`; settings a direct run or a container uses only after review (`settings.reviewed` pin) |
-| `autosync.rs` | scheduled unattended sync (launchd, systemd user timer) | runs without a person; must never prompt, pick a side or accept trust changes |
+| `autosync.rs` | scheduled unattended sync (launchd, systemd user timer, Windows Task Scheduler) | runs without a person; must never prompt, pick a side or accept trust changes |
 | `admin.rs` | init/clone, sync and manifest merge, `trust` (verify, resign), history and `--restore` | merge logic, TOFU, restoring only signed versions |
 | `grants.rs` | `pazz allow` and the `request-access` dialog: grants kept in the user's config (rules in `pazz-core` `grants.rs`) | dialog text, what is saved after the dialog |
 | `ops.rs` | secret commands (insert, generate, request, tag, rm, mv, cp, …), with the checks of each write in `pazz-core` `write.rs`; the vault as a write sees it (`impl pazz_core::write::Vault for Ctx`); dialogs | agent scope confinement, dialog text |

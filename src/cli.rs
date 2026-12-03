@@ -283,7 +283,8 @@ pub enum Cmd {
         #[arg(long, hide = true)]
         unattended: bool,
     },
-    /// Keep every vault synced in the background (launchd on macOS, a systemd timer on Linux)
+    /// Keep every git vault synced in the background (launchd on macOS, a systemd timer on Linux,
+    /// Task Scheduler on Windows)
     Autosync {
         #[command(subcommand)]
         cmd: AutosyncCmd,
@@ -556,7 +557,7 @@ pub enum TrustCmd {
 
 #[derive(Subcommand)]
 pub enum AutosyncCmd {
-    /// Start: sync every vault every N minutes
+    /// Start: sync every git vault every N minutes
     On {
         #[arg(long, default_value_t = 15, value_name = "MINUTES")]
         every: u64,

@@ -35,7 +35,7 @@ Every limitation is written down ([SECURITY.md](../SECURITY.md#known-limitations
 | Principle | Enforced by | See |
 |---|---|---|
 | 1. Use, never see | `pazz run` puts values into one command's environment and masks its output; no other broker op returns a value; tagged keys reach agents only as placeholders, swapped by Claude Code's proxy or pazz's broker | [Using a secret](#using-a-secret), [Placeholders](#placeholders) |
-| 2. Core decides | `pazz_core::policy` (caller, command table, environments, reach, run floor), `pazz_core::envs`, `session`, `grants`, `Guarded` around every store; `pazz_broker::answer` applies them to every brokered request | [The core and its plugins](#the-core-and-its-plugins) |
+| 2. Core decides | `pazz_core::policy` (caller, command table, environments, reach, run floor), `pazz_core::envs`, `session`, `grants`, `approval`, `write` (every write's checks), `Guarded` around every store; `ops` and `pazz_broker::answer` apply them | [The core and its plugins](#the-core-and-its-plugins) |
 | 3. Fail closed | `Guarded` (store errors, metadata, names), the signed manifest and trust pin, approvals that time out to no, `failIfUnavailable` sandboxes and a Codex sandbox probed before launch, peer checks that refuse what they can't identify | [threat-model.md](spec/threat-model.md) |
 | 4. Convenient by default | sessions take scope and unprotected environments from the directory; `pazz` commands pre-approved in sessions; `pazz request` asks you for a value in a dialog | [Agent sessions](#agent-sessions) |
 | 5. Build on what exists | Claude Code's and Codex's sandboxes, configured by pazz; stores behind `Store`; age and git | [Agent sessions](#agent-sessions), [Backend vaults](#backend-vaults) |
@@ -107,11 +107,11 @@ flowchart BT
     proxy & age & claude & codex --> core
 ```
 
-Arrows point at what a crate depends on. Every crate depends on `pazz-core`; only the arrows from crates that depend on nothing else are drawn. Nothing depends on the root package, and `pazz-core` depends on none of the others (nor on git, sockets, crypto or the CLI). `pazz-broker` reaches stores, the user's config and dialogs only through its `Host` and `Vault` traits, which the root package implements (`broker::Cli`, `ctx::Ctx`).
+Arrows point at what a crate depends on. Every crate depends on `pazz-core`; only the arrows from crates that depend on nothing else are drawn. Nothing depends on the root package, and `pazz-core` depends on none of the others (nor on git, sockets, crypto or the CLI). `pazz-broker` reaches stores, the user's config and dialogs only through its `Host` and `Vault` traits, which the root package implements (`broker::Cli`, `ctx::Ctx`); `Vault` extends `pazz_core::write::Vault`, the same view of a vault a direct command's writes use.
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `pazz-core` | `Caller` and the command table (`policy::COMMANDS`: gate, whether agents may run it, broker op, whether a deployment answers); environments (`envs`), what a session is served (`session`), sandbox grants (`grants`), reach and run floor; names, metadata, masking; the `Store` trait and `Guarded`; the `Agent` and `Sandbox` traits and `Plan`; the broker's wire types (`Req`, `Resp`, `Code`) | — |
+| `pazz-core` | `Caller` and the command table (`policy::COMMANDS`: gate, whether agents may run it, broker op, whether a deployment answers); environments (`envs`), what a session is served (`session`), approvals (`approval`), every write's checks (`write`), sandbox grants (`grants`), reach and run floor; names, metadata, masking; the `Store` trait and `Guarded`; the `Agent` and `Sandbox` traits and `Plan`; the broker's wire types (`Req`, `Resp`, `Code`) | — |
 | `pazz-broker` | `Policy`, `answer` (and the deployment's `answer_fixed`), release, approvals with the quiet period and session allow-list, the unix-socket server with peer uid and session checks (`peer`), tunnel dispatch to the relays, the request log | core, proxy, pg |
 | `pazz-store-age` | the git vault as `AgeGit`: entries, metadata, the signed manifest, trust pin and fingerprint, the vault's git, age and Ed25519 crypto; its key through `Keys`, so it never prompts | core |
 | `pazz-store-helper` | `Helper`: the store protocol v1 runner (absolute path, sha256 pin, one request per process, output caps, deadline, process group or job object) and the built-in Vault/OpenBao KV v2 client | core, proxy (HTTPS client) |

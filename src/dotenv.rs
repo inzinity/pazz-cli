@@ -1,7 +1,7 @@
 //! `pazz import`: moves the secrets of `.env` files into the vault, where they are encrypted, signed
 //! and scoped, and no longer sit in plaintext next to the code an agent reads.
 use crate::ctx::Ctx;
-use crate::{envs, guard, ops, store};
+use crate::{guard, ops, store};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 use zeroize::Zeroizing;
@@ -161,12 +161,9 @@ pub fn import(cx: &Ctx, files: &[std::path::PathBuf], force: bool, dry: bool) ->
                     None => store::target_without_env(&n)?,
                 },
             )?;
-            if cx.caller.is_agent() {
-                envs::check_shared_write(cx, &t)?;
-            } else if done.is_empty() && skipped.is_empty() && !dry {
-                // one question per file: its values all go to the same level
-                envs::confirm_shared_write(cx, &t)?;
-            }
+            // one question per file: its values all go to the same level
+            let ask = done.is_empty() && skipped.is_empty() && !dry && !cx.shared_chosen;
+            pazz_core::write::check_shared(cx.caller, cx, &t, ask.then_some(&ops::confirm))?;
             if store::exists(cx, &t)? && !force {
                 skipped.push(t);
             } else {

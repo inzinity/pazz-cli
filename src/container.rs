@@ -95,8 +95,7 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
         } else {
             pazz_broker::Confirm::Off
         },
-        approved: Default::default(),
-        quiet_until: Default::default(),
+        approvals: Default::default(),
         include_parents: false,
         envs: envs.clone(),
         opened: o.allow_protected.clone(),

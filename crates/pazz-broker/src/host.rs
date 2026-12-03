@@ -1,7 +1,8 @@
-//! What the broker asks of the program it runs in. The broker decides who may ask what; the host
+//! What the broker asks of the program it runs in. The core decides who may ask what; the host
 //! owns the user's config, the stores and the person's desktop, and carries out what was decided.
 use anyhow::Result;
-use pazz_core::{Caller, Guarded, Store};
+use pazz_core::Caller;
+use pazz_core::approval::Approval;
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -25,43 +26,12 @@ pub trait Host: Sync {
     fn request_grants(&self, project: &Path, words: &[String], why: Option<&str>) -> Result<String>;
 }
 
-/// One request's view of a vault, through the host's stores and rules.
-pub trait Vault {
+/// One request's view of a vault, through the host's stores and rules: what every write needs
+/// (`pazz_core::write::Vault`), and what only a broker reads.
+pub trait Vault: pazz_core::write::Vault {
     fn name(&self) -> &str;
     /// The selected environment; `None` is the shared values only.
     fn env(&self) -> Option<&str>;
-    /// Forgets what was read, so what follows reads the store as it is now.
-    fn forget(&self);
-    fn guarded(&self) -> Guarded<'_, Box<dyn Store + '_>>;
-    /// Protected environment names: the user's and the vault's own.
-    fn protected(&self) -> Result<Vec<String>>;
-    /// (variable, path) for each secret directly in `scope` and each parent down to `floor`.
-    fn scope_entries(&self, scope: &str, floor: &str) -> Result<Vec<(String, String)>>;
     /// (variable, path) for each secret directly in `folder`.
     fn folder_entries(&self, folder: &str) -> Result<Vec<(String, String)>>;
-    /// Whether an entry is there, even one the store doesn't list (an unsigned file in a git vault).
-    fn exists(&self, path: &str) -> Result<bool>;
-    /// Stores a value with its metadata, as `verb`. The keywords and description are not compared
-    /// with the value here: a value the person typed must not be probed by the agent's keywords.
-    fn write(
-        &self,
-        path: &str,
-        value: &str,
-        keywords: &[String],
-        description: Option<String>,
-        verb: &str,
-    ) -> Result<()>;
-    fn tag(&self, path: &str, keywords: &[String], description: Option<String>) -> Result<()>;
-    fn remove(&self, path: &str) -> Result<()>;
 }
-
-pub enum Approval {
-    Deny,
-    Once,
-    Session,
-    /// the dialog timed out: the person may be away, which is not a "no"
-    NoAnswer,
-}
-
-/// What the agent is told when a dialog times out, so it neither reads it as a "no" nor gives up.
-pub const NO_ANSWER: &str = "no answer: the dialog closed unanswered after 5 minutes; ask again when the user is back";

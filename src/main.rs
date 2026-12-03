@@ -75,8 +75,10 @@ fn run() -> Result<()> {
     let broker_sock = std::env::var_os("PAZZ_BROKER").map(std::path::PathBuf::from);
     let command = policy::command(cli.cmd.as_ref().map_or("ls", Cmd::policy_name)).expect("every command has a row");
     // inside a broker's boundary `claude` and `codex` start the agent without a sandbox of their own:
-    // there is nothing for a person to set up
-    let in_boundary = broker_sock.is_some() && matches!(cli.cmd, Some(Cmd::Claude { .. } | Cmd::Codex { .. }));
+    // there is nothing for a person to set up. Unix only: Windows has no brokered client, so there
+    // the variable would only skip the gate and start a container session with the user's vault
+    let in_boundary =
+        cfg!(unix) && broker_sock.is_some() && matches!(cli.cmd, Some(Cmd::Claude { .. } | Cmd::Codex { .. }));
     if !in_boundary {
         policy::gate(ctx::caller(), command)?;
     }

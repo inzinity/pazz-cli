@@ -459,8 +459,8 @@ pub fn client_cmd(sock: &Path, command: &pazz_core::policy::Command, cli: crate:
             crate::dotenv::import_via(sock, &crate::default_env_file(files), force, dry_run)
         }
         // inside a container (or for an agent account): no sandbox to set up, the boundary is here
-        Some(Cmd::Claude { args, .. }) => crate::launch::run_brokered(&pazz_agent_claude::Claude, sock, &args),
-        Some(Cmd::Codex { args, .. }) => crate::launch::run_brokered(&pazz_agent_codex::Codex, sock, &args),
+        Some(Cmd::Claude { args, .. }) => crate::launch::run_brokered(&pazz_agents::claude::Claude, sock, &args),
+        Some(Cmd::Codex { args, .. }) => crate::launch::run_brokered(&pazz_agents::codex::Codex, sock, &args),
         _ => Err(refused()),
     }
 }

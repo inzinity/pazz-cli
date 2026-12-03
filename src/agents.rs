@@ -1,8 +1,8 @@
 //! The coding agents pazz knows. Any other agent works behind `PAZZ_BROKER` without an adapter.
 use crate::vault::PlainAgents;
 use anyhow::{Result, bail};
-use pazz_agent_claude::Claude;
-use pazz_agent_codex::Codex;
+use pazz_agents::claude::Claude;
+use pazz_agents::codex::Codex;
 use pazz_core::agent::Agent;
 use pazz_core::policy::GENERIC_MARKERS;
 

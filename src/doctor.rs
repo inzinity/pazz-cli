@@ -173,10 +173,10 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
     #[cfg(unix)]
     match version("claude") {
         Some(ver) => {
-            if pazz_agent_claude::masking_ok().unwrap_or(false) {
+            if pazz_agents::claude::masking_ok().unwrap_or(false) {
                 r.ok(&format!("Claude Code {ver}: `pazz claude` with host masking"));
             } else {
-                let (a, b, c) = pazz_agent_claude::MASKING;
+                let (a, b, c) = pazz_agents::claude::MASKING;
                 r.warn(&format!(
                     "Claude Code {ver}: update for host-tagged secrets (needs {a}.{b}.{c} or later)"
                 ));

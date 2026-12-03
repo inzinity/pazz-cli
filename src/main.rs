@@ -494,7 +494,7 @@ fn run() -> Result<()> {
             args,
         }) => launch::run(
             cx(),
-            &pazz_agent_claude::Claude,
+            &pazz_agents::claude::Claude,
             &allow_env,
             &allow_protected,
             confirm,
@@ -508,7 +508,7 @@ fn run() -> Result<()> {
             args,
         }) => launch::run(
             cx(),
-            &pazz_agent_codex::Codex,
+            &pazz_agents::codex::Codex,
             &allow_env,
             &allow_protected,
             confirm,
@@ -523,7 +523,7 @@ fn run() -> Result<()> {
             args,
         }) => agent_container::run(
             cx(),
-            &pazz_agent_claude::Claude,
+            &pazz_agents::claude::Claude,
             &allow_env,
             &allow_protected,
             confirm,
@@ -537,7 +537,7 @@ fn run() -> Result<()> {
             args,
         }) => agent_container::run(
             cx(),
-            &pazz_agent_codex::Codex,
+            &pazz_agents::codex::Codex,
             &allow_env,
             &allow_protected,
             confirm,

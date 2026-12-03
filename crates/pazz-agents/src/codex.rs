@@ -308,16 +308,16 @@ mod tests {
         let git = [PathBuf::from("/work/app/.git/hooks")];
         assert_eq!(
             render("/work/app", Some("dev"), &git, "deny"),
-            include_str!("../golden/dev.txt")
+            include_str!("../golden/codex-dev.txt")
         );
         assert_eq!(
             render("/work/app2", None, &[], "deny"),
-            include_str!("../golden/plain.txt")
+            include_str!("../golden/codex-plain.txt")
         );
         // Linux: the socket's directory stays readable, or connecting to the socket fails
         assert_eq!(
             render("/work/app2", None, &[], "read"),
-            include_str!("../golden/plain.txt")
+            include_str!("../golden/codex-plain.txt")
                 .replace(r#""/run/user/501/pazz"="deny""#, r#""/run/user/501/pazz"="read""#)
         );
     }
@@ -332,7 +332,7 @@ mod tests {
         assert_eq!(args.last().unwrap(), "hi");
         assert_eq!(
             lines(args[1..args.len() - 1].to_vec()),
-            include_str!("../golden/brokered.txt")
+            include_str!("../golden/codex-brokered.txt")
         );
         assert!(l.config.is_none());
     }

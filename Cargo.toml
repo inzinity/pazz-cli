@@ -19,8 +19,7 @@ description = "Guardrails between AI coding agents and your secrets: agents use 
 members = ["crates/*"]
 
 [dependencies]
-pazz-agent-claude = { path = "crates/pazz-agent-claude" }
-pazz-agent-codex = { path = "crates/pazz-agent-codex" }
+pazz-agents = { path = "crates/pazz-agents" }
 pazz-broker = { path = "crates/pazz-broker" }
 pazz-core = { path = "crates/pazz-core" }
 pazz-pg = { path = "crates/pazz-pg" }

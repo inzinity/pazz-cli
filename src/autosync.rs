@@ -191,16 +191,17 @@ fn schedule(exe: &std::path::Path, minutes: u64) -> Result<()> {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     );
-    let file = tempfile::Builder::new().suffix(".xml").tempfile()?;
+    // closed before schtasks runs: it can't read a file another process holds open
+    let file = tempfile::Builder::new().suffix(".xml").tempfile()?.into_temp_path();
     // schtasks reads task XML as UTF-16
     let bytes: Vec<u8> = [0xFF, 0xFE]
         .into_iter()
         .chain(task.encode_utf16().flat_map(u16::to_le_bytes))
         .collect();
-    std::fs::write(file.path(), bytes)?;
+    std::fs::write(&file, bytes)?;
     run(
         "schtasks",
-        &["/Create", "/F", "/TN", TASK, "/XML", &file.path().display().to_string()],
+        &["/Create", "/F", "/TN", TASK, "/XML", &file.display().to_string()],
     )
 }
 

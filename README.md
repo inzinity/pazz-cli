@@ -178,8 +178,8 @@ The core is small and meant to be audited on its own; everything else is a plugi
 |---|---|---|---|
 | Core | every decision | `pazz-core`, `pazz-broker` | the rules, and the broker that serves sessions, other sandboxes, dev containers and deployments |
 | Stores | which names exist, their values and metadata | `pazz-store-age`, `pazz-store-helper` | the git vault (default); HashiCorp Vault and OpenBao built in; 1Password, Himitsu and any other store through a [helper](docs/backends.md) |
-| Agents and sandboxes | the agent's sandbox config for the core's plan; which flags would open it | `pazz-agent-claude`, `pazz-agent-codex`, `pazz-sandbox-container` | Claude Code's and Codex's own sandboxes; a container on native Windows and in dev containers; any other agent through `PAZZ_BROKER` |
-| Injectors | carry a released value to where it is used | `pazz-proxy`, `pazz-pg` | HTTP and Postgres placeholders; environment variables for one command (`pazz run`, in the CLI) |
+| Agents and sandboxes | the agent's sandbox config for the core's plan; which flags would open it | `pazz-agents`, `pazz-sandbox-container` | Claude Code's and Codex's own sandboxes; a container on native Windows and in dev containers; any other agent through `PAZZ_BROKER` |
+| Injectors | carry a released value to where it is used | `pazz-proxy`, `pazz-pg`, `pazz-http` | HTTP and Postgres placeholders; environment variables for one command (`pazz run`, in the CLI) |
 
 The CLI (the root package) is the program around them: commands, the unlock agent, sync and deployments. How the parts fit: [docs/architecture.md](docs/architecture.md); exact rules, formats and protocols: [docs/spec/](docs/spec/README.md).
 

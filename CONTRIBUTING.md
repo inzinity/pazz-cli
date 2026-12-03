@@ -69,7 +69,7 @@ Add tests to the file that matches the area you changed:
 | Agent guards | `tests/guards.rs` |
 | Sync and integrity | `tests/rollback.rs` |
 | Broker, placeholders | `tests/broker.rs` |
-| `pazz claude` / `pazz codex` | `tests/launch.rs`; what each agent is given, byte for byte, in the golden tests of `crates/pazz-agent-claude` and `crates/pazz-agent-codex` (a change to the generated settings or `-c` overrides updates their `golden/` files on purpose) |
+| `pazz claude` / `pazz codex` | `tests/launch.rs`; what each agent is given, byte for byte, in the golden tests of `crates/pazz-agents` (a change to the generated settings or `-c` overrides updates its `golden/` files on purpose) |
 | `pazz deploy` | `tests/deploy.rs` |
 | Backend vaults, helper protocol | `tests/backend.rs` (and `scripts/e2e-backend.sh` with a real OpenBao) |
 | `pazz container`, relay | `tests/container.rs` (and `scripts/e2e-container.sh` with a real engine; `scripts/e2e-container.ps1` on native Windows) |

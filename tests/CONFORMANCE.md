@@ -35,7 +35,7 @@ Real stores: `scripts/e2e-backend.sh` (OpenBao), `scripts/e2e-1password.sh` (`OP
 
 ## Sandbox
 
-Fake agent binaries check what pazz hands each sandbox; that the real sandboxes enforce it is `scripts/e2e-agents.sh` (runs `scripts/e2e-agent.sh` inside each agent), and the Windows agent container is `scripts/e2e-container.sh` / `.ps1`. What each native sandbox renders from a fixed `Plan` is pinned byte for byte by golden files: `pazz-agent-claude` `tests::settings_match_the_golden_files`, `brokered_settings_match_the_golden_file`; `pazz-agent-codex` `tests::overrides_match_the_golden_files`, `brokered_overrides_match_the_golden_file`.
+Fake agent binaries check what pazz hands each sandbox; that the real sandboxes enforce it is `scripts/e2e-agents.sh` (runs `scripts/e2e-agent.sh` inside each agent), and the Windows agent container is `scripts/e2e-container.sh` / `.ps1`. What each native sandbox renders from a fixed `Plan` is pinned byte for byte by golden files: `pazz-agents` `claude::tests::settings_match_the_golden_files`, `brokered_settings_match_the_golden_file`; `codex::tests::overrides_match_the_golden_files`, `brokered_overrides_match_the_golden_file`.
 
 | # | Tests |
 |---|---|
@@ -61,7 +61,7 @@ Fake agent binaries check what pazz hands each sandbox; that the real sandboxes 
 | R4 | `r4_a_database_placeholder_is_unusable_once_its_run_has_ended`; HTTP: `broker.rs::host_tagged_secrets_reach_the_command_only_as_placeholders` |
 | R5 | `r5_a_secret_tagged_only_with_wildcards_is_refused_and_nothing_else_is_released`; `broker.rs::tagged_aws_keys_are_refused_where_nothing_can_re_sign_them`, `a_database_placeholder_logs_in_only_at_its_tagged_host` (host mismatch) |
 | R6 | unit tests in `pazz-proxy`: `a_failed_issue_revokes_the_tokens_issued_before_it` (a relay refusing a value part-way), `at_the_cap_a_partly_issued_run_leaves_no_token_behind` (the 10,000-token cap); the R5 test pins that every check runs before any token is issued |
-| R7 | `r7_a_database_relay_verifies_the_servers_certificate_when_the_url_says_so` (self-signed refused with `verify-full`, accepted with `require` as libpq does); HTTP upstream TLS: e2e-backend.sh (success path only), `crates/pazz-proxy/src/http.rs` |
+| R7 | `r7_a_database_relay_verifies_the_servers_certificate_when_the_url_says_so` (self-signed refused with `verify-full`, accepted with `require` as libpq does); HTTP upstream TLS: e2e-backend.sh (success path only), `crates/pazz-http/src/lib.rs` |
 
 Real upstreams: `scripts/e2e-postgres.sh`, `scripts/e2e-backend.sh`.
 

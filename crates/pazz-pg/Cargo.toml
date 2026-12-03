@@ -11,6 +11,7 @@ description = "pazz's Postgres placeholders: the broker logs in with the real pa
 
 [dependencies]
 pazz-core = { path = "../pazz-core" }
+pazz-http = { path = "../pazz-http" }
 pazz-proxy = { path = "../pazz-proxy" }
 anyhow = "1.0.104"
 base64 = "0.23.1"

@@ -532,7 +532,7 @@ mod vault_kv {
             if let Some(ns) = &self.namespace {
                 headers.push(("X-Vault-Namespace", ns.clone()));
             }
-            let (status, bytes) = pazz_proxy::http(
+            let (status, bytes) = pazz_http::http(
                 method,
                 &self.addr,
                 path,

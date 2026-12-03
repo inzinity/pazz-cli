@@ -1,5 +1,11 @@
-//! A small HTTP/1.1 client and TLS connections, for the gateway and the built-in store client.
-use super::*;
+//! A small HTTP/1.1 client and TLS connections, for the placeholder gateway, Postgres and the
+//! built-in store client. Its own crate so a store client needs none of the placeholder machinery.
+use anyhow::{Context, Result, bail};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// A plain HTTP/1.1 exchange for the built-in backend client: `base` is `http(s)://host[:port]`.
 /// Returns the status and the (de-chunked) body.
@@ -69,7 +75,7 @@ pub fn http(
         t.set_read_timeout(Some(Duration::from_secs(60)))?;
         send(&mut { t })?;
     }
-    let end = find(&raw, b"\r\n\r\n").context("no response")? + 4;
+    let end = memchr::memmem::find(&raw, b"\r\n\r\n").context("no response")? + 4;
     let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
     let status: u16 = head
         .split(' ')
@@ -97,11 +103,11 @@ pub fn http(
     Ok((status, body.to_vec()))
 }
 
-pub(super) trait ReadWrite: Read + Write {}
+trait ReadWrite: Read + Write {}
 impl<T: Read + Write> ReadWrite for T {}
 
 /// The whole answer, within a minute however slowly it trickles in.
-pub(super) fn read_upstream_all(s: &mut dyn ReadWrite, out: &mut Vec<u8>) -> std::io::Result<()> {
+fn read_upstream_all(s: &mut dyn ReadWrite, out: &mut Vec<u8>) -> std::io::Result<()> {
     let mut buf = [0u8; 16 << 10];
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
@@ -138,13 +144,13 @@ pub fn tcp_connect(host: &str, port: u16) -> Result<TcpStream> {
     Err(last.map_or_else(|| anyhow::anyhow!("{host} has no address"), Into::into))
 }
 
-pub(super) fn connect(host: &str, port: u16) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>> {
+pub fn connect(host: &str, port: u16) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>> {
     connect_with(host, port, None)
 }
 
 /// TLS to `host`, verified against Mozilla's roots plus, for a store with its own CA, the
 /// certificates in `ca_file` (PEM).
-pub(super) fn connect_with(
+fn connect_with(
     host: &str,
     port: u16,
     ca_file: Option<&Path>,
@@ -168,4 +174,17 @@ pub(super) fn connect_with(
     tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
     let conn = rustls::ClientConnection::new(Arc::new(config), name)?;
     Ok(rustls::StreamOwned::new(conn, tcp))
+}
+
+/// One line of a chunked body, `\r\n` included.
+pub fn read_line(from: &mut impl Read) -> Result<String> {
+    let mut out = Vec::new();
+    let mut b = [0u8; 1];
+    while !out.ends_with(b"\r\n") {
+        if from.read(&mut b)? == 0 || out.len() > 4096 {
+            bail!("bad chunked body");
+        }
+        out.push(b[0]);
+    }
+    Ok(String::from_utf8(out)?)
 }

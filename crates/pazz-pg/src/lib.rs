@@ -314,7 +314,7 @@ impl rustls::client::danger::ServerCertVerifier for AnyCert {
 }
 
 fn upstream(u: &Url) -> Result<Box<dyn Stream>> {
-    let mut tcp = pazz_proxy::tcp_connect(&u.host, u.port).with_context(|| format!("connecting to {}", u.host))?;
+    let mut tcp = pazz_http::tcp_connect(&u.host, u.port).with_context(|| format!("connecting to {}", u.host))?;
     tcp.set_read_timeout(Some(Duration::from_secs(30)))?;
     if u.sslmode == "disable" {
         return Ok(Box::new(tcp));

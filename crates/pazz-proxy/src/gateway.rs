@@ -1,7 +1,7 @@
 //! The broker's side: one HTTP request from a run, checked strictly, the token swapped for the
 //! value, sent over TLS to the tagged host only, and the response masked on its way back.
-use super::http::connect;
 use super::*;
+use pazz_http::{connect, read_line};
 
 /// A request head, parsed strictly: anything two HTTP parsers might read differently is refused.
 pub(super) struct Head {

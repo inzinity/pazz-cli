@@ -48,19 +48,19 @@ impl write::Vault for Ctx {
 
     fn tag(&self, path: &str, keywords: &[String], description: Option<String>) -> Result<()> {
         apply_meta(self, path, keywords, description, None)?;
-        store::commit(&self.age, &format!("tag {path}"));
+        store::commit(self, &format!("tag {path}"));
         Ok(())
     }
 
     fn remove(&self, path: &str) -> Result<()> {
         store::remove(self, path)?;
-        store::commit(&self.age, &format!("remove {path}"));
+        store::commit(self, &format!("remove {path}"));
         Ok(())
     }
 
     fn remove_dir(&self, path: &str) -> Result<()> {
         store::remove_dir(self, path)?;
-        store::commit(&self.age, &format!("remove {path}"));
+        store::commit(self, &format!("remove {path}"));
         Ok(())
     }
 }
@@ -214,7 +214,7 @@ pub fn tag(
     }
     let mut m = store::try_read_meta(cx, &p)?;
     if !reach.is_empty() {
-        if store::on_backend(cx) {
+        if cx.git().is_none() {
             bail!("this vault's backend keeps no reach hosts");
         }
         for h in reach {
@@ -272,7 +272,7 @@ pub fn tag(
     if changed {
         store::write_meta(cx, &p, &m)?;
     }
-    store::commit(&cx.age, &format!("tag {p}"));
+    store::commit(cx, &format!("tag {p}"));
     Ok(())
 }
 
@@ -375,7 +375,7 @@ pub fn edit(cx: &Ctx, name: &str) -> Result<()> {
     }
     store::write(cx, &t, &new)?;
     store::rotated(cx, &t)?;
-    store::commit(&cx.age, &format!("edit {t}"));
+    store::commit(cx, &format!("edit {t}"));
     Ok(())
 }
 
@@ -617,7 +617,7 @@ pub fn write_value(
     store::write(cx, t, v.as_bytes())?;
     store::rotated(cx, t)?;
     apply_meta(cx, t, keywords, description, None)?;
-    store::commit(&cx.age, &format!("{verb} {t}"));
+    store::commit(cx, &format!("{verb} {t}"));
     Ok(())
 }
 
@@ -792,7 +792,7 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
             )));
         }
     }
-    store::commit(&cx.age, &format!("import from vault {}", sv.name));
+    store::commit(cx, &format!("import from vault {}", sv.name));
     if remove {
         let cx = scx;
         if store::exists(cx, &src)? {
@@ -800,7 +800,7 @@ pub fn transfer(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool) -> Re
         } else if !src.is_empty() {
             store::remove_dir(cx, &src)?;
         }
-        store::commit(&cx.age, &format!("move {src} out"));
+        store::commit(cx, &format!("move {src} out"));
     }
     Ok(())
 }
@@ -865,9 +865,6 @@ pub fn transfer_within(cx: &Ctx, from: &str, to: &str, remove: bool, force: bool
             store::remove(cx, s)?;
         }
     }
-    store::commit(
-        &cx.age,
-        &format!("{} {src} to {dst}", if remove { "move" } else { "copy" }),
-    );
+    store::commit(cx, &format!("{} {src} to {dst}", if remove { "move" } else { "copy" }));
     Ok(())
 }

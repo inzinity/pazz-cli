@@ -33,7 +33,7 @@ pub fn scope_cmd(cmd: ScopeCmd) -> Result<()> {
 /// `--team` changes the vault's own list, which only a git vault keeps.
 fn team_vault() -> Result<Ctx> {
     let cx = Ctx::new(vault::resolve(None, false)?, None);
-    if store::on_backend(&cx) {
+    if cx.git().is_none() {
         bail!(
             "vault {} is in another store, which keeps no pazz policy; protect it on this machine (without --team)",
             cx.vault.name
@@ -55,7 +55,7 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             println!("protected on this machine: {}", envs::protected(&cfg, None)?.join(", "));
             if let Ok(v) = vault::resolve(None, false) {
                 let cx = &Ctx::new(v, None);
-                if !store::on_backend(cx) {
+                if cx.git().is_some() {
                     let team = store::vault_protected(cx)?;
                     if team.is_empty() {
                         println!(
@@ -108,8 +108,8 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             if !list.contains(&env) {
                 list.push(env.clone());
             }
-            store::set_vault_protected(&cx.age, &list)?;
-            store::commit(&cx.age, &format!("protect {env} for everyone"));
+            store::set_vault_protected(cx.age()?, &list)?;
+            store::commit(cx, &format!("protect {env} for everyone"));
             eprintln!(
                 "{env} is protected for everyone using vault {}; push it with `pazz sync`",
                 cx.vault.name
@@ -120,8 +120,8 @@ pub fn env_cmd(cmd: EnvCmd) -> Result<()> {
             let cx = &team_vault()?;
             let mut list = store::vault_protected(cx)?;
             list.retain(|e| *e != env);
-            store::set_vault_protected(&cx.age, &list)?;
-            store::commit(&cx.age, &format!("unprotect {env} for everyone"));
+            store::set_vault_protected(cx.age()?, &list)?;
+            store::commit(cx, &format!("unprotect {env} for everyone"));
             eprintln!(
                 "{env} is no longer protected by vault {}'s policy; teammates review the change with `pazz trust` at their next sync",
                 cx.vault.name

@@ -45,7 +45,8 @@ pub fn status() -> Result<()> {
             && let Some(w) = store::manifest(cx)
                 .ok()
                 .as_ref()
-                .and_then(|m| manifest::expiry_warning(&cx.age, m))
+                .zip(cx.git())
+                .and_then(|(m, g)| manifest::expiry_warning(g, m))
         {
             eprintln!("warning: {w}");
         }
@@ -235,15 +236,15 @@ pub fn init(
         }
         // anything that fails from here leaves nothing behind, so the clone can simply be retried
         let set_up = || -> Result<()> {
-            store::keep_bytes_exact(&cx.age)?;
-            if !store::git(&cx.age, &["reset", "-q", "--hard"])? {
+            store::keep_bytes_exact(cx.age()?)?;
+            if !store::git(cx.age()?, &["reset", "-q", "--hard"])? {
                 bail!("the remote has no vault to check out");
             }
             // whoever can push to the remote could add their own signer before this machine ever saw
             // the vault; the fingerprint from a machine you trust settles who is meant to be there
-            let found = store::fingerprint(&cx.age);
+            let found = store::fingerprint(cx.age()?);
             match &fingerprint {
-                Some(want) if !store::fingerprint_matches(&cx.age, want) => {
+                Some(want) if !store::fingerprint_matches(cx.age()?, want) => {
                     bail!(
                         "this vault's signers and readers don't match the fingerprint you gave (it has {found}); not using it. Check `pazz trust fingerprint` on your other machine, and who can push to the remote"
                     );
@@ -253,26 +254,26 @@ pub fn init(
                     "fingerprint {found}: compare it with `pazz trust fingerprint` on a machine you trust (or clone with --fingerprint)"
                 ),
             }
-            let wrapped = store::read_capped(&cx.age, &dir.join(store::STORE_IDENTITY), store::TRUST_CAP)
+            let wrapped = store::read_capped(cx.age()?, &dir.join(store::STORE_IDENTITY), store::TRUST_CAP)
                 .context("remote store has no identity")?;
             let idp = store::identity_path(&cx.vault);
             vault::create_private_dir(idp.parent().unwrap())?;
             store::write_private(&idp, &wrapped)?;
-            let public = store::read_capped(&cx.age, &dir.join(store::STORE_PUBKEY), store::TRUST_CAP)
+            let public = store::read_capped(cx.age()?, &dir.join(store::STORE_PUBKEY), store::TRUST_CAP)
                 .context("remote store has no public key")?;
             store::write_private(&store::pubkey_path(&cx.vault), &public)?;
             // trust on first use: whoever is in the cloned signer/recipient lists now, and the manifest they signed
-            store::set_pin(&cx.age)?;
-            store::git_setup(&cx.age)?;
+            store::set_pin(cx.age()?)?;
+            store::git_setup(cx.age()?)?;
             let m = store::manifest(cx)?;
-            let problems = manifest::audit(&cx.age, &m);
+            let problems = manifest::audit(cx.age()?, &m);
             if !problems.is_empty() {
                 bail!(
                     "cloned vault is inconsistent with its signed manifest:\n{}",
                     problems.join("\n")
                 );
             }
-            manifest::ack(&cx.age, &m.clock)?;
+            manifest::ack(cx.age()?, &m.clock)?;
             Ok(())
         };
         if let Err(e) = set_up() {
@@ -304,9 +305,9 @@ pub fn init(
         store::set_folder_recipients(
             cx,
             &sub,
-            &(all.join("\n") + "\n" + &store::own_deploy_lines(&cx.age, &sub)),
+            &(all.join("\n") + "\n" + &store::own_deploy_lines(cx.age()?, &sub)),
         )?;
-        store::commit(&cx.age, &format!("set recipients for {sub}"));
+        store::commit(cx, &format!("set recipients for {sub}"));
         return Ok(());
     }
 
@@ -348,13 +349,13 @@ pub fn init(
         (pazz_core::envs::defaults().join("\n") + "\n").as_bytes(),
     )?;
     if !dir.join(".git").exists() {
-        store::git(&cx.age, &["init", "-q", "-b", "main"])?;
+        store::git(cx.age()?, &["init", "-q", "-b", "main"])?;
     }
-    store::set_pin(&cx.age)?;
+    store::set_pin(cx.age()?)?;
     store::cache_identity(&cx.vault, &id);
-    store::git_setup(&cx.age)?;
-    manifest::store_sealed(&cx.age, manifest::seal(&cx.age, manifest::Manifest::default())?)?;
-    store::commit(&cx.age, "init pazz store");
+    store::git_setup(cx.age()?)?;
+    manifest::store_sealed(cx.age()?, manifest::seal(cx.age()?, manifest::Manifest::default())?)?;
+    store::commit(cx, "init pazz store");
     if let Some(repo) = github {
         // one repo per vault, named for it so several can share an account or organisation
         let repo = repo.unwrap_or_else(|| format!("pazz-{}", cx.vault.name));

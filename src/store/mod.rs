@@ -20,12 +20,13 @@ pub use names::*;
 #[cfg(unix)]
 pub use pazz_store_age::{DEPLOY_MARK, folder_recipients, pin_signers};
 pub use pazz_store_age::{
-    Keys, PROTECTED, RECIPIENTS, SIGNERS, STORE_IDENTITY, STORE_PUBKEY, TRUST_CAP, commit, entry_hash_on_disk,
-    fingerprint, fingerprint_matches, git, git_setup, keep_bytes_exact, own_deploy_lines, own_signer, pending_changes,
-    read_capped, readers_of, reseal_from_disk, set_pin, set_vault_protected, trust_and_reseal, trust_diff, trust_map,
-    vault_lock, write_private,
+    Keys, PROTECTED, RECIPIENTS, SIGNERS, STORE_IDENTITY, STORE_PUBKEY, TRUST_CAP, entry_hash_on_disk, fingerprint,
+    fingerprint_matches, git, git_setup, keep_bytes_exact, own_deploy_lines, own_signer, pending_changes, read_capped,
+    readers_of, reseal_from_disk, set_pin, set_vault_protected, trust_and_reseal, trust_diff, trust_map, vault_lock,
+    write_private,
 };
 
+use crate::ctx::Backing;
 use pazz_core::{Guarded, Store};
 
 pub fn store_dir(cx: &Ctx) -> PathBuf {
@@ -43,13 +44,13 @@ pub fn pubkey_path(v: &Vault) -> PathBuf {
 /// The vault's store as the rest of pazz uses it: its own git vault, or another store through a
 /// helper. Every read and write goes through `Guarded`, which also holds the agent write rules.
 pub fn guarded(cx: &Ctx) -> Guarded<'_, Box<dyn Store + '_>> {
-    let store: Box<dyn Store + '_> = match &cx.vault.backend {
-        Some(b) => Box::new(pazz_store_helper::Helper {
+    let store: Box<dyn Store + '_> = match &cx.backing {
+        Backing::Helper(b) => Box::new(pazz_store_helper::Helper {
             vault: &cx.vault.name,
             backend: b,
             markers: crate::agents::markers(),
         }),
-        None => Box::new(&cx.age),
+        Backing::Git(g) => Box::new(g),
     };
     Guarded::new(store, cx.caller, &cx.store)
 }
@@ -66,24 +67,27 @@ pub fn prefetch_meta(cx: &Ctx, paths: &[&str]) -> Result<()> {
     guarded(cx).prefetch_meta(paths)
 }
 
-pub fn on_backend(cx: &Ctx) -> bool {
-    cx.vault.backend.is_some()
+/// Commits whatever changed in a git vault; another store keeps its own versions.
+pub fn commit(cx: &Ctx, msg: &str) {
+    if let Some(g) = cx.git() {
+        pazz_store_age::commit(g, msg);
+    }
 }
 
 pub fn exists(cx: &Ctx, path: &str) -> Result<bool> {
-    if on_backend(cx) {
-        return Ok(guarded(cx).names()?.iter().any(|x| x == path));
+    match cx.git() {
+        Some(g) => Ok(pazz_store_age::exists(g, path)),
+        None => Ok(guarded(cx).names()?.iter().any(|x| x == path)),
     }
-    Ok(pazz_store_age::exists(&cx.age, path))
 }
 
 pub fn is_dir(cx: &Ctx, path: &str) -> Result<bool> {
-    if on_backend(cx) {
-        let d = format!("{path}/");
-        let names = guarded(cx).names()?;
-        return Ok(path.is_empty() || names.iter().any(|x| x.starts_with(&d)));
+    if cx.git().is_some() {
+        return Ok(store_dir(cx).join(path).is_dir());
     }
-    Ok(store_dir(cx).join(path).is_dir())
+    let d = format!("{path}/");
+    let names = guarded(cx).names()?;
+    Ok(path.is_empty() || names.iter().any(|x| x.starts_with(&d)))
 }
 
 pub fn write(cx: &Ctx, path: &str, plaintext: &[u8]) -> Result<()> {
@@ -96,26 +100,26 @@ pub fn remove(cx: &Ctx, path: &str) -> Result<()> {
 
 /// Removes every entry below `prefix` (never the vault root).
 pub fn remove_dir(cx: &Ctx, prefix: &str) -> Result<()> {
-    let _lock = vault_lock(&cx.age);
     if prefix.is_empty() {
         bail!("refusing to remove the whole vault");
     }
-    if on_backend(cx) {
+    let Some(g) = cx.git() else {
         for p in all_secrets(cx, prefix)? {
             guarded(cx).delete(&p)?;
         }
         return Ok(());
-    }
+    };
+    let _lock = vault_lock(g);
     // the folder may hold its own recipient list: removing it is your change, not a stranger's
     let trusted = pin_matches(cx);
-    pazz_store_age::remove_many(&cx.age, &all_secrets(cx, prefix)?)?;
+    pazz_store_age::remove_many(g, &all_secrets(cx, prefix)?)?;
     let dir = store_dir(cx).join(prefix);
-    pazz_store_age::reject_symlinks(&cx.age, &dir)?;
+    pazz_store_age::reject_symlinks(g, &dir)?;
     if dir.exists() {
         fs::remove_dir_all(&dir).with_context(|| format!("could not remove {}", dir.display()))?;
     }
     if trusted {
-        trust_and_reseal(&cx.age)?;
+        trust_and_reseal(g)?;
     }
     Ok(())
 }
@@ -225,48 +229,44 @@ impl Keys for VaultKeys {
 
 /// Secret files on disk under `prefix`, trusted or not.
 pub fn disk_entries(cx: &Ctx, prefix: &str) -> Result<Vec<String>> {
-    if on_backend(cx) {
-        return all_secrets(cx, prefix);
+    match cx.git() {
+        Some(g) => Ok(pazz_store_age::disk_entries(g, prefix)),
+        None => all_secrets(cx, prefix),
     }
-    Ok(pazz_store_age::disk_entries(&cx.age, prefix))
 }
 
 /// The current, verified manifest. A vault in another store has none: the store vouches for its
 /// own values, but an unreachable store must be an error, never an empty vault.
 pub fn manifest(cx: &Ctx) -> Result<manifest::Manifest> {
-    if on_backend(cx) {
-        guarded(cx).names()?;
-        return Ok(manifest::Manifest::default());
+    match cx.git() {
+        Some(g) => manifest::load(g),
+        None => {
+            guarded(cx).names()?;
+            Ok(manifest::Manifest::default())
+        }
     }
-    manifest::load(&cx.age)
 }
 
 /// A missing pin is only acceptable for an empty store; otherwise someone must review and `pazz trust`.
 pub fn pin_matches(cx: &Ctx) -> bool {
-    on_backend(cx) || pazz_store_age::pin_matches(&cx.age)
+    cx.git().is_none_or(pazz_store_age::pin_matches)
 }
 
 /// Refuses a git vault whose readers or signers changed since they were last trusted.
 pub fn check_pin(cx: &Ctx) -> Result<()> {
     // the store keeps its own access rules; there are no recipient files to pin
-    if on_backend(cx) {
-        return Ok(());
-    }
-    pazz_store_age::check_pin(&cx.age)
+    cx.git().map_or(Ok(()), pazz_store_age::check_pin)
 }
 
 /// The vault's protected environments; a vault in another store has none of its own.
 pub fn vault_protected(cx: &Ctx) -> Result<Vec<String>> {
-    if on_backend(cx) {
-        return Ok(Vec::new());
-    }
-    pazz_store_age::vault_protected(&cx.age)
+    cx.git().map_or(Ok(Vec::new()), pazz_store_age::vault_protected)
 }
 
 /// Gives `folder` its own recipients file with `text` and re-encrypts everything under it that
 /// uses that file. Decrypts first, so the change can't lock anyone out midway.
 pub fn set_folder_recipients(cx: &Ctx, folder: &str, text: &str) -> Result<()> {
-    let g = &cx.age;
+    let g = cx.age()?;
     pazz_store_age::check_pin(g)?;
     for l in text
         .lines()
@@ -295,7 +295,7 @@ pub fn set_folder_recipients(cx: &Ctx, folder: &str, text: &str) -> Result<()> {
 
 /// Commands that work on the git repo itself have nothing to do in a backend vault.
 pub fn refuse(cx: &Ctx, what: &str) -> Result<()> {
-    if cx.vault.backend.is_some() {
+    if cx.git().is_none() {
         bail!(
             "`pazz {what}` works on pazz's own git vault; {} keeps its values in another store, which owns versions, access and sync",
             cx.vault.name

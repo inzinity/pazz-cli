@@ -9,7 +9,7 @@ pub fn verify(cx: &Ctx) -> Result<()> {
         Ok(m) => (m, Vec::new()),
         Err(e) => (manifest::Manifest::default(), vec![format!("manifest: {e:#}")]),
     };
-    problems.extend(manifest::audit(&cx.age, &m));
+    problems.extend(manifest::audit(cx.age()?, &m));
     for p in &problems {
         println!("{}", pazz_core::clean(p));
     }
@@ -25,7 +25,7 @@ pub fn verify(cx: &Ctx) -> Result<()> {
 }
 
 pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
-    let diff = store::trust_diff(&cx.age);
+    let diff = store::trust_diff(cx.age()?);
     let changed = !diff.is_empty() || !store::pin_matches(cx);
     if changed {
         println!("Changes to who can read or sign vault {}:", cx.vault.name);
@@ -35,15 +35,15 @@ pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
         if !yes && !crate::ops::confirm("Trust these changes?")? {
             bail!("not trusted (review, then run `pazz trust` in a terminal or with --yes)");
         }
-        store::set_pin(&cx.age)?;
+        store::set_pin(cx.age()?)?;
         eprintln!("trusted");
     }
     // files the manifest doesn't sign as they are now: changed by hand, or without the key
-    let signed = manifest::load_for_reseal(&cx.age)
+    let signed = manifest::load_for_reseal(cx.age()?)
         .ok()
         .and_then(|m| m.trust)
         .unwrap_or_default();
-    let now = store::trust_map(&cx.age);
+    let now = store::trust_map(cx.age()?);
     let unsigned: std::collections::BTreeSet<&String> = if signed.is_empty() {
         Default::default()
     } else {
@@ -66,14 +66,14 @@ pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
     if !yes && !crate::ops::confirm("Sign them?")? {
         bail!("not signed (review, then run `pazz trust` in a terminal or with --yes)");
     }
-    store::trust_and_reseal(&cx.age)?;
-    store::commit(&cx.age, "sign reviewed trust changes");
+    store::trust_and_reseal(cx.age()?)?;
+    store::commit(cx, "sign reviewed trust changes");
     eprintln!("signed");
     Ok(())
 }
 
 pub fn window(cx: &Ctx, days: Option<u32>) -> Result<()> {
-    if store::on_backend(cx) {
+    if cx.git().is_none() {
         bail!("a vault in another store has no signed manifest");
     }
     let Some(days) = days else {
@@ -83,11 +83,11 @@ pub fn window(cx: &Ctx, days: Option<u32>) -> Result<()> {
     if !(1..=365).contains(&days) {
         bail!("the window is 1 to 365 days");
     }
-    let _lock = store::vault_lock(&cx.age);
+    let _lock = store::vault_lock(cx.age()?);
     let mut m = store::manifest(cx)?;
     m.window = Some(days);
-    manifest::store_sealed(&cx.age, manifest::seal(&cx.age, m)?)?;
-    store::commit(&cx.age, &format!("signed states stay valid for {days} days"));
+    manifest::store_sealed(cx.age()?, manifest::seal(cx.age()?, m)?)?;
+    store::commit(cx, &format!("signed states stay valid for {days} days"));
     eprintln!(
         "each signed state of vault {} now stays valid for {days} days; `pazz sync` publishes it",
         cx.vault.name
@@ -99,8 +99,9 @@ pub fn resign(cx: &Ctx, yes: bool) -> Result<()> {
     // resign re-pins the trust files below: changes to them go through `pazz trust`
     store::check_pin(cx)?;
     // resign vouches for whatever is on disk: show exactly what that adds
-    let problems = pazz_store_age::manifest::load_for_reseal(&cx.age)
-        .map(|m| pazz_store_age::manifest::audit(&cx.age, &m))
+    let g = cx.age()?;
+    let problems = pazz_store_age::manifest::load_for_reseal(g)
+        .map(|m| pazz_store_age::manifest::audit(g, &m))
         .or_else(|_| {
             store::disk_entries(cx, "").map(|d| {
                 d.into_iter()
@@ -119,7 +120,7 @@ pub fn resign(cx: &Ctx, yes: bool) -> Result<()> {
     if !yes && !crate::ops::confirm(&q)? {
         bail!("not signed");
     }
-    let own = store::own_signer(&cx.age)?;
+    let own = store::own_signer(cx.age()?)?;
     let f = store::store_dir(cx).join(store::SIGNERS);
     let cur = std::fs::read_to_string(&f).unwrap_or_default();
     if !cur.lines().any(|l| l.trim() == own) {
@@ -130,9 +131,9 @@ pub fn resign(cx: &Ctx, yes: bool) -> Result<()> {
         };
         store::write_private(&f, (cur + sep + &own + "\n").as_bytes())?;
     }
-    store::set_pin(&cx.age)?;
-    store::reseal_from_disk(&cx.age)?;
-    store::commit(&cx.age, "resign all secrets");
+    store::set_pin(cx.age()?)?;
+    store::reseal_from_disk(cx.age()?)?;
+    store::commit(cx, "resign all secrets");
     eprintln!("signed every entry in vault {}", cx.vault.name);
     Ok(())
 }

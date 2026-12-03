@@ -277,6 +277,7 @@ impl Store for &AgeGit {
             write: true,
             meta: true,
             history: true,
+            uncached: true,
             ..Default::default()
         })
     }

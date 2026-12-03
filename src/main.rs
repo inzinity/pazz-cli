@@ -388,7 +388,7 @@ fn run() -> Result<()> {
         Some(Cmd::Cp { from, to, force }) => transfer(cx(), &from, &to, false, force),
         Some(Cmd::Git { args }) => {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            if !store::git(&cx().age, &a)? {
+            if !store::git(cx().age()?, &a)? {
                 std::process::exit(1);
             }
             Ok(())
@@ -426,7 +426,7 @@ fn run() -> Result<()> {
             cmd: Some(TrustCmd::Fingerprint),
             ..
         }) => {
-            println!("{}", store::fingerprint(&cx().age));
+            println!("{}", store::fingerprint(cx().age()?));
             if !store::pin_matches(cx()) {
                 eprintln!("note: this differs from what you last trusted here; see `pazz trust`");
             }

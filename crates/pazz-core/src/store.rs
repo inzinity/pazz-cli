@@ -18,6 +18,10 @@ pub struct Caps {
     /// never what a helper says about itself
     #[serde(skip)]
     pub history: bool,
+    /// Read afresh on every call instead of kept for the request: pazz's own vault, which a sync or
+    /// a re-sign changes outside this layer and which is cheap to read. Never what a helper says
+    #[serde(skip)]
+    pub uncached: bool,
     /// Files and directories holding the store's credentials or data, which an agent's sandbox
     /// must not reach (a token file, a local cache); `~/` is the user's home
     #[serde(default)]
@@ -109,10 +113,9 @@ impl<'a, S: Store> Guarded<'a, S> {
         Ok(c)
     }
 
-    /// Whether answers are kept for the rest of the request. pazz's own vault is read from disk
-    /// each time: a sync or a re-sign changes it outside this layer, and reading it is cheap.
+    /// Whether answers are kept for the rest of the request.
     fn cached(&self) -> Result<bool> {
-        Ok(!self.caps()?.history)
+        Ok(!self.caps()?.uncached)
     }
 
     /// Every name in the store, valid as a pazz name: a store can't hand pazz a path to misuse.

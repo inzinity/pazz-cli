@@ -144,7 +144,7 @@ pub fn restore(cx: &Ctx, name: &str, rev: &str) -> Result<()> {
     }
     let value = store::decrypt(&cx.vault, &ct)?;
     store::write(cx, &p, &value)?;
-    store::commit(&cx.age, &format!("restore {p} from {rev}"));
+    store::commit(cx, &format!("restore {p} from {rev}"));
     eprintln!(
         "restored {} as it was at {}",
         pazz_core::clean(&p),
@@ -191,7 +191,7 @@ fn manifest_at(cx: &Ctx, rev: &str) -> Result<Option<manifest::Manifest>> {
     } else {
         String::new()
     };
-    manifest::parse_verified(&cx.age, json.as_bytes(), sig.as_bytes()).map(Some)
+    manifest::parse_verified(cx.age()?, json.as_bytes(), sig.as_bytes()).map(Some)
 }
 
 /// `-X ours/theirs` settles conflicting edits but not an edit against a delete: take the preferred
@@ -242,13 +242,13 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     if git_out(cx, &["remote"])?.trim().is_empty() {
         bail!("no remote; add one with `pazz git remote add origin <url>`");
     }
-    let _lock = store::vault_lock(&cx.age);
-    store::git_setup(&cx.age)?;
+    let _lock = store::vault_lock(cx.age()?);
+    store::git_setup(cx.age()?)?;
     let local = store::manifest(cx)?;
     // a change whose commit failed earlier would block the rebase and then be reset away
-    if store::pending_changes(&cx.age) {
-        store::commit(&cx.age, "changes not committed earlier");
-        if store::pending_changes(&cx.age) {
+    if store::pending_changes(cx.age()?) {
+        store::commit(cx, "changes not committed earlier");
+        if store::pending_changes(cx.age()?) {
             bail!("the vault has changes git couldn't commit; see `pazz git status`, commit them, then sync");
         }
     }
@@ -256,15 +256,15 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     if git_out(cx, &["rev-parse", "--verify", "-q", "@{u}"]).is_err() {
         // first push of this vault
         git_out(cx, &["push", "-q", "-u", "origin", "HEAD"])?;
-        return manifest::ack(&cx.age, &local.clock);
+        return manifest::ack(cx.age()?, &local.clock);
     }
     let remote = match manifest_at(cx, "@{u}")? {
         Some(r) => r,
-        None if manifest::acked(&cx.age)?.is_empty() => manifest::Manifest::default(),
+        None if manifest::acked(cx.age()?)?.is_empty() => manifest::Manifest::default(),
         None => bail!("the remote no longer has a signed manifest (tampered?). Not syncing"),
     };
-    manifest::check_not_rolled_back(&cx.age, &remote)?;
-    manifest::check_vault(&cx.age, &remote)?;
+    manifest::check_not_rolled_back(cx.age()?, &remote)?;
+    manifest::check_vault(cx.age()?, &remote)?;
     let mb = git_out(cx, &["merge-base", "HEAD", "@{u}"]).context("local and remote history are unrelated")?;
     let base = manifest_at(cx, mb.trim())?.unwrap_or_default();
     let expected = match manifest::expected_after_sync(&base, &local, &remote) {
@@ -288,10 +288,11 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     let before = git_out(cx, &["rev-parse", "HEAD"])?;
     let before = before.trim();
     // any failure after the pull puts the vault back exactly as it was
+    let g = cx.age()?;
     let restore = |why: anyhow::Error| -> anyhow::Error {
         let _ = git_out(cx, &["rebase", "--abort"]);
         let _ = git_out(cx, &["reset", "-q", "--hard", before]);
-        manifest::invalidate(&cx.age);
+        manifest::invalidate(g);
         why
     };
     // during a rebase "ours" is the remote side and "theirs" the local commits being replayed
@@ -310,7 +311,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
             pazz_core::clean(files.trim())
         )));
     }
-    manifest::invalidate(&cx.age);
+    manifest::invalidate(cx.age()?);
     if !store::pin_matches(cx) {
         return Err(restore(anyhow::anyhow!(
             "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review with `pazz git log -p @{{u}}`, then `pazz trust` if expected"
@@ -319,7 +320,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     // the pin doesn't cover the wrapped key, and the merge below would sign whatever is on disk:
     // each trust file must be as one side signed it, and absent only if one side signed it absent
     let signed: Vec<_> = [&local.trust, &remote.trust].into_iter().flatten().collect();
-    let trust_now = store::trust_map(&cx.age);
+    let trust_now = store::trust_map(cx.age()?);
     if !signed.is_empty()
         && let Some(k) = trust_now
             .keys()
@@ -333,7 +334,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     }
     let mut disk = std::collections::BTreeMap::new();
     for p in store::disk_entries(cx, "")? {
-        let h = store::entry_hash_on_disk(&cx.age, &p).map_err(restore)?;
+        let h = store::entry_hash_on_disk(cx.age()?, &p).map_err(restore)?;
         disk.insert(p, h);
     }
     if disk != expected {
@@ -372,18 +373,18 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
             },
             ..Default::default()
         };
-        manifest::invalidate(&cx.age);
-        manifest::seal(&cx.age, merged)
-            .and_then(|s| manifest::store_sealed(&cx.age, s))
+        manifest::invalidate(cx.age()?);
+        manifest::seal(cx.age()?, merged)
+            .and_then(|s| manifest::store_sealed(cx.age()?, s))
             .map_err(restore)?;
-        store::commit(&cx.age, "merge vault manifest");
+        store::commit(cx, "merge vault manifest");
     }
-    manifest::ack(&cx.age, &remote.clock)?;
+    manifest::ack(cx.age()?, &remote.clock)?;
     git_out(cx, &["push", "-q"])?;
     let now = store::manifest(cx)?;
-    manifest::ack(&cx.age, &now.clock)?;
+    manifest::ack(cx.age()?, &now.clock)?;
     report_incoming(cx, &local.entries, &now.entries);
-    if let Some(w) = manifest::expiry_warning(&cx.age, &now) {
+    if let Some(w) = manifest::expiry_warning(cx.age()?, &now) {
         eprintln!("[pazz] {w}");
     }
     Ok(())

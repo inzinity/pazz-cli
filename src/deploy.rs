@@ -48,7 +48,8 @@ fn check_name(n: &str) -> Result<()> {
 }
 
 /// Every deployment in this vault: (name, folder, public key), once per folder it can read.
-fn list(cx: &Ctx) -> Vec<(String, String, String)> {
+fn list(cx: &Ctx) -> Result<Vec<(String, String, String)>> {
+    let g = cx.age()?;
     let root = store::store_dir(cx);
     let mut out = Vec::new();
     for e in walkdir::WalkDir::new(&root)
@@ -63,7 +64,7 @@ fn list(cx: &Ctx) -> Vec<(String, String, String)> {
             .and_then(|p| p.strip_prefix(&root).ok())
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
-        let text = store::read_capped(&cx.age, e.path(), store::TRUST_CAP)
+        let text = store::read_capped(g, e.path(), store::TRUST_CAP)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
         let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -75,11 +76,11 @@ fn list(cx: &Ctx) -> Vec<(String, String, String)> {
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 pub fn ls(cx: &Ctx) -> Result<()> {
-    for (name, folder, key) in list(cx) {
+    for (name, folder, key) in list(cx)? {
         println!(
             "{}  {}  {}…",
             pazz_core::clean(&name),
@@ -92,7 +93,7 @@ pub fn ls(cx: &Ctx) -> Result<()> {
 
 pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) -> Result<()> {
     check_name(name)?;
-    if list(cx).iter().any(|(n, _, _)| n == name) {
+    if list(cx)?.iter().any(|(n, _, _)| n == name) {
         bail!("deployment {name} exists; remove it first with `pazz deploy rm {name}`");
     }
     if path.trim_matches('/').is_empty() {
@@ -122,7 +123,7 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
         let id = age::x25519::Identity::generate();
         // its own file, if it has one; otherwise a file with just this key, so the folder keeps
         // following its parent's members (see pazz_store_age::recipient_lines)
-        let (file, text) = store::folder_recipients(&cx.age, &folder)?;
+        let (file, text) = store::folder_recipients(cx.age()?, &folder)?;
         let text = if file == store::store_dir(cx).join(&folder).join(store::RECIPIENTS) {
             text.trim_end().to_string() + "\n"
         } else {
@@ -130,7 +131,7 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
         };
         let text = format!("{text}{MARK}{name}\n{}\n", id.to_public());
         store::set_folder_recipients(cx, &folder, &text)?;
-        store::commit(&cx.age, &format!("deploy {name}: may read {folder}"));
+        store::commit(cx, &format!("deploy {name}: may read {folder}"));
         let signers = std::fs::read_to_string(store::store_dir(cx).join(store::SIGNERS))?
             .lines()
             .map(str::trim)
@@ -191,7 +192,7 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
 }
 
 pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
-    let folders: Vec<String> = list(cx)
+    let folders: Vec<String> = list(cx)?
         .into_iter()
         .filter(|(n, _, _)| n == name)
         .map(|(_, f, _)| f)
@@ -219,7 +220,7 @@ pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
         );
         store::set_folder_recipients(cx, folder, &(kept.join("\n") + "\n"))?;
     }
-    store::commit(&cx.age, &format!("deploy {name}: revoked"));
+    store::commit(cx, &format!("deploy {name}: revoked"));
     eprintln!("[pazz] revoked {name}; run `pazz sync`. It could read, so rotate:");
     for s in readable {
         eprintln!("  {}", pazz_core::clean(&s));
@@ -321,7 +322,7 @@ fn check_state(t: &Token, m: &pazz_store_age::manifest::Manifest) -> Result<()> 
 /// At most once an hour, so a sidecar refreshing every minute doesn't flood its log.
 fn warn_expiry(cx: &Ctx, m: &pazz_store_age::manifest::Manifest) {
     static LAST: std::sync::Mutex<i64> = std::sync::Mutex::new(i64::MIN);
-    let Some(w) = pazz_store_age::manifest::expiry_warning(&cx.age, m) else {
+    let Some(w) = cx.git().and_then(|g| pazz_store_age::manifest::expiry_warning(g, m)) else {
         return;
     };
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -339,8 +340,8 @@ fn warn_expiry(cx: &Ctx, m: &pazz_store_age::manifest::Manifest) {
 fn still_valid(cx: &Ctx, t: &Token) -> Result<()> {
     let m = crate::store::manifest(cx)?;
     check_state(t, &m)?;
-    if !pazz_store_age::manifest::covers(&pazz_store_age::manifest::acked(&cx.age)?, &m.clock) {
-        pazz_store_age::manifest::ack(&cx.age, &m.clock).context("recording the vault state this deployment uses")?;
+    if !pazz_store_age::manifest::covers(&pazz_store_age::manifest::acked(cx.age()?)?, &m.clock) {
+        pazz_store_age::manifest::ack(cx.age()?, &m.clock).context("recording the vault state this deployment uses")?;
     }
     // the checkout must be at least as new as the vault was when the token was made: someone who
     // can push can't serve the deployment a state from before it existed (e.g. a value since rotated)
@@ -403,7 +404,7 @@ fn refresh_checkout(cx: &Ctx) -> Result<()> {
     }
     let json = git(&["show", "FETCH_HEAD:.pazz-manifest"])?;
     let sig = git(&["show", "FETCH_HEAD:.pazz-manifest.sig"])?;
-    let new = pazz_store_age::manifest::parse_verified(&cx.age, &json, &sig)?;
+    let new = pazz_store_age::manifest::parse_verified(cx.age()?, &json, &sig)?;
     let current = crate::store::manifest(cx)?;
     if new.clock == current.clock && new.entries == current.entries {
         warn_expiry(cx, &current);
@@ -425,16 +426,16 @@ fn refresh_checkout(cx: &Ctx) -> Result<()> {
     let before = git(&["rev-parse", "HEAD"])?;
     let before = String::from_utf8_lossy(&before).trim().to_string();
     git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
-    pazz_store_age::manifest::invalidate(&cx.age);
+    pazz_store_age::manifest::invalidate(cx.age()?);
     // the files must match the manifest just verified; checked while no request can read them, so a
     // tampered tree is never served and the last good one stays
     let problems = match crate::store::manifest(cx) {
-        Ok(m) => pazz_store_age::manifest::audit(&cx.age, &m),
+        Ok(m) => pazz_store_age::manifest::audit(cx.age()?, &m),
         Err(e) => vec![format!("{e:#}")],
     };
     if !problems.is_empty() {
         git(&["reset", "-q", "--hard", &before])?;
-        pazz_store_age::manifest::invalidate(&cx.age);
+        pazz_store_age::manifest::invalidate(cx.age()?);
         bail!(
             "the remote's files don't match its signed manifest ({}); not using it",
             pazz_core::clean(&problems.join("; "))

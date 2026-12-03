@@ -14,6 +14,7 @@ impl Store for Mem {
             write: true,
             meta: true,
             history: true,
+            uncached: true,
             ..Default::default()
         })
     }

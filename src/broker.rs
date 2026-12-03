@@ -2,7 +2,9 @@
 //! on (this CLI's config, stores and dialogs, as `Cli`), how `pazz broker` starts, and the client
 //! side every brokered command uses when `PAZZ_BROKER` is set.
 use crate::ctx::Ctx;
-use crate::{envs, grants, ops, runner, settings, store, vault};
+#[cfg(unix)]
+use crate::envs;
+use crate::{grants, ops, runner, settings, store, vault};
 use anyhow::Result;
 use pazz_core::Caller;
 #[cfg(unix)]

@@ -171,7 +171,7 @@ pazz log                    # what agent sessions and containers asked for and c
 
 ## Syncing
 
-`pazz sync` (or `--all`) pulls and pushes a git vault. Before anything touches your working tree it verifies the remote's signed manifest, refuses an older state than this machine has seen, works out the exact three-way merge result and resets if the files don't match. Conflicting changes stop it until you choose `--prefer local|remote`; a change to who can read or sign stops it until you review it with `pazz trust`. `pazz autosync on --every 15` runs it in the background (launchd or a systemd timer) and stops at anything that needs you. Backend vaults have nothing to sync: the store is the source. The algorithm: [architecture.md](architecture.md#sync), and §10 of [spec/age-git-format.md](spec/age-git-format.md).
+`pazz sync` (or `--all`) pulls and pushes a git vault. Before anything touches your working tree it verifies the remote's signed manifest, refuses an older state than this machine has seen, works out the exact three-way merge result and resets if the files don't match. Conflicting changes stop it until you choose `--prefer local|remote`; a change to who can read or sign stops it until you review it with `pazz trust`. `pazz autosync on --every 15` runs it in the background (launchd, a systemd timer or Windows Task Scheduler) and stops at anything that needs you. Vaults in another store (HashiCorp Vault, Himitsu, a helper) have nothing to sync: the store is the source, so `sync --all` and autosync pass them by. The algorithm: [architecture.md](architecture.md#sync), and §10 of [spec/age-git-format.md](spec/age-git-format.md).
 
 ## Recovery without pazz
 
@@ -211,7 +211,7 @@ rm key.txt
 | `doctor` | check the vault, this directory and the agents' setup; for protected environments, who besides their own readers can decrypt them and which values are due for rotation |
 | `--env ENV` (any command), `env set/unset/ls/protect/unprotect [--team]` | environments; `--team` changes the vault's own protected list |
 | `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; verified sync |
-| `autosync on [--every MIN]`, `autosync off`, `autosync status` | sync every vault in the background |
+| `autosync on [--every MIN]`, `autosync off`, `autosync status` | sync every git vault in the background |
 | `trust fingerprint`, `init --remote URL --fingerprint CODE` | compare who can read and sign a vault between machines |
 | `trust [-y]`, `trust resign [-y]`, `trust verify`, `trust window [DAYS]` | review trust changes (and sign them); re-sign after review; check integrity; how long each signed state stays valid for deployments (default 14 days) |
 | `vault add NAME [--path P]`, `vault ls`, `vault rm NAME` | register git vaults |

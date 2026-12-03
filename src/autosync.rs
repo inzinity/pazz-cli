@@ -1,5 +1,6 @@
-//! `pazz autosync`: keeps every vault in step with its remote in the background, using the system's
-//! own scheduler (launchd on macOS, a systemd user timer on Linux) rather than a resident process.
+//! `pazz autosync`: keeps every git vault in step with its remote in the background, using the
+//! system's own scheduler (launchd on macOS, a systemd user timer on Linux, Task Scheduler on
+//! Windows) rather than a resident process.
 //! Each run is an ordinary `pazz sync --all`, without a terminal: it pulls and pushes what verifies,
 //! and stops at anything that needs you (a conflict, a change to who can read or sign, a locked
 //! vault when a merge must be signed). Those land in the log and in `pazz doctor`.
@@ -8,7 +9,10 @@ use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 use std::process::Command;
 
+#[cfg(unix)]
 const LABEL: &str = "au.com.inzinity.pazz.autosync";
+#[cfg(windows)]
+const TASK: &str = "pazz-autosync";
 
 pub fn log_path() -> PathBuf {
     vault::config_root().join("autosync.log")
@@ -16,6 +20,7 @@ pub fn log_path() -> PathBuf {
 
 /// The pazz to schedule: this very binary, named by a stable link on PATH where one leads to it
 /// (Homebrew's `bin/pazz` survives upgrades; the versioned path behind it doesn't).
+#[cfg(unix)]
 fn pazz_path() -> Result<PathBuf> {
     let me = std::env::current_exe()?.canonicalize()?;
     let link = std::env::var_os("PATH").and_then(|p| {
@@ -27,8 +32,15 @@ fn pazz_path() -> Result<PathBuf> {
     Ok(link.unwrap_or(me))
 }
 
+/// Not canonicalized: on Windows that gives a `\\?\` path, not the one you installed.
+#[cfg(windows)]
+fn pazz_path() -> Result<PathBuf> {
+    Ok(std::env::current_exe()?)
+}
+
 /// A path for a systemd unit: specifiers (`%`), variables (`$`), quotes and backslashes escaped;
 /// a line break, which would start a new directive, refused.
+#[cfg(unix)]
 fn systemd_path(p: &std::path::Path) -> Result<String> {
     let s = p.display().to_string();
     if s.chars().any(char::is_control) {
@@ -40,12 +52,14 @@ fn systemd_path(p: &std::path::Path) -> Result<String> {
         .replace('$', "$$"))
 }
 
+#[cfg(unix)]
 fn plist() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_default()
         .join(format!("Library/LaunchAgents/{LABEL}.plist"))
 }
 
+#[cfg(unix)]
 fn units() -> (PathBuf, PathBuf) {
     let d = dirs::config_dir().unwrap_or_default().join("systemd/user");
     (d.join("pazz-autosync.service"), d.join("pazz-autosync.timer"))
@@ -71,8 +85,18 @@ pub fn on(minutes: u64) -> Result<()> {
         bail!("--every is in minutes, from 5 to 1440");
     }
     let exe = pazz_path()?;
-    let log = log_path();
     std::fs::create_dir_all(vault::config_root())?;
+    schedule(&exe, minutes)?;
+    eprintln!(
+        "autosync on: every git vault syncs every {minutes} minutes; `pazz autosync status` shows how it's going"
+    );
+    eprintln!("it never resolves conflicts or accepts trust changes; those wait for you to run `pazz sync`");
+    Ok(())
+}
+
+#[cfg(unix)]
+fn schedule(exe: &std::path::Path, minutes: u64) -> Result<()> {
+    let log = log_path();
     let path = std::env::var("PATH").unwrap_or_default();
     let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     if cfg!(target_os = "macos") {
@@ -113,7 +137,7 @@ pub fn on(minutes: u64) -> Result<()> {
             &svc,
             format!(
                 "[Unit]\nDescription=pazz: sync vaults with their remotes\n\n[Service]\nType=oneshot\nExecStart=\"{}\" sync --all --unattended\nStandardOutput=append:{}\nStandardError=append:{}\n",
-                systemd_path(&exe)?,
+                systemd_path(exe)?,
                 systemd_path(&log)?,
                 systemd_path(&log)?
             ),
@@ -127,12 +151,85 @@ pub fn on(minutes: u64) -> Result<()> {
         run("systemctl", &["--user", "daemon-reload"])?;
         run("systemctl", &["--user", "enable", "--now", "pazz-autosync.timer"])?;
     }
-    eprintln!("autosync on: every vault syncs every {minutes} minutes; `pazz autosync status` shows how it's going");
-    eprintln!("it never resolves conflicts or accepts trust changes; those wait for you to run `pazz sync`");
+    Ok(())
+}
+
+/// Runs while you're signed in, on battery too. pazz is a console program, so `conhost --headless`
+/// starts it: started directly it would flash a window on every run. Task Scheduler can't redirect
+/// output, so the run writes its own log (`redirect_output`).
+#[cfg(windows)]
+fn schedule(exe: &std::path::Path, minutes: u64) -> Result<()> {
+    let task = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>pazz: sync git vaults with their remotes</Description></RegistrationInfo>
+  <Triggers>
+    <TimeTrigger>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <Repetition><Interval>PT{minutes}M</Interval></Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT30M</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>%SystemRoot%\System32\conhost.exe</Command>
+      <Arguments>--headless "{}" sync --all --unattended</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        exe.display()
+            .to_string()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    );
+    // closed before schtasks runs: it can't read a file another process holds open
+    let file = tempfile::Builder::new().suffix(".xml").tempfile()?.into_temp_path();
+    // schtasks reads task XML as UTF-16
+    let bytes: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain(task.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    std::fs::write(&file, bytes)?;
+    run(
+        "schtasks",
+        &["/Create", "/F", "/TN", TASK, "/XML", &file.display().to_string()],
+    )
+}
+
+/// Points stdout and stderr, this process's and the git it runs, at the log.
+#[cfg(windows)]
+pub fn redirect_output() -> Result<()> {
+    use std::os::windows::io::IntoRawHandle;
+    unsafe extern "system" {
+        fn SetStdHandle(id: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    std::fs::create_dir_all(vault::config_root())?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path())?
+        .into_raw_handle();
+    if unsafe { SetStdHandle(STD_OUTPUT_HANDLE, log) == 0 || SetStdHandle(STD_ERROR_HANDLE, log) == 0 } {
+        bail!("can't write the autosync log: {}", std::io::Error::last_os_error());
+    }
     Ok(())
 }
 
 pub fn off() -> Result<()> {
+    #[cfg(windows)]
+    let _ = run("schtasks", &["/Delete", "/F", "/TN", TASK]);
+    #[cfg(unix)]
     if cfg!(target_os = "macos") {
         let _ = run(
             "launchctl",
@@ -150,6 +247,15 @@ pub fn off() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub fn installed() -> bool {
+    Command::new("schtasks")
+        .args(["/Query", "/TN", TASK])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[cfg(unix)]
 pub fn installed() -> bool {
     if cfg!(target_os = "macos") {
         plist().exists()
@@ -205,7 +311,7 @@ pub fn trim_log() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

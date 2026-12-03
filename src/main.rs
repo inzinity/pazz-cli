@@ -3,7 +3,6 @@ mod agent;
 #[cfg(not(unix))]
 mod agent_container;
 mod agents;
-#[cfg(unix)]
 mod autosync;
 mod broker;
 mod cli;
@@ -32,8 +31,8 @@ use crate::ctx::Ctx;
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
 #[cfg(unix)]
-use cli::{AutosyncCmd, DeployCmd};
-use cli::{Cli, Cmd, TrustCmd};
+use cli::DeployCmd;
+use cli::{AutosyncCmd, Cli, Cmd, TrustCmd};
 use pazz_core::policy;
 use std::time::Duration;
 
@@ -403,9 +402,13 @@ fn run() -> Result<()> {
                 store::forbid_prompts();
                 // nothing else runs yet, so changing this process's environment is safe; git
                 // must fail rather than wait for a password nobody will type
-                unsafe { std::env::set_var("GIT_TERMINAL_PROMPT", "0") };
-                #[cfg(unix)]
+                unsafe {
+                    std::env::set_var("GIT_TERMINAL_PROMPT", "0");
+                    std::env::set_var("GCM_INTERACTIVE", "never");
+                }
                 autosync::trim_log();
+                #[cfg(windows)]
+                autosync::redirect_output()?;
                 eprintln!("[pazz autosync] {}", admin::sync::now_utc());
                 if prefer.is_some() {
                     anyhow::bail!("--prefer needs you");
@@ -413,14 +416,11 @@ fn run() -> Result<()> {
             }
             sync(selected.as_ref(), all, prefer)
         }
-        #[cfg(unix)]
         Some(Cmd::Autosync { cmd }) => match cmd {
             AutosyncCmd::On { every } => autosync::on(every),
             AutosyncCmd::Off => autosync::off(),
             AutosyncCmd::Status => autosync::status(),
         },
-        #[cfg(not(unix))]
-        Some(Cmd::Autosync { .. }) => anyhow::bail!("autosync needs macOS or Linux"),
         Some(Cmd::Trust { cmd: None, yes }) => admin::trust::trust(cx(), yes),
         Some(Cmd::Trust {
             cmd: Some(TrustCmd::Fingerprint),

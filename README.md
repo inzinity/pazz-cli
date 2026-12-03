@@ -59,11 +59,11 @@ pazz is the guardrail between an agent and your credentials. It doesn't replace 
 
 | Use | Fit | Notes |
 |---|:-:|---|
-| A developer's own machines (macOS, Linux) | yes | Built for this. Sandboxed sessions verified end to end with Claude Code and Codex on macOS; on Linux, Claude Code's sandbox [blocks the broker socket](docs/sandboxed-agents.md#limitations); other sandboxes with nono; dev containers with podman on macOS, Windows through WSL2. |
+| A developer's own machines (macOS, Linux) | yes | Built for this. Sandboxed sessions verified end to end with Claude Code and Codex on macOS; on Linux, Claude Code's sandbox [blocks the broker socket](docs/sandboxed-agents.md#limitations); other sandboxes with nono; dev containers with podman on macOS and on Windows, natively or through WSL2. |
 | Deployed agents, CI, cloud dev environments | yes | Verified with real containers (sidecar + agent), and the documented Kubernetes pod runs under `podman kube play`; not yet on a real cluster. Where your platform has a secrets manager or workload identity, [that may fit better](docs/deployed-agents.md#when-to-use-something-else). |
 | Small teams sharing a vault | yes | Through git, with recipients per folder or environment. Anyone who can sign the vault can change it. |
 | Teams on an enterprise secrets store | partly | pazz can front the store for agents: HashiCorp Vault and OpenBao built in, others through a helper. SSO, central policy, audit and offboarding remain the store's. pazz itself has no independent audit yet. |
-| Native Windows (outside WSL2) | partly | The vault, git sync, `run` and `scan` work; no OS sandbox, so `pazz claude` and `pazz codex` run the agent in a [container](docs/dev-containers.md#pazz-claude-and-pazz-codex-on-windows) that mounts only the project. See [compatibility](docs/compatibility.md). |
+| Native Windows (outside WSL2) | partly | The vault, git sync, autosync (Task Scheduler), `run`, `scan` and dev containers work; no OS sandbox, so `pazz claude` and `pazz codex` run the agent in a [container](docs/dev-containers.md#pazz-claude-and-pazz-codex-on-windows) that mounts only the project. See [compatibility](docs/compatibility.md). |
 | Browser logins, autofill, phones | no | Use a full password manager; pazz is for developer and agent secrets. |
 
 ## Install

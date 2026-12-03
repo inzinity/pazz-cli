@@ -246,6 +246,42 @@ pub fn linked(project: &Path) -> Vec<Link> {
     links
 }
 
+/// The agents' project config. Hooks, MCP servers and status lines named there run as you on this
+/// host the next time you use the project outside the container, so each is a read-only mount of
+/// its own, like `.git`. A mount needs something to mount: `placeholders` makes what's missing.
+const AGENT_CONFIG: [&str; 3] = [".claude", ".codex", ".mcp.json"];
+const EMPTY_MCP: &str = "{\"mcpServers\":{}}\n";
+
+/// Makes the agent config that doesn't exist yet, empty, and returns what it made.
+fn placeholders(project: &Path) -> Result<Vec<PathBuf>> {
+    let mut made = Vec::new();
+    for name in AGENT_CONFIG {
+        let p = project.join(name);
+        if p.symlink_metadata().is_ok() {
+            continue;
+        }
+        if name == ".mcp.json" {
+            std::fs::write(&p, EMPTY_MCP)
+        } else {
+            std::fs::create_dir(&p)
+        }
+        .with_context(|| format!("creating {}", p.display()))?;
+        made.push(p);
+    }
+    Ok(made)
+}
+
+/// Removes what `placeholders` made, unless something was put in it since.
+fn remove_placeholders(made: &[PathBuf]) {
+    for p in made {
+        if p.is_dir() {
+            let _ = std::fs::remove_dir(p);
+        } else if std::fs::read_to_string(p).is_ok_and(|s| s == EMPTY_MCP) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// The container: the project, its home volume and the folders `linked` points to, nothing else of
 /// the host.
 fn run_args(name: &str, project: &Path, workdir: &str, image: &str, linked: &[Link]) -> Vec<String> {
@@ -269,6 +305,11 @@ fn run_args(name: &str, project: &Path, workdir: &str, image: &str, linked: &[Li
     // renamed away or replaced from the writable project: commits happen on the host, as under Codex.
     if project.join(".git").symlink_metadata().is_ok() {
         args.extend(["-v".into(), format!(r"{host}\.git:{workdir}/.git:ro")]);
+    }
+    for name in AGENT_CONFIG {
+        if project.join(name).symlink_metadata().is_ok() {
+            args.extend(["-v".into(), format!(r"{host}\{name}:{workdir}/{name}:ro")]);
+        }
     }
     for l in linked {
         if let Some(at) = &l.at {
@@ -335,6 +376,7 @@ pub fn remove_abandoned(engine: &str) {
 pub struct Container {
     engine: String,
     pub id: String,
+    placeholders: Vec<PathBuf>,
     /// Where the project appears inside
     pub workdir: String,
 }
@@ -345,12 +387,19 @@ impl Container {
     pub fn start(engine: &str, project: &Path, image: &str, linked: &[Link]) -> Result<Container> {
         let name = format!("{NAME_PREFIX}{}", std::process::id());
         let workdir = workdir(project);
+        let made = placeholders(project)?;
         let run: Vec<String> = run_args(&name, project, &workdir, image, linked);
-        let id = crate::output(engine, &run.iter().map(String::as_str).collect::<Vec<_>>())
-            .context("starting the agent's container")?;
+        let id = match crate::output(engine, &run.iter().map(String::as_str).collect::<Vec<_>>()) {
+            Ok(id) => id,
+            Err(e) => {
+                remove_placeholders(&made);
+                return Err(e.context("starting the agent's container"));
+            }
+        };
         Ok(Container {
             engine: engine.into(),
             id,
+            placeholders: made,
             workdir,
         })
     }
@@ -384,6 +433,7 @@ impl Drop for Container {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        remove_placeholders(&self.placeholders);
     }
 }
 
@@ -423,6 +473,30 @@ mod windows_tests {
             "{args:?}"
         );
         assert_eq!(args.iter().filter(|a| *a == "-v").count(), 3, "{args:?}");
+    }
+
+    #[test]
+    fn agent_config_is_read_only_and_placeholders_go_again() {
+        let t = tempfile::tempdir().unwrap();
+        let project = t.path().canonicalize().unwrap();
+        std::fs::create_dir(project.join(".claude")).unwrap();
+        std::fs::write(project.join(".claude").join("settings.json"), "{}").unwrap();
+        let made = placeholders(&project).unwrap();
+        assert_eq!(made, vec![project.join(".codex"), project.join(".mcp.json")]);
+        let args = run_args("n", &project, "/workspaces/p", "img", &[]);
+        let host = host_form(&project);
+        for name in AGENT_CONFIG {
+            assert!(
+                args.contains(&format!(r"{host}\{name}:/workspaces/p/{name}:ro")),
+                "{name}: {args:?}"
+            );
+        }
+        // something written on the host since stays
+        std::fs::write(project.join(".codex").join("config.toml"), "").unwrap();
+        remove_placeholders(&made);
+        assert!(project.join(".codex").join("config.toml").exists());
+        assert!(!project.join(".mcp.json").exists());
+        assert!(project.join(".claude").join("settings.json").exists());
     }
 
     #[test]

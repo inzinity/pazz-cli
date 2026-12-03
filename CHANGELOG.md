@@ -21,6 +21,8 @@ Nothing to do by hand, and sidecars, containers and agents can be upgraded in an
 ### Review fixes (December 2026)
 - Every write (insert, generate, request, tag, rm) is decided by one function in `pazz-core`, for direct commands and brokered requests alike, and the broker's approvals, quiet period, withheld entries and protected-environment rules moved there too. An opened protected environment now allows only listed operations, so a new one is refused there until decided; a broker that asks nothing refuses a protected release instead of relying on its launcher.
 - Agents in `pazz claude` and `pazz codex` sessions can't write or create the project's `.claude/`, `.mcp.json` or `.codex/`: hooks and MCP servers named there run outside the sandbox as you.
+- The same holds in the Windows agent container, where they were still writable: each is a read-only mount, and one that doesn't exist is made empty for the session and removed after.
+- On Windows, `PAZZ_BROKER` no longer lets an agent skip the check that only a person starts `pazz claude` or `pazz codex`: Windows has no brokered client, so the variable only skipped the gate.
 - A placeholder in `Authorization` must be the whole credential: `Basic <token>:<their token>` or `Bearer <token> <theirs>` paired the value with someone else's account.
 - A store that can't be listed, or a git vault that can't be verified, is an error everywhere, never an empty vault or a missing entry; a `.pazz-protected` that exists but can't be read is an error, never an empty list.
 - `pazz run`'s local port refuses a connection carrying none of the run's placeholders before it takes a broker slot; a request body has 5 minutes in all, and chunk trailers count toward the head limit.

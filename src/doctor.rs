@@ -118,7 +118,7 @@ pub fn doctor(cx: &Ctx) -> Result<()> {
     }
     // a store keeps every machine in step by itself; only a git vault has a remote to check
     if v.backend.is_none() {
-        let remote = crate::admin::git_out(cx, &["remote"]).unwrap_or_default();
+        let remote = crate::admin::sync::git_out(cx, &["remote"]).unwrap_or_default();
         if remote.trim().is_empty() {
             r.warn("no remote: the vault lives only on this machine (`pazz git remote add origin <url>`)");
         } else {
@@ -289,7 +289,7 @@ fn audit_protected(cx: &Ctx, r: &Report) {
         }
     }
     // newest change per entry, from one pass over history
-    let log = crate::admin::git_out(cx, &["log", "--format=%x00%ct", "--name-only"]).unwrap_or_default();
+    let log = crate::admin::sync::git_out(cx, &["log", "--format=%x00%ct", "--name-only"]).unwrap_or_default();
     let mut changed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let mut when = 0;
     for l in log.lines() {

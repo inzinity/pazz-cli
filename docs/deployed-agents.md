@@ -73,7 +73,7 @@ spec:
   initContainers:
     - name: vault-checkout                           # read-only credentials for the vault repo
       image: alpine/git
-      args: ["clone", "--depth=1", "https://github.com/you/pazz-myapp", "/vault"]
+      args: ["clone", "--depth=1", "https://github.com/you/pazz-vault-myapp", "/vault"]
       volumeMounts: [{ name: vault, mountPath: /vault }]
   containers:
     - name: pazz
@@ -120,7 +120,7 @@ volumes:
 
 ```yaml
 - uses: actions/checkout@v4
-  with: { repository: you/pazz-myapp, path: vault, token: ${{ secrets.VAULT_READ_TOKEN }} }
+  with: { repository: you/pazz-vault-myapp, path: vault, token: ${{ secrets.VAULT_READ_TOKEN }} }
 - run: pazz deploy run -- ./deploy.sh
   env:
     PAZZ_DIR: vault

@@ -358,7 +358,7 @@ pub fn init(
     store::commit(cx, "init pazz store");
     if let Some(repo) = github {
         // one repo per vault, named for it so several can share an account or organisation
-        let repo = repo.unwrap_or_else(|| format!("pazz-{}", cx.vault.name));
+        let repo = repo.unwrap_or_else(|| format!("pazz-vault-{}", cx.vault.name));
         let ok = Command::new("gh")
             .args(["repo", "create", &repo, "--private", "--source"])
             .arg(&dir)

@@ -56,7 +56,7 @@ Projects/myapp/
 - **Vaults.** Each has its own repo, key, passphrase and unlock timeout, or its own backend store ([backends.md](backends.md)). Once you have more than one, an unbound directory is an error, and without a terminal only the vault bound to the current directory is reachable.
 
 ```sh
-pazz init --vault acme --github                         # a git vault, in a private repo named pazz-acme
+pazz init --vault acme --github                         # a git vault, in a private repo named pazz-vault-acme
 pazz vault add team --backend vault --backend-arg addr=https://vault.example.com   # a backend vault
 cd ~/Projects/acme && pazz bind acme                    # this directory and below
 pazz which                                              # which vault applies here
@@ -70,7 +70,7 @@ Make a vault a **trust boundary**: who may read it, and what you could hand over
 - One vault for each client, and for each project you might sell or give away.
 - One for a team, only if others need to read it.
 
-Name a vault for its owner (`inzinity`, `acme`, `myapp`), and its repo `pazz-<vault>`: private, in the account or organisation that owns it. `pazz init --vault acme --github` creates exactly that. Anyone who can read a repo sees the names and plaintext metadata of its secrets, so a vault shared with someone should hold only what they may know exists. To hand a vault over, transfer its repo and give the new owner a new passphrase; rotate its keys afterwards, since you have seen the old ones.
+Name a vault for its owner (`inzinity`, `acme`, `myapp`), and its repo `pazz-vault-<vault>`: private, in the account or organisation that owns it. `pazz init --vault acme --github` creates exactly that. Anyone who can read a repo sees the names and plaintext metadata of its secrets, so a vault shared with someone should hold only what they may know exists. To hand a vault over, transfer its repo and give the new owner a new passphrase; rotate its keys afterwards, since you have seen the old ones.
 
 ## Secrets and settings
 

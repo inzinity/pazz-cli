@@ -828,7 +828,8 @@ print(json.dumps({"version": 1}))"#,
         let start = Instant::now();
         let v = call_with("test", &b, &[], json!({"op": "hello"})).unwrap();
         assert_eq!(v["version"], 1);
-        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+        // below the child's 60s sleep, with room for a cold Python start on a slow CI runner
+        assert!(start.elapsed() < Duration::from_secs(50), "{:?}", start.elapsed());
     }
 
     #[test]

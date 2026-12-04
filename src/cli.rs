@@ -30,7 +30,7 @@ pub enum Cmd {
         /// Subfolder or @env whose recipients -r sets
         #[arg(short, long)]
         path: Option<String>,
-        /// Create a private GitHub repo via gh and push (name defaults to pazz-VAULT)
+        /// Create a private GitHub repo via gh and push (name defaults to pazz-vault-VAULT)
         #[arg(long, num_args = 0..=1, value_name = "REPO")]
         github: Option<Option<String>>,
         /// With --remote: refuse the vault unless its signers and readers match this

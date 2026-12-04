@@ -33,6 +33,7 @@ Nothing to do by hand, and sidecars, containers and agents can be upgraded in an
 - Code layout, no change in behaviour: a vault in another store can't reach the git vault's code (`ctx::Backing`); `pazz-http` holds the HTTPS client, so the store helper no longer pulls in `pazz-proxy`; Claude Code and Codex share one `pazz-agents` crate; `admin` and the broker's ops are split by responsibility.
 
 ### Vault
+- `pazz init --github` names the repo `pazz-vault-<vault>`, not `pazz-<vault>`, so a vault repo stands out as secrets and doesn't take a name a project repo would use. Existing vaults keep their remotes.
 - A refused `pazz tag` changes nothing: `--expires` and `--exposed` were saved before the `--host`/`--reach` checks ran, so an agent's refused tag still altered metadata.
 - Vault format 2: the manifest carries `"format": 2`, and a reader refuses a later format instead of misreading it (spec P1).
 - The trust pin's digest is injective (domain `pazz-trust-v2`, length-prefixed paths and contents, tagged symlinks and oversize files): two different sets of recipients files could hash alike, so a folder's own recipients file could disappear without the pin noticing. Fingerprints are shown as `v2:…` (P2).

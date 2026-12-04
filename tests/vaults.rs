@@ -174,7 +174,7 @@ fn gh_call_for_init(extra: &[&str]) -> String {
 
 #[test]
 fn github_repo_is_named_for_its_vault_unless_given() {
-    assert!(gh_call_for_init(&["--github"]).starts_with("repo create pazz-acme --private"));
+    assert!(gh_call_for_init(&["--github"]).starts_with("repo create pazz-vault-acme --private"));
     assert!(gh_call_for_init(&["--github", "acme-org/custom"]).starts_with("repo create acme-org/custom --private"));
 }
 

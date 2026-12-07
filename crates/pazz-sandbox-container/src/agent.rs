@@ -76,10 +76,63 @@ fn copy_source(from: &Path, to: &Path) -> Result<()> {
 /// `PAZZ_AGENT_IMAGE`, or the image for the commit pazz was `built_from` (`-dirty` when its source
 /// differed), built on first use: from `local`, the checkout it was built from, when that is still on
 /// this machine, otherwise from GitHub.
+/// With `PAZZ_AGENT_EXTEND`, that image with the named Dockerfile built on it.
 pub fn image(engine: &str, built_from: &str, local: &Path) -> Result<String> {
     if let Ok(i) = std::env::var("PAZZ_AGENT_IMAGE") {
         return Ok(i);
     }
+    let base = base_image(engine, built_from, local)?;
+    match std::env::var_os("PAZZ_AGENT_EXTEND") {
+        Some(f) => extended(engine, &base, Path::new(&f)),
+        None => Ok(base),
+    }
+}
+
+/// `dockerfile` built `FROM ${PAZZ_AGENT_BASE}`: a project's tools on the pazz this binary speaks to.
+/// Its tag hashes the file and the base's id, so a changed file or a rebuilt base builds it again.
+fn extended(engine: &str, base: &str, dockerfile: &Path) -> Result<String> {
+    let content =
+        std::fs::read(dockerfile).with_context(|| format!("reading PAZZ_AGENT_EXTEND {}", dockerfile.display()))?;
+    let base_id = crate::output(engine, &["image", "inspect", "--format", "{{.Id}}", base])?;
+    let tag = extended_tag(base, &base_id, &content);
+    if crate::output(engine, &["image", "inspect", "--format", "{{.Id}}", &tag]).is_ok() {
+        return Ok(tag);
+    }
+    eprintln!("[pazz] building the agent image {tag} from {}", dockerfile.display());
+    let context = dockerfile
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let built = Command::new(engine)
+        .args([
+            "build",
+            "-t",
+            &tag,
+            "--build-arg",
+            &format!("PAZZ_AGENT_BASE={base}"),
+            "-f",
+        ])
+        .arg(dockerfile)
+        .arg(context)
+        .stdin(Stdio::null())
+        .status()
+        .with_context(|| format!("running {engine}"))?;
+    if !built.success() {
+        bail!("building {tag} from {} failed", dockerfile.display());
+    }
+    Ok(tag)
+}
+
+fn extended_tag(base: &str, base_id: &str, dockerfile: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(base_id.trim().as_bytes());
+    h.update(dockerfile);
+    let hex: String = h.finalize()[..6].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{base}-x{hex}")
+}
+
+fn base_image(engine: &str, built_from: &str, local: &Path) -> Result<String> {
     let (commit, dirty) = match built_from.strip_suffix("-dirty") {
         Some(c) => (c, true),
         None => (built_from, false),
@@ -451,6 +504,23 @@ impl Drop for Container {
 #[cfg(test)]
 mod windows_tests {
     use super::*;
+
+    #[test]
+    fn an_extension_is_tagged_by_its_file_and_its_base() {
+        let base = "localhost/pazz-agent:0123456789ab";
+        let t = extended_tag(base, "sha256:aa", b"FROM ${PAZZ_AGENT_BASE}");
+        assert!(t.starts_with("localhost/pazz-agent:0123456789ab-x"));
+        assert_ne!(t, extended_tag(base, "sha256:bb", b"FROM ${PAZZ_AGENT_BASE}"));
+        assert_ne!(
+            t,
+            extended_tag(
+                base,
+                "sha256:aa",
+                b"FROM ${PAZZ_AGENT_BASE}
+RUN true"
+            )
+        );
+    }
 
     #[test]
     fn the_agent_starts_in_the_directory_default_environment() {

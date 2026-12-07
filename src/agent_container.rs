@@ -101,6 +101,10 @@ pub fn run(
     check_project(&project, &private)?;
     let links = linked(&project);
     check_links(&project, &links, &tracked_links(&project), &private)?;
+    // as on macOS and Linux, the directory's default environment carries over when the agent may use it
+    let mut envs_ok = session::allowed_envs(cx, allow_env)?;
+    envs_ok.extend(allow_protected.iter().cloned());
+    let env = cx.env.clone().filter(|e| envs_ok.contains(e));
     // pazz starts this container itself, so no dev container ties it to one engine: podman first, as
     // it runs rootless and Docker Desktop's engine can answer a version check yet fail every build
     let engine = pazz_sandbox_container::engine_from(&["podman", "docker"])?;
@@ -139,7 +143,7 @@ pub fn run(
         }
         std::thread::sleep(Duration::from_millis(300));
     }
-    let status = c.exec(agent.name(), args)?;
+    let status = c.exec(agent.name(), args, env.as_deref())?;
     // removing the container ends the relay, and so serving
     drop(c);
     let _ = serving.join();

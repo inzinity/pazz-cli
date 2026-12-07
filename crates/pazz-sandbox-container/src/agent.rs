@@ -415,14 +415,25 @@ impl Container {
             .is_ok_and(|s| s.success())
     }
 
-    /// Runs `pazz <agent> <args>` inside, on this terminal.
-    pub fn exec(&self, agent: &str, args: &[String]) -> Result<ExitStatus> {
+    /// Runs `pazz <agent> <args>` inside, on this terminal, in `env` by default.
+    pub fn exec(&self, agent: &str, args: &[String], env: Option<&str>) -> Result<ExitStatus> {
         Command::new(&self.engine)
-            .args(["exec", "-it", "-w", &self.workdir, &self.id, "pazz", agent])
+            .args(exec_args(&self.workdir, &self.id, agent, env))
             .args(args)
             .status()
             .with_context(|| format!("running {agent} in the container"))
     }
+}
+
+// the container holds no pazz config, so the directory's default environment (`pazz env set`)
+// reaches the agent only as PAZZ_ENV
+fn exec_args(workdir: &str, id: &str, agent: &str, env: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = ["exec", "-it", "-w", workdir].map(String::from).to_vec();
+    if let Some(e) = env {
+        args.extend(["-e".to_string(), format!("PAZZ_ENV={e}")]);
+    }
+    args.extend([id, "pazz", agent].map(String::from));
+    args
 }
 
 impl Drop for Container {
@@ -440,6 +451,28 @@ impl Drop for Container {
 #[cfg(test)]
 mod windows_tests {
     use super::*;
+
+    #[test]
+    fn the_agent_starts_in_the_directory_default_environment() {
+        assert_eq!(
+            exec_args("/workspaces/app", "c1", "claude", Some("dev")),
+            [
+                "exec",
+                "-it",
+                "-w",
+                "/workspaces/app",
+                "-e",
+                "PAZZ_ENV=dev",
+                "c1",
+                "pazz",
+                "claude"
+            ]
+        );
+        assert_eq!(
+            exec_args("/workspaces/app", "c1", "claude", None),
+            ["exec", "-it", "-w", "/workspaces/app", "c1", "pazz", "claude"]
+        );
+    }
 
     #[test]
     fn the_container_sees_only_the_project_and_the_logins_volume() {

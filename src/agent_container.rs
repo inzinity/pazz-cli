@@ -165,7 +165,7 @@ struct StderrToLog {
 
 impl StderrToLog {
     fn open(log: &Path) -> Result<Self> {
-        session::trim_log(log, session::AUDIT_LOG_MAX);
+        session::rotate_log(log, session::AUDIT_LOG_MAX);
         let file = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
         let console = std::io::stderr().as_raw_handle();
         set_stderr(file.as_raw_handle())?;

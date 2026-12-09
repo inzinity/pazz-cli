@@ -16,7 +16,7 @@ Normative words (MUST, MUST NOT, SHOULD) apply to the core and its plugins.
 | A6 | Placeholder tokens | broker memory (`pazz_proxy::Registry`), run env | use of A1 at the tagged host for the run's lifetime |
 | A7 | Deployment token / machine key | platform secret store, sidecar memory | read of one folder until `deploy rm` re-encrypts |
 | A8 | Backend store credentials | helper's `private_paths` / `private_env`, `~/.vault-token`, `op` sign-in | everything in that store, bypassing pazz policy |
-| A9 | Audit trail | `broker.log`, `container.log` (vault state dir; the latest 4–16 MiB each), vault git history | undetected misuse |
+| A9 | Audit trail | `broker.log`, `container.log` (vault state dir; past 16 MiB each moves to `<name>.1`, deleting the one before), vault git history | undetected misuse |
 
 Not assets: secret **names**, scope layout, keywords, descriptions, host tags, sizes, commit times. They are plaintext in the repo and returned to agents. Specs and code MUST NOT rely on them being secret.
 

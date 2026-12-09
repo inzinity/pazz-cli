@@ -110,7 +110,7 @@ Both keep stored values out of the chat: `pazz run` masks output, and `pazz show
 | **Values in the chat** | Never shown: reveal gate, masking, tool-call hook | Never shown, same checks |
 | **Accidents and prompt injection** | Stopped by the hook, scope confinement and masking | Same, plus the OS refuses what the agent isn't meant to do |
 | **An agent set on evading** | Not stopped: it runs as you, and the unlocked vault is within reach | The vault, key and other projects are out of reach |
-| **Your other credentials** (`gh`, SSH keys, cloud CLIs) | Readable and usable | `also readable` lists what is still readable; network limited to tagged hosts |
+| **Your other credentials** (`gh`, SSH keys, cloud CLIs) | Readable and usable | SSH keys hidden; others readable, listed by `also readable`; network limited to tagged hosts |
 | **Dev servers, tests, ports, file watching** | As normal | Work, but every new tool can need a setting, and tools that call other hosts (`gh`) or check TLS themselves may not |
 | **Best for** | Your own repos and everyday work, where the aim is no accidental leaks | Untrusted repos, agents that read web pages or other outside content, anything near production credentials |
 

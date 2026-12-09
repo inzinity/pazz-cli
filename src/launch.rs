@@ -90,8 +90,9 @@ fn private_paths(cx: &Ctx) -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
-/// Credential files other tools keep in the home folder. pazz denies only its own paths, so in
-/// Claude Code's sandbox an agent can read any of these that exist; the start-up summary says so.
+/// Credential files other tools keep in the home folder. Claude Code's sandbox allows reads by
+/// default; hiding these would break the tools that need them (`npm install`, `aws`), so they stay
+/// readable and the start-up summary names those that hold a secret.
 const HOME_CREDENTIALS: &[&str] = &[
     ".aws/credentials",
     ".config/gh/hosts.yml",
@@ -102,22 +103,49 @@ const HOME_CREDENTIALS: &[&str] = &[
     ".netrc",
 ];
 
-fn readable_credentials() -> Vec<String> {
+/// A file without any of these only points elsewhere (gh and docker keeping the token in the
+/// keychain, an `.npmrc` naming a registry).
+const SECRET_MARKERS: &[&str] = &[
+    "oauth_token",
+    "\"auth\"",
+    "_auth",
+    "access_token",
+    "token:",
+    "password",
+    "aws_secret_access_key",
+    "client-key-data",
+];
+
+/// SSH private keys to hide, and the other credential files that hold a secret. Git over SSH can't
+/// resolve hosts in Claude Code's sandbox, so hiding the keys breaks nothing.
+fn home_credentials() -> (Vec<PathBuf>, Vec<PathBuf>) {
     let Some(home) = dirs::home_dir() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let home = home.canonicalize().unwrap_or(home);
-    let mut found: Vec<PathBuf> = HOME_CREDENTIALS.iter().map(|p| home.join(p)).collect();
-    if let Ok(keys) = std::fs::read_dir(home.join(".ssh")) {
-        found.extend(keys.flatten().map(|k| k.path()).filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("id_") && !n.ends_with(".pub"))
-        }));
-    }
-    let mut names: Vec<String> = found.iter().filter(|p| p.is_file()).map(|p| home_relative(p)).collect();
-    names.sort();
-    names
+    let mut keys: Vec<PathBuf> = std::fs::read_dir(home.join(".ssh"))
+        .map(|d| {
+            d.flatten()
+                .map(|k| k.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("id_") && !n.ends_with(".pub"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    keys.sort();
+    let readable = HOME_CREDENTIALS
+        .iter()
+        .map(|p| home.join(p))
+        .filter(|p| match std::fs::read_to_string(p) {
+            Ok(t) => SECRET_MARKERS.iter().any(|m| t.contains(m)),
+            Err(_) => p.is_file(),
+        })
+        .collect();
+    (keys, readable)
 }
 
 /// Tagged API keys for the agent's own proxy, and whether any tagged database URL will need a local
@@ -473,6 +501,12 @@ pub fn run<T: Agent + Sandbox>(
     let scope = project_scope(&project)?;
     let private = private_paths(cx)?;
     check_config(agent, agent, &project, &private)?;
+    let (hidden, readable) = if agent.name() == "claude" {
+        home_credentials()
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let deny: Vec<PathBuf> = private.iter().chain(&hidden).cloned().collect();
     // no standing access: if the vault was locked, it is locked again when the session ends
     let lock = !agent::is_unlocked(&cx.vault);
     if lock {
@@ -559,7 +593,7 @@ pub fn run<T: Agent + Sandbox>(
         };
         let plan = Plan {
             project: &project,
-            deny: &private,
+            deny: &deny,
             readonly: &readonly,
             broker_socket: &sock,
             env: env.as_deref(),
@@ -674,16 +708,15 @@ pub fn run<T: Agent + Sandbox>(
             files.join(", ")
         );
     }
-    // pazz denies only its own paths, so in Claude Code's sandbox an agent can read any of these
-    // that exist
-    if agent.name() == "claude" {
-        let readable = readable_credentials();
-        if !readable.is_empty() {
-            eprintln!(
-                "  also readable {}  (pazz hides only its own files)",
-                readable.join(", ")
-            );
-        }
+    let names = |ps: &[PathBuf]| ps.iter().map(|p| home_relative(p)).collect::<Vec<_>>().join(", ");
+    if !hidden.is_empty() {
+        eprintln!("  hidden        {}", names(&hidden));
+    }
+    if !readable.is_empty() {
+        eprintln!(
+            "  also readable {}  (store their tokens in pazz, tagged to their host, to keep them from agents)",
+            names(&readable)
+        );
     }
     eprintln!(
         "  vault         {}",

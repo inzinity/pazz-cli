@@ -129,19 +129,23 @@ fn info_and_ls_show_where_a_tagged_secret_is_sent() {
 }
 
 #[test]
-fn claude_hides_credential_files_that_hold_a_secret() {
+fn claude_hides_ssh_keys_and_names_other_credential_files() {
     let e = seeded();
     let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
     let r = launch(&e, &bin, &["claude", "-p", "hello"]);
     assert!(r.ok, "{}", r.err);
-    assert!(!r.err.contains("hidden"), "{}", r.err);
+    assert!(
+        !r.err.contains("hidden") && !r.err.contains("also readable"),
+        "{}",
+        r.err
+    );
 
     for (f, text) in [
         (".aws/credentials", "aws_secret_access_key = x"),
         (".fly/config.yml", "access_token: x"),
         (".ssh/id_ed25519", "x"),
         (".ssh/id_ed25519.pub", "x"),
-        // gh keeping its token in the keychain: the file only names the user, and gh needs it
+        // gh keeping its token in the keychain: the file only names the user
         (".config/gh/hosts.yml", "github.com:\n    user: me\n"),
     ] {
         let p = e.home.join(f);
@@ -150,32 +154,38 @@ fn claude_hides_credential_files_that_hold_a_secret() {
     }
     let r = launch(&e, &bin, &["claude", "-p", "hello"]);
     assert!(r.ok, "{}", r.err);
+    assert!(r.err.contains("hidden        ~/.ssh/id_ed25519\n"), "{}", r.err);
     assert!(
-        r.err
-            .contains("hidden        ~/.aws/credentials, ~/.fly/config.yml, ~/.ssh/id_ed25519  ("),
+        r.err.contains("also readable ~/.aws/credentials, ~/.fly/config.yml  ("),
         "{}",
         r.err
     );
     let settings = read(out.join("settings.json"));
-    let home = fs::canonicalize(&e.home).unwrap();
-    for f in [".aws/credentials", ".fly/config.yml", ".ssh/id_ed25519"] {
-        let p = home.join(f).display().to_string();
-        assert!(
-            settings.contains(&format!("\"{p}\"")),
-            "{f} not in denyRead: {settings}"
-        );
-        assert!(
-            settings.contains(&format!("Read(/{p}/**)")),
-            "{f} not denied to Read: {settings}"
-        );
+    let key = fs::canonicalize(&e.home)
+        .unwrap()
+        .join(".ssh/id_ed25519")
+        .display()
+        .to_string();
+    assert!(
+        settings.contains(&format!("\"{key}\"")),
+        "key not in denyRead: {settings}"
+    );
+    assert!(
+        settings.contains(&format!("Read(/{key}/**)")),
+        "key not denied to Read: {settings}"
+    );
+    for f in ["hosts.yml", "id_ed25519.pub", ".aws", ".fly"] {
+        assert!(!settings.contains(f), "{f} denied: {settings}");
     }
-    assert!(!settings.contains("hosts.yml"), "{settings}");
-    assert!(!settings.contains("id_ed25519.pub"), "{settings}");
 
     let (bin, _) = fake(&e, "codex", "");
     let r = launch(&e, &bin, &["codex", "exec", "hi"]);
     assert!(r.ok, "{}", r.err);
-    assert!(!r.err.contains("hidden"), "only tested with Claude Code: {}", r.err);
+    assert!(
+        !r.err.contains("hidden") && !r.err.contains("also readable"),
+        "only tested with Claude Code: {}",
+        r.err
+    );
 }
 
 fn git_in(e: &Env, dir: &Path, args: &[&str]) {

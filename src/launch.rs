@@ -90,8 +90,8 @@ fn private_paths(cx: &Ctx) -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
-/// Credential files other tools keep in the home folder. pazz denies only its own paths, so in
-/// Claude Code's sandbox an agent can read any of these that exist; the start-up summary says so.
+/// Credential files other tools keep in the home folder. Claude Code's sandbox allows reads by
+/// default, so pazz hides those that hold a secret.
 const HOME_CREDENTIALS: &[&str] = &[
     ".aws/credentials",
     ".config/gh/hosts.yml",
@@ -102,12 +102,33 @@ const HOME_CREDENTIALS: &[&str] = &[
     ".netrc",
 ];
 
-fn readable_credentials() -> Vec<String> {
+/// A file without any of these only points elsewhere (gh and docker keeping the token in the
+/// keychain, an `.npmrc` naming a registry) and stays readable, so its tool keeps working.
+const SECRET_MARKERS: &[&str] = &[
+    "oauth_token",
+    "\"auth\"",
+    "_auth",
+    "access_token",
+    "token:",
+    "password",
+    "aws_secret_access_key",
+    "client-key-data",
+];
+
+fn hidden_credentials() -> Vec<PathBuf> {
     let Some(home) = dirs::home_dir() else {
         return Vec::new();
     };
     let home = home.canonicalize().unwrap_or(home);
-    let mut found: Vec<PathBuf> = HOME_CREDENTIALS.iter().map(|p| home.join(p)).collect();
+    let mut found: Vec<PathBuf> = HOME_CREDENTIALS
+        .iter()
+        .map(|p| home.join(p))
+        .filter(|p| match std::fs::read_to_string(p) {
+            Ok(t) => SECRET_MARKERS.iter().any(|m| t.contains(m)),
+            // one pazz can't read is hidden too
+            Err(_) => p.is_file(),
+        })
+        .collect();
     if let Ok(keys) = std::fs::read_dir(home.join(".ssh")) {
         found.extend(keys.flatten().map(|k| k.path()).filter(|p| {
             p.file_name()
@@ -115,9 +136,9 @@ fn readable_credentials() -> Vec<String> {
                 .is_some_and(|n| n.starts_with("id_") && !n.ends_with(".pub"))
         }));
     }
-    let mut names: Vec<String> = found.iter().filter(|p| p.is_file()).map(|p| home_relative(p)).collect();
-    names.sort();
-    names
+    found.retain(|p| p.is_file());
+    found.sort();
+    found
 }
 
 /// Tagged API keys for the agent's own proxy, and whether any tagged database URL will need a local
@@ -473,6 +494,13 @@ pub fn run<T: Agent + Sandbox>(
     let scope = project_scope(&project)?;
     let private = private_paths(cx)?;
     check_config(agent, agent, &project, &private)?;
+    // git over SSH can't resolve hosts in Claude Code's sandbox, so hiding the keys breaks nothing
+    let hidden = if agent.name() == "claude" {
+        hidden_credentials()
+    } else {
+        Vec::new()
+    };
+    let deny: Vec<PathBuf> = private.iter().chain(&hidden).cloned().collect();
     // no standing access: if the vault was locked, it is locked again when the session ends
     let lock = !agent::is_unlocked(&cx.vault);
     if lock {
@@ -559,7 +587,7 @@ pub fn run<T: Agent + Sandbox>(
         };
         let plan = Plan {
             project: &project,
-            deny: &private,
+            deny: &deny,
             readonly: &readonly,
             broker_socket: &sock,
             env: env.as_deref(),
@@ -674,16 +702,12 @@ pub fn run<T: Agent + Sandbox>(
             files.join(", ")
         );
     }
-    // pazz denies only its own paths, so in Claude Code's sandbox an agent can read any of these
-    // that exist
-    if agent.name() == "claude" {
-        let readable = readable_credentials();
-        if !readable.is_empty() {
-            eprintln!(
-                "  also readable {}  (pazz hides only its own files)",
-                readable.join(", ")
-            );
-        }
+    if !hidden.is_empty() {
+        let names: Vec<String> = hidden.iter().map(|p| home_relative(p)).collect();
+        eprintln!(
+            "  hidden        {}  (a tool that needs one can't sign in here; store its token in pazz)",
+            names.join(", ")
+        );
     }
     eprintln!(
         "  vault         {}",

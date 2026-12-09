@@ -26,7 +26,7 @@ pazz codex                      # instead of: codex
 pazz claude -- --model opus     # anything after -- goes to the agent
 ```
 
-Before the agent starts, pazz shows exactly what the session can reach. For Claude Code, the `also readable` line names credential files in your home folder (`~/.aws/credentials`, SSH private keys, the GitHub and Fly CLI tokens and a few more) that exist on your machine: pazz denies only its own files, so the agent can read these.
+Before the agent starts, pazz shows exactly what the session can reach. For Claude Code, the `hidden` line names credential files in your home folder that pazz keeps out of the session: SSH private keys (`~/.ssh/id_*`), and `~/.aws/credentials`, `~/.netrc` and the GitHub, Fly, Docker, Kubernetes and npm config files when they hold a token or password. A config file without one (`gh` or Docker keeping the token in the keychain, an `.npmrc` that only names a registry) stays readable, so its tool still works. A tool whose login is in a hidden file can't sign in from the session: store its token in pazz, tagged to its host, and it gets a placeholder instead. Git over SSH doesn't work in Claude Code's sandbox anyway (it can't resolve hosts), so hiding the keys costs nothing; git over HTTPS is unaffected.
 
 ```
 [pazz] starting claude in its sandbox
@@ -34,7 +34,7 @@ Before the agent starts, pazz shows exactly what the session can reach. For Clau
   agent can     find, use, create, store, tag and remove this project's secrets; never shown a value
   environments  shared + dev, test  (never: prod, production, live)
   masked        $STRIPE_KEY → api.stripe.com
-  also readable ~/.aws/credentials, ~/.ssh/id_ed25519  (pazz hides only its own files)
+  hidden        ~/.aws/credentials, ~/.ssh/id_ed25519  (a tool that needs one can't sign in here; store its token in pazz)
   vault         unlocked for this session only
   log           ~/Library/Application Support/pazz/broker.log
 ```
@@ -63,7 +63,7 @@ pazz and the sandbox do different jobs. **pazz is the interface and the secrets 
 | nono (or another sandbox) | `pazz broker`, then the agent under `nono run` with the socket allowed ([below](#inside-another-agent-sandbox)) | The wall is nono's: deny by default, per-tool rules, an audit log |
 | None | the agent started directly | pazz's guards catch accidents, but they are not a boundary |
 
-**What pazz protects, and what it does not.** pazz keeps its own vault, key, config and sockets out of the sandbox, and a secret reaches the agent only as a placeholder, or inside a command it runs through `pazz run` with the output masked. It does not know about the other credential files in your home folder. In a test on macOS (Claude Code 2.1.325, nono 0.82), the Claude Code sandbox let a session read `~/.aws/credentials`, `~/.ssh/id_ed25519`, the Fly CLI token and the GitHub CLI token, while the same four files were hidden or blocked inside `nono run --allow-cwd`. Claude Code's sandbox allows reads by default and blocks a list; nono allows only what you grant. If you keep credentials in dotfiles, use a sandbox that denies by default, or move them into pazz.
+**What pazz protects, and what it does not.** pazz keeps its own vault, key, config and sockets out of the sandbox, and a secret reaches the agent only as a placeholder, or inside a command it runs through `pazz run` with the output masked. In Claude Code's sandbox it also hides the well-known credential files above, but only those: Claude Code's sandbox allows reads by default and blocks a list, so a credential somewhere pazz doesn't know about stays readable. nono allows only what you grant. If you keep credentials in other dotfiles, use a sandbox that denies by default, or move them into pazz.
 
 ## What you get
 

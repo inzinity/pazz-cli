@@ -395,6 +395,12 @@ pub fn hook() -> Result<()> {
             std::process::exit(2);
         }
     };
+    // only a Remote Control session asks: it can't be given the instructions on its command line
+    if v["hook_event_name"] == "SessionStart" {
+        let out = serde_json::json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": agent_doc()}});
+        println!("{out}");
+        return Ok(());
+    }
     // what you're about to send the model: a credential pasted here would be in its context for good
     if v["hook_event_name"] == "UserPromptSubmit" {
         if v["prompt"].as_str().is_some_and(pasted_credential) {

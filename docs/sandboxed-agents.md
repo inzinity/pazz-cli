@@ -24,6 +24,7 @@ cd ~/Projects/myapp
 pazz claude                     # instead of: claude
 pazz codex                      # instead of: codex
 pazz claude -- --model opus     # anything after -- goes to the agent
+pazz claude remote-control      # start sessions from claude.ai or your phone, each sandboxed
 ```
 
 Before the agent starts, pazz shows exactly what the session can reach. For Claude Code, the `hidden` line names your SSH private keys (`~/.ssh/id_*`), which pazz keeps out of the session: git over SSH can't resolve hosts in Claude Code's sandbox anyway, so this costs nothing, and git over HTTPS is unaffected. The `also readable` line names other credential files in your home folder that hold a token or password (`~/.aws/credentials`, `~/.netrc`, and the GitHub, Fly, Docker, Kubernetes and npm configs). They stay readable so `npm install`, `aws` and the rest keep working; to keep one from agents, store its token in pazz tagged to its host, where the session gets a placeholder instead.

@@ -56,6 +56,11 @@ impl Agent for Claude {
     }
 
     fn pin(&self, args: &[String]) -> Option<(Vec<String>, Conversation)> {
+        // Remote Control's `--session-id` reattaches to a running session; its sessions are resumed
+        // from the phone, not here
+        if remote_control(args) {
+            return None;
+        }
         let (rest, picked) = conversation(args);
         let mut args = args.to_vec();
         let id = match picked {
@@ -109,10 +114,7 @@ impl Agent for Claude {
             ]},
             "hooks": hooks(hook_command),
         });
-        let mut c = Command::new("claude");
-        c.arg("--settings").arg(config_file);
-        c.arg("--append-system-prompt").arg(instructions);
-        c.args(args);
+        let (c, s) = command(config_file, instructions, s, hook_command, args);
         Ok(Launch {
             command: c,
             config: Some(serde_json::to_vec_pretty(&s)?),
@@ -210,11 +212,15 @@ impl Sandbox for Claude {
     }
 
     fn launch(&self, plan: &Plan, args: &[String]) -> Result<Launch> {
-        let config = serde_json::to_vec_pretty(&settings(plan))?;
-        let mut c = Command::new("claude");
-        c.arg("--settings").arg(plan.config_file);
         // the instructions come with the session, not from the project's CLAUDE.md
-        c.arg("--append-system-prompt").arg(plan.instructions);
+        let (mut c, s) = command(
+            plan.config_file,
+            plan.instructions,
+            settings(plan),
+            plan.hook_command,
+            args,
+        );
+        let config = serde_json::to_vec_pretty(&s)?;
         c.env("PAZZ_BROKER", plan.broker_socket);
         if let Some(e) = plan.env {
             c.env("PAZZ_ENV", e);
@@ -223,7 +229,6 @@ impl Sandbox for Claude {
         for h in plan.held {
             c.env(&h.var, h.value.as_str());
         }
-        c.args(args);
         Ok(Launch {
             command: c,
             config: Some(config),
@@ -289,6 +294,34 @@ fn project_code(project: &Path, home: &Path, found: &mut dyn FnMut(Finding) -> R
         }
     }
     Ok(())
+}
+
+fn remote_control(args: &[String]) -> bool {
+    args.first().is_some_and(|a| a == "remote-control")
+}
+
+/// `claude remote-control` takes the settings after its verb, for every session it starts, and has
+/// no `--append-system-prompt`: those sessions get the instructions from a SessionStart hook.
+fn command(
+    config_file: &Path,
+    instructions: &str,
+    mut s: Value,
+    hook_command: &str,
+    args: &[String],
+) -> (Command, Value) {
+    let mut c = Command::new("claude");
+    if remote_control(args) {
+        s["hooks"]["SessionStart"] = json!([{"hooks": [{"type": "command", "command": hook_command}]}]);
+        c.arg("remote-control")
+            .arg("--settings")
+            .arg(config_file)
+            .args(&args[1..]);
+    } else {
+        c.arg("--settings").arg(config_file);
+        c.arg("--append-system-prompt").arg(instructions);
+        c.args(args);
+    }
+    (c, s)
 }
 
 fn hooks(command: &str) -> Value {
@@ -552,6 +585,28 @@ mod tests {
                 "hi"
             ])
         );
+    }
+
+    #[test]
+    fn remote_control_takes_the_settings_after_its_verb_and_the_instructions_from_a_hook() {
+        let args = strings(&["remote-control", "--session-id", "abc"]);
+        assert!(Claude.pin(&args).is_none());
+        let l = Claude
+            .brokered(DOC, HOOK, Path::new("/tmp/pazz-claude-1.json"), &args)
+            .unwrap();
+        let got: Vec<_> = l.command.get_args().map(|a| a.to_str().unwrap().to_string()).collect();
+        assert_eq!(
+            got,
+            strings(&[
+                "remote-control",
+                "--settings",
+                "/tmp/pazz-claude-1.json",
+                "--session-id",
+                "abc"
+            ])
+        );
+        let s: Value = serde_json::from_slice(&l.config.unwrap()).unwrap();
+        assert_eq!(s["hooks"]["SessionStart"][0]["hooks"][0]["command"], HOOK);
     }
 
     #[test]

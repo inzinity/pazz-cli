@@ -195,7 +195,7 @@ Still open:
 | RT9 | Session and broker-client brokers apply unreviewed `pazz.toml` to runs; untagged values reach whatever settings point at. Containers fixed (PR #40). Accepted per threat-model Q7; listed so auditors see it | `pazz_broker::answer` `env` (`placeholders.is_none()`), `broker::client_run` | review per release, or keep as accepted |
 | RT10 | Masking and the `--no-mask` gate run in the client process; inside a sandbox that is agent-controlled | `broker::client_run`, `runner::exec`, `main` gate on markers | documented as accident-only; no policy depends on it |
 | RT13 | Store plugins supply policy inputs: host tags (where a value goes; checked to be host names) and `private_paths`/`private_env` (only add denies). Helpers are pinned by sha256 (PR #59) | `Guarded::meta`, `pazz_store_helper::private`, `launch::private_paths` | local pin of backend host tags (threat-model Q3) |
-| RT16 | Env selection split: direct uses the directory default; broker ignores it; launcher forwards it via `PAZZ_ENV` | `pazz_core::envs::select`, `pazz_broker::answer`, `launch::run` | one source rule per caller class |
+| RT16 | Env selection split: direct uses the directory default; broker ignores it; launcher forwards it via `PAZZ_ENV` | `pazz_core::envs::select`, `pazz_broker::answer`, `launch::run`, `agent_container::run` | one source rule per caller class |
 | RT19 | Default allowed envs come from env names anywhere in the vault, not the project's scope | `pazz_core::session::allowed_envs` (`names` = `store::all_secrets(cx, "")` in `session::allowed_envs`) | scope-limited |
 
 ## Open questions

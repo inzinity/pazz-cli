@@ -294,21 +294,6 @@ pub fn last_problem() -> Option<String> {
         .then(|| pazz_core::clean(&last_run.lines().skip(1).collect::<Vec<_>>().join("; ")))
 }
 
-/// Keeps the log from growing without end: past 1 MiB, only its last quarter is kept.
-pub fn trim_log() {
-    let p = log_path();
-    if let Ok(text) = std::fs::read_to_string(&p)
-        && text.len() > 1 << 20
-    {
-        let mut cut = text.len() - (1 << 18);
-        while !text.is_char_boundary(cut) {
-            cut += 1;
-        }
-        let from = text[cut..].find('\n').map_or(cut, |i| cut + i + 1);
-        let _ = std::fs::write(&p, &text[from..]);
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

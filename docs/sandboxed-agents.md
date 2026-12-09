@@ -36,7 +36,7 @@ Before the agent starts, pazz shows exactly what the session can reach. For Clau
   environments  shared + dev, test  (never: prod, production, live)
   masked        $STRIPE_KEY → api.stripe.com
   hidden        ~/.ssh/id_ed25519
-  also readable ~/.aws/credentials  (store their tokens in pazz, tagged to their host, to keep them from agents)
+  also readable ~/.aws/credentials  (a token stored in pazz, tagged to its host, is kept from agents)
   vault         unlocked for this session only
   log           ~/Library/Application Support/pazz/broker.log
 ```

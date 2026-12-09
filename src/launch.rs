@@ -714,7 +714,7 @@ pub fn run<T: Agent + Sandbox>(
     }
     if !readable.is_empty() {
         eprintln!(
-            "  also readable {}  (store their tokens in pazz, tagged to their host, to keep them from agents)",
+            "  also readable {}  (a token stored in pazz, tagged to its host, is kept from agents)",
             names(&readable)
         );
     }

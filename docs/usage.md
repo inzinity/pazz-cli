@@ -70,7 +70,7 @@ Make a vault a **trust boundary**: who may read it, and what you could hand over
 - One vault for each client, and for each project you might sell or give away.
 - One for a team, only if others need to read it.
 
-Name a vault for its owner (`inzinity`, `acme`, `myapp`), and its repo `pazz-vault-<vault>`: private, in the account or organisation that owns it. `pazz init --vault acme --github` creates exactly that. Anyone who can read a repo sees the names and plaintext metadata of its secrets, so a vault shared with someone should hold only what they may know exists. To hand a vault over, transfer its repo and give the new owner a new passphrase; rotate its keys afterwards, since you have seen the old ones.
+Name a vault for its owner (`acme`, `myapp`), and its repo `pazz-vault-<vault>`: private, in the account or organisation that owns it. `pazz init --vault acme --github` creates exactly that. Anyone who can read a repo sees the names and plaintext metadata of its secrets, so a vault shared with someone should hold only what they may know exists. To hand a vault over, transfer its repo and give the new owner a new passphrase; rotate its keys afterwards, since you have seen the old ones.
 
 ## Secrets and settings
 

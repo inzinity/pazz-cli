@@ -693,6 +693,12 @@ pub fn run<T: Agent + Sandbox>(
             "already unlocked; stays unlocked"
         }
     );
+    // a Remote Control server outlives any one session: say how long it keeps the vault open
+    if lock && args.first().is_some_and(|a| a == "remote-control") {
+        eprintln!(
+            "  remote        sessions started from claude.ai or your phone can use this vault until you stop the server, at most 12 hours; then `pazz unlock`"
+        );
+    }
     eprintln!("  log           {}", home_relative(&log));
 
     let mut grants = grants;

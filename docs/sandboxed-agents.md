@@ -24,6 +24,7 @@ cd ~/Projects/myapp
 pazz claude                     # instead of: claude
 pazz codex                      # instead of: codex
 pazz claude -- --model opus     # anything after -- goes to the agent
+pazz claude remote-control      # start sessions from claude.ai or your phone, each sandboxed
 ```
 
 Before the agent starts, pazz shows exactly what the session can reach. For Claude Code, the `also readable` line names credential files in your home folder (`~/.aws/credentials`, SSH private keys, the GitHub and Fly CLI tokens and a few more) that exist on your machine: pazz denies only its own files, so the agent can read these.

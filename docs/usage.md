@@ -238,5 +238,6 @@ Aliases: `list` (`ls`), `search` (`find`), `add` (`insert`), `remove`/`delete` (
 - `PAZZ_DEPLOY` / `PAZZ_DEPLOY_FILE`: a deployment's token, for `pazz deploy serve` and `pazz deploy run`.
 - `PAZZ_CONTAINER_ENGINE`: `docker` or `podman`. By default `pazz container` looks in every one whose engine answers; `pazz claude` and `pazz codex` on native Windows try `podman` first.
 - `PAZZ_AGENT_IMAGE`: on native Windows, an image of your own for the agent container instead of the one pazz builds.
+- `PAZZ_AGENT_EXTEND`: on native Windows, a Dockerfile pazz builds on its own agent image, for a project's tools ([details](dev-containers.md#pazz-claude-and-pazz-codex-on-windows)).
 
 `PAZZ_PASSPHRASE_STDIN` and `PAZZ_REVEAL` are ignored inside agent sessions.

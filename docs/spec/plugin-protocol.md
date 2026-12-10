@@ -298,7 +298,7 @@ How the root uses it (`launch::run`, generic over `T: Agent + Sandbox`, so each 
 |---|---|
 | agent binary missing | error: "could not start … (is it installed and on PATH?)"; session cleaned up |
 | agent too old for held secrets | refuse: "… or newer is needed …; update (`claude update`)" |
-| container engine missing (Windows) | refuse: install podman or docker, or set `PAZZ_CONTAINER_ENGINE` |
+| container engine missing (Windows) | none answers: `podman machine start` if podman is installed (`agent_container::start_podman_machine`); still none: refuse: install podman or docker, or set `PAZZ_CONTAINER_ENGINE` |
 | agent is a Windows program under WSL | refuse: install the Linux build |
 | project config opens the boundary, or allows a denied path | refuse |
 | project config runs code or widens, human says no | refuse |
@@ -499,7 +499,7 @@ No per-project sandbox choice and no `[plugins]` config section (9).
 | Condition | Selection | Refusal (fix-it) |
 |---|---|---|
 | `PAZZ_BROKER` set | none: boundary is outside; `run_brokered` (hook, instructions, pre-approved commands) | broker unreachable → "Is `pazz container` (or `pazz broker`) running on the host for this project?" |
-| Windows | agent container, podman then docker | neither answers → install one / set `PAZZ_CONTAINER_ENGINE` |
+| Windows | agent container, podman then docker | neither answers → start podman machine; still neither → install one / set `PAZZ_CONTAINER_ENGINE` |
 | macOS/Linux, `claude` | `claude-native` | `claude` is a Windows program under WSL → install the Linux build |
 | macOS/Linux, `codex` | `codex-native` | |
 | any vault's `hello` fails | — | refuse: its private paths are unknown |

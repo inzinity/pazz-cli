@@ -88,6 +88,27 @@ fn check_links(project: &Path, links: &[Link], tracked: &[String], private: &Pri
     Ok(())
 }
 
+/// podman on Windows runs in a VM that stays stopped after a reboot until something starts it.
+fn start_podman_machine() {
+    use pazz_sandbox_container::serving;
+    use std::process::{Command, Stdio};
+    if std::env::var_os("PAZZ_CONTAINER_ENGINE").is_some() || serving("podman") || serving("docker") {
+        return;
+    }
+    if Command::new("podman")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!("[pazz] starting podman machine");
+        let _ = Command::new("podman")
+            .args(["machine", "start"])
+            .stdout(Stdio::null())
+            .status();
+    }
+}
+
 pub fn run(
     cx: &Ctx,
     agent: &dyn Agent,
@@ -106,6 +127,7 @@ pub fn run(
     let mut envs_ok = session::allowed_envs(cx, allow_env)?;
     envs_ok.extend(allow_protected.iter().cloned());
     let env = cx.env.clone().filter(|e| envs_ok.contains(e));
+    start_podman_machine();
     // pazz starts this container itself, so no dev container ties it to one engine: podman first, as
     // it runs rootless and Docker Desktop's engine can answer a version check yet fail every build
     let engine = pazz_sandbox_container::engine_from(&["podman", "docker"])?;

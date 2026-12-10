@@ -469,10 +469,11 @@ impl Container {
     }
 
     /// Runs `pazz <agent> <args>` inside, on this terminal, in `env` by default.
-    pub fn exec(&self, agent: &str, args: &[String], env: Option<&str>) -> Result<ExitStatus> {
+    pub fn exec(&self, agent: &str, args: &[String], env: Option<&str>, stderr: Stdio) -> Result<ExitStatus> {
         Command::new(&self.engine)
             .args(exec_args(&self.workdir, &self.id, agent, env))
             .args(args)
+            .stderr(stderr)
             .status()
             .with_context(|| format!("running {agent} in the container"))
     }

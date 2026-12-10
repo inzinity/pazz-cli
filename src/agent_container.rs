@@ -6,6 +6,7 @@ use crate::{container, session};
 use anyhow::{Result, bail};
 use pazz_core::agent::Agent;
 use pazz_sandbox_container::agent::{Container, Link, host_form, image, linked, remove_abandoned};
+use std::os::windows::io::{AsHandle, AsRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -143,11 +144,50 @@ pub fn run(
         }
         std::thread::sleep(Duration::from_millis(300));
     }
-    let status = c.exec(agent.name(), args, env.as_deref())?;
+    // the terminal is the agent's screen: what serving prints from here on goes to the log, as a
+    // macOS or Linux session's broker does
+    let console = std::io::stderr().as_handle().try_clone_to_owned()?;
+    let to_log = StderrToLog::open(&cx.vault.identity.with_file_name("container.log"))?;
+    let status = c.exec(agent.name(), args, env.as_deref(), console.into())?;
     // removing the container ends the relay, and so serving
     drop(c);
     let _ = serving.join();
+    drop(to_log);
     std::process::exit(status.code().unwrap_or(1))
+}
+
+/// Points this process's stderr at `log` until dropped. std looks the handle up on every write, so
+/// this covers every thread, and the processes they start inherit it.
+struct StderrToLog {
+    console: RawHandle,
+    _log: std::fs::File,
+}
+
+impl StderrToLog {
+    fn open(log: &Path) -> Result<Self> {
+        session::rotate_log(log, session::AUDIT_LOG_MAX);
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+        let console = std::io::stderr().as_raw_handle();
+        set_stderr(file.as_raw_handle())?;
+        Ok(Self { console, _log: file })
+    }
+}
+
+impl Drop for StderrToLog {
+    fn drop(&mut self) {
+        let _ = set_stderr(self.console);
+    }
+}
+
+fn set_stderr(h: RawHandle) -> Result<()> {
+    unsafe extern "system" {
+        fn SetStdHandle(id: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    if unsafe { SetStdHandle(STD_ERROR_HANDLE, h.cast()) } == 0 {
+        bail!("can't point stderr at the log: {}", std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -227,6 +227,7 @@ fn start_broker(
     if confirm {
         c.arg("--confirm-dialog");
     }
+    crate::session::rotate_log(log, crate::session::AUDIT_LOG_MAX);
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

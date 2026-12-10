@@ -241,6 +241,7 @@ fn detach(o: &Options, lock: bool, log: &Path) -> Result<()> {
     if lock {
         c.arg("--lock-on-exit");
     }
+    session::rotate_log(log, session::AUDIT_LOG_MAX);
     let mut open = std::fs::OpenOptions::new();
     open.create(true).append(true);
     #[cfg(unix)]

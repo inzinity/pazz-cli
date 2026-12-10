@@ -408,7 +408,7 @@ fn run() -> Result<()> {
                     std::env::set_var("GIT_TERMINAL_PROMPT", "0");
                     std::env::set_var("GCM_INTERACTIVE", "never");
                 }
-                autosync::trim_log();
+                session::trim_log(&autosync::log_path(), 1 << 20);
                 #[cfg(windows)]
                 autosync::redirect_output()?;
                 eprintln!("[pazz autosync] {}", admin::sync::now_utc());

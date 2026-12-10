@@ -71,7 +71,7 @@ pazz is the guardrail between an agent and your credentials. It doesn't replace 
 Check [what works on your platform](docs/compatibility.md) first: macOS, Linux, WSL2 and native Windows differ, most of all for sandboxed agents.
 
 ```sh
-cargo install --locked --git https://github.com/inzinity/pazz-cli   # from source (Rust 1.88+)
+cargo install --locked --git https://github.com/inzinity/pazz-cli   # from source (Rust 1.88+ and a C compiler)
 ```
 
 There are no binary releases yet: until the first one, build from source as above (on native Windows with the MSVC toolchain, [details](docs/compatibility.md#native-windows-detail)). Releases will be GitHub pre-releases with a one-line installer and a Homebrew tap; pazz isn't on crates.io.

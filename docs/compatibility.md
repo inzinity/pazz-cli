@@ -13,7 +13,7 @@ Key: **yes** verified by the check named in the cell. **partly** works with the 
 
 ## Native Windows detail
 
-Built with the MSVC toolchain and run against a throwaway vault and one real vault, not part of the automated tests: CI on Windows builds, runs clippy and runs the unit tests (`--lib --bins`), not the integration tests or these checks.
+Built with the MSVC toolchain (Visual Studio's C++ build tools; NASM and CMake aren't needed) and run against a throwaway vault and one real vault, not part of the automated tests: CI on Windows builds, runs clippy and runs the unit tests (`--lib --bins`), not the integration tests or these checks.
 
 - Checked by hand: `init`, `doctor`, `insert`, `show`, `run` with masked output, `scan`, `git` commands, `sync` (the commits from `insert` and `rm` on a real vault reached its GitHub remote, read back with `git ls-remote` on 2026-11-26), `lock`, `unlock`.
 - Cloning an existing vault (`pazz init --remote`) and syncing it work with `core.autocrlf` set to true, the Windows git default, or a `text` attribute in your own git attributes: pazz turns line-end conversion off in the vault repo (`core.autocrlf=false` and `* -text` in its `.git/info/attributes`) before checking anything out, because the manifest signature covers exact bytes. Checked on Linux with a test that sets both; checked by hand on Windows 2026-11-26 against a real vault cloned from GitHub with the fingerprint check, then `unlock`, `insert`, `run` (output masked as `***`) and `rm`.

@@ -14,3 +14,8 @@ anyhow = "1.0.104"
 memchr = "2.8.3"
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 webpki-roots = "1.0.12"
+
+# aws-lc's x86-64 Windows build needs NASM unless it may use its prebuilt objects;
+# an MSVC toolchain alone should be enough to build pazz.
+[target.'cfg(windows)'.dependencies]
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["prebuilt-nasm"] }

@@ -126,9 +126,9 @@ pub fn run(
     let mut envs_ok = session::allowed_envs(cx, allow_env)?;
     envs_ok.extend(allow_protected.iter().cloned());
     let env = cx.env.clone().filter(|e| envs_ok.contains(e));
+    start_podman_machine();
     // pazz starts this container itself, so no dev container ties it to one engine: podman first, as
     // it runs rootless and Docker Desktop's engine can answer a version check yet fail every build
-    start_podman_machine();
     let engine = pazz_sandbox_container::engine_from(&["podman", "docker"])?;
     // serving picks its engine again: it must be this one, and not wait for a stuck one twice
     // SAFETY: no other thread runs yet

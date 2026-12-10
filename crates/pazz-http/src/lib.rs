@@ -164,7 +164,7 @@ fn connect_with(
             roots.add(c.with_context(|| format!("a certificate in {}", f.display()))?)?;
         }
     }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(tls_provider()))
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
@@ -174,6 +174,12 @@ fn connect_with(
     tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
     let conn = rustls::ClientConnection::new(Arc::new(config), name)?;
     Ok(rustls::StreamOwned::new(conn, tcp))
+}
+
+/// The TLS provider for every connection pazz makes or serves: aws-lc-rs offers hybrid
+/// X25519MLKEM768 key exchange first, so recorded traffic stays safe from a future quantum attack.
+pub fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::aws_lc_rs::default_provider()
 }
 
 /// One line of a chunked body, `\r\n` included.
@@ -187,4 +193,15 @@ pub fn read_line(from: &mut impl Read) -> Result<String> {
         out.push(b[0]);
     }
     Ok(String::from_utf8(out)?)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tls_prefers_post_quantum_key_exchange() {
+        assert_eq!(
+            super::tls_provider().kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+    }
 }

@@ -11,7 +11,7 @@ A CLI that lets AI coding agents (Claude Code, Codex, others) use secrets withou
 Use a spare macOS or Linux account, or a VM, and throwaway credentials: the end-to-end scripts refuse to run where a vault already exists, and nothing here should touch credentials that matter.
 
 ```sh
-cargo install --git https://github.com/inzinity/pazz-cli
+cargo install --locked --git https://github.com/inzinity/pazz-cli
 pazz init && pazz unlock
 cd some-project && pazz import          # or pazz insert NAME
 pazz claude                             # or pazz codex

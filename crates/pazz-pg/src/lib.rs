@@ -286,12 +286,7 @@ impl rustls::client::danger::ServerCertVerifier for AnyCert {
         c: &rustls::pki_types::CertificateDer<'_>,
         d: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            m,
-            c,
-            d,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        )
+        rustls::crypto::verify_tls12_signature(m, c, d, &pazz_http::tls_provider().signature_verification_algorithms)
     }
     fn verify_tls13_signature(
         &self,
@@ -299,15 +294,10 @@ impl rustls::client::danger::ServerCertVerifier for AnyCert {
         c: &rustls::pki_types::CertificateDer<'_>,
         d: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            m,
-            c,
-            d,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        )
+        rustls::crypto::verify_tls13_signature(m, c, d, &pazz_http::tls_provider().signature_verification_algorithms)
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        pazz_http::tls_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -329,7 +319,7 @@ fn upstream(u: &Url) -> Result<Box<dyn Stream>> {
         }
         return Ok(Box::new(tcp));
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(pazz_http::tls_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions()?;
     let cfg = if u.sslmode.starts_with("verify") {
         let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

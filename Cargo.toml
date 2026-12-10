@@ -47,7 +47,7 @@ walkdir = "2.5.0"
 zeroize = { version = "1.9.1", features = ["serde"] }
 
 [dev-dependencies]
-rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [features]
 # Tests only: a cheap scrypt work factor so the suite runs in minutes, and a movable clock (both in

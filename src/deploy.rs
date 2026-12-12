@@ -120,6 +120,7 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
         None => None,
     };
     let made = (|| -> Result<Zeroizing<String>> {
+        #[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
         let id = age::x25519::Identity::generate();
         // its own file, if it has one; otherwise a file with just this key, so the folder keeps
         // following its parent's members (see pazz_store_age::recipient_lines)

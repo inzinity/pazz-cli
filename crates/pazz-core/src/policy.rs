@@ -265,7 +265,7 @@ pub fn check_env(caller: Caller, env: &str, protected: bool, served: Option<(&[S
             }
             if protected && !opened.iter().any(|e| e == env) {
                 bail!(
-                    "environment {env:?} is a protected environment; agents get it only with `--allow-protected {env}` for one session"
+                    "environment {env:?} is a protected environment; agents get it only with `--open {env}` for one session"
                 );
             }
             Ok(protected)
@@ -279,7 +279,7 @@ pub fn check_env(caller: Caller, env: &str, protected: bool, served: Option<(&[S
     }
 }
 
-/// The broker ops a protected environment opened for a broker (`--allow-protected`) may see:
+/// The broker ops a protected environment opened for a broker (`--open`) may see:
 /// running with it, reading names, and adding new entries the person approves one by one. Nothing
 /// in it is replaced or removed, and an op not listed here, a new one included, is refused there.
 const OPENED: &[&str] = &[

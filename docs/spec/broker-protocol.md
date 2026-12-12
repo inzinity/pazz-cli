@@ -218,7 +218,7 @@ The deploy token is not a client credential: it configures the sidecar (machine 
 5. A container's `cwd` is mapped through its mounts (§2.8); then `cwd` is canonicalised, once.
 6. `cwd` must lie under a served directory (`--allow`). A container gets one answer for a missing path and one outside the project.
 7. The vault is the broker's `--vault`, or the one bound to the project; a served linked worktree counts as its main project, as settled when the broker started (`src/broker.rs` `worktree_homes`), never re-read.
-8. `env` must be in the broker's allowed environments, and a protected one must be opened to it (`--allow-protected`) (`pazz_core::policy::check_env`).
+8. `env` must be in the broker's allowed environments, and a protected one must be opened to it (`--open`) (`pazz_core::policy::check_env`).
 9. In an opened protected environment, `generate`, `tag`, `rm`, and `insert`/`request` with `force` are refused.
 10. The served scope must not be the whole vault; `cwd`'s scope must hold no `@env` level and lie within the served scope.
 11. Parent scopes are included only with `--include-parents` (`policy::floor`).
@@ -228,7 +228,7 @@ Each request reads the vault afresh; after a dialog it forgets what it read and 
 
 ### 2.3 Approvals
 
-Modes (`pazz_broker::Confirm`): `Off`; `Terminal` (`pazz broker --confirm`, `[y/N]` on `/dev/tty`); `Dialog` (`pazz broker --confirm-dialog`, used by `pazz claude --confirm`; `pazz container --confirm`). Opening a protected environment (`--allow-protected`) turns approval on for `pazz claude` and `pazz container`; `pazz broker --allow-protected` without a confirm mode refuses to start.
+Modes (`pazz_broker::Confirm`): `Off`; `Terminal` (`pazz broker --confirm`, `[y/N]` on `/dev/tty`); `Dialog` (`pazz broker --confirm-dialog`, used by `pazz claude --confirm`; `pazz container --confirm`). Opening a protected environment (`--open`) turns approval on for `pazz claude` and `pazz container`; `pazz broker --open` without a confirm mode refuses to start.
 
 An `env` release (`approved`, `pazz_core::approval::Approvals::approve`):
 

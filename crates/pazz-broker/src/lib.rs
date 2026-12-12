@@ -117,7 +117,7 @@ pub struct Policy<H> {
     pub include_parents: bool,
     /// Environments the agent may ask for; none means shared values only.
     pub envs: Vec<String>,
-    /// Of those, the protected ones a person opened for this broker (`--allow-protected`): every
+    /// Of those, the protected ones a person opened for this broker (`--open`): every
     /// release and new entry is approved, and nothing in them changes.
     pub opened: Vec<String>,
     /// Withhold secrets tagged with hosts: the agent's sandbox proxy injects them instead.
@@ -489,7 +489,7 @@ pub fn answer<H: Host>(who: &str, req: Req, policy: &Policy<H>) -> Result<Resp> 
         &project_of(&cwd),
         req.env.clone(),
     )?;
-    // a protected environment opened to this session (`--allow-protected`) is for running with. It
+    // a protected environment opened to this session (`--open`) is for running with. It
     // may gain new entries the user approves one by one, so credentials can get into it, but nothing
     // in it is replaced or removed: that would let an agent quietly redirect production. Checked
     // against this request's vault: the start-up check knew only the vault resolved there, if any

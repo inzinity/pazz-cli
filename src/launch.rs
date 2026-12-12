@@ -660,7 +660,7 @@ pub fn run<T: Agent + Sandbox>(
     }
     if !allow_protected.is_empty() {
         eprintln!(
-            "  protected     {} open to this session: run and add new entries, never changed, each approved",
+            "  protected     {} open to this session: each use and new entry approved; its saved secrets are never changed, but what commands reach with them (a database) can be: prefer a read-only login",
             allow_protected.join(", ")
         );
     }

@@ -172,7 +172,7 @@ pub fn connect(cx: &Ctx, o: Options) -> Result<()> {
     );
     if !o.allow_protected.is_empty() {
         eprintln!(
-            "  protected     {} open while serving: run and add new entries, never changed, each approved",
+            "  protected     {} open while serving: each use and new entry approved; its saved secrets are never changed, but what commands reach with them (a database) can be: prefer a read-only login",
             o.allow_protected.join(", ")
         );
     }

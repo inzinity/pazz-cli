@@ -18,7 +18,7 @@ pub fn check_scope(scope: &str, project: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `--allow-protected`: environments that are protected, opened for one session or container.
+/// `--open`: environments that are protected, opened for one session or container.
 pub fn check_opened(names: &[String], is_protected: impl Fn(&str) -> bool) -> Result<()> {
     for e in names {
         check_env(e)?;
@@ -72,7 +72,7 @@ pub fn allowed_envs(
     if !explicit.is_empty() {
         for e in explicit {
             check_env(e)?;
-            // `--allow-env` opens nothing: protected ones come only by `--allow-protected`
+            // `--allow-env` opens nothing: protected ones come only by `--open`
             policy::check_env(Caller::Session, e, protected.contains(e), Some((explicit, &[])))?;
         }
         return Ok(explicit.to_vec());

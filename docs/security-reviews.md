@@ -13,7 +13,7 @@ Scope: three reviewers that had not seen the maintainers' own view, each given o
 - The proxy accepted a placeholder anywhere inside `Authorization`, so `Basic <token>:<their token>` paired the value with someone else's account on the tagged host (medium).
 - Listing, existence and protected-list reads turned store errors into "nothing there", against the rule that a failing store is an error.
 - Anyone who could reach `pazz run`'s port could fill the broker's placeholder slots without a token; a request body had no overall deadline.
-- `pazz broker --allow-protected` didn't check its names; a grant asked from a subdirectory was kept for the subdirectory.
+- `pazz broker --open` didn't check its names; a grant asked from a subdirectory was kept for the subdirectory.
 - Docs that said more than the code: the core as the only place that decides (the broker decides approvals too; RT22, RT23), Claude Code holding an opened protected environment's tagged keys (it doesn't), nothing process-wide in `ctx`.
 
 Also from this round, separately: fuzz targets for the HTTP and Postgres parsers, and the SCRAM login on the RustCrypto `hmac` and `pbkdf2` crates. Then RT22 and RT23: the broker's decisions and the duplicated writes moved into `pazz-core` (`approval`, `write`).

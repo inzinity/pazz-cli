@@ -151,11 +151,11 @@ cd /workspaces/app && pazz --env prod run -- sh -c '[ "$DB_URL" = "$(cat /tmp/wa
 
     if ($Dialog) {
         ''
-        '== prod with --allow-protected: a dialog asks; choose "Allow once"'
+        '== prod with --open: a dialog asks; choose "Allow once"'
         & $Engine start $Name | Out-Null
         # the stopped relay left its socket behind
         & $Engine exec $Name rm -f /tmp/pazz-relay/broker.sock
-        Serve @('--allow-protected', 'prod')
+        Serve @('--open', 'prod')
         & $Engine exec $Name sh /tmp/prod.sh
         Check 'prod released after approval' ($LASTEXITCODE -eq 0)
         & $Engine exec $Name sh -c 'cd /workspaces/app && pazz --env prod generate -q not-allowed'

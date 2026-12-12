@@ -1410,14 +1410,9 @@ fn a_protected_entry_stored_while_its_dialog_is_open_is_not_replaced() {
     );
     let envs = [("PATH", path.as_str()), ("DISPLAY", ":0")];
     assert!(
-        e.raw_env(
-            &e.dir("proj/app"),
-            &["claude", "--allow-protected", "prod"],
-            None,
-            &envs
-        )
-        .status
-        .success()
+        e.raw_env(&e.dir("proj/app"), &["claude", "--open", "prod"], None, &envs)
+            .status
+            .success()
     );
     assert!(
         read(out.join("err")).contains("nothing replaced"),
@@ -1451,12 +1446,7 @@ exit 0"#,
         std::env::var("PATH").unwrap()
     );
     let envs = [("PATH", path.as_str()), ("DISPLAY", ":0")];
-    let o = e.raw_env(
-        &e.dir("proj/app"),
-        &["claude", "--allow-protected", "prod"],
-        None,
-        &envs,
-    );
+    let o = e.raw_env(&e.dir("proj/app"), &["claude", "--open", "prod"], None, &envs);
     let banner = String::from_utf8_lossy(&o.stderr);
     assert!(
         o.status.success() && banner.contains("prod open to this session"),
@@ -1506,14 +1496,9 @@ exit 0"#,
     );
     let envs = [("PATH", path.as_str()), ("DISPLAY", ":0")];
     assert!(
-        e.raw_env(
-            &e.dir("proj/app"),
-            &["claude", "--allow-protected", "prod"],
-            None,
-            &envs
-        )
-        .status
-        .success()
+        e.raw_env(&e.dir("proj/app"), &["claude", "--open", "prod"], None, &envs)
+            .status
+            .success()
     );
     assert!(read(out.join("err")).contains("the user declined"));
     e.fail(&["--env", "prod", "show", "refused-entry"], None);
@@ -1522,7 +1507,7 @@ exit 0"#,
     let (bin, out) = fake(&e, "claude", "pazz --env prod run -- true 2> $OUT/err; exit 0");
     assert!(launch(&e, &bin, &["claude"]).ok);
     assert!(read(out.join("err")).contains("not allowed"));
-    let r = launch(&e, &bin, &["claude", "--allow-protected", "dev"]);
+    let r = launch(&e, &bin, &["claude", "--open", "dev"]);
     assert!(!r.ok && r.err.contains("isn't protected"), "{}", r.err);
 }
 
@@ -1541,7 +1526,7 @@ fn the_broker_opens_a_protected_environment_only_with_approval() {
             app,
             "--allow-env",
             "prod",
-            "--allow-protected",
+            "--open",
             "prod",
         ],
         None,

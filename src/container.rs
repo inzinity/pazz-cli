@@ -232,7 +232,7 @@ fn detach(o: &Options, lock: bool, log: &Path) -> Result<()> {
     }
     // a dev container's initializeCommand runs before the container exists
     for e in &o.allow_protected {
-        c.args(["--allow-protected", e]);
+        c.args(["--open", e]);
     }
     if o.confirm {
         c.arg("--confirm");

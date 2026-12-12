@@ -26,8 +26,8 @@ decide(caller, op, request) -> Allow(effects) | Ask(approval) -> Allow | Deny(re
 | Served scope (brokered) | scope of the `--allow` root | `Host::scope_of`; `""` refused per request (`pazz_broker::answer`) and at launch (`pazz_core::session::check_scope`) | yes |
 | **Env** | name or none (shared only) | direct: `--env`/`PAZZ_ENV`, else directory default (`pazz_core::envs::select`, `default_for`). Brokered: `req.env` only; directory defaults ignored. Launcher passes the directory default to the session as `PAZZ_ENV` when it is allowed (`launch::run`) — open item RT16 | direct: caller-chosen; brokered: allow-listed |
 | **Protected set** | env names | own list from config (defaults `prod`, `production`, `live`) ∪ the vault's `.pazz-protected` (`pazz_core::envs::protected`, `envs::protected`). Vault list: on-disk file ∪ trusted copy (`pazz_store_age::vault_protected`), so an addition applies at once and a removal only after `pazz trust`; backend vaults have none. `envs::is_protected` fails closed when the config can't be read | vault list under trust pin |
-| Allowed envs (brokered) | env names | launcher/container: `--allow-env`, else every unprotected env name found in the vault (`pazz_core::session::allowed_envs`, open item RT19), plus `--allow-protected`; `pazz broker`: `--allow-env` ∪ `--allow-protected` (`broker::serve`) | human-set |
-| Opened protected envs | env names | `--allow-protected` (`Policy.opened`); must be protected (`session::check_opened`); forces approval on (`launch::run`, `container::connect`; `pazz broker` refuses it without `--confirm`) | human-set |
+| Allowed envs (brokered) | env names | launcher/container: `--allow-env`, else every unprotected env name found in the vault (`pazz_core::session::allowed_envs`, open item RT19), plus `--open`; `pazz broker`: `--allow-env` ∪ `--open` (`broker::serve`) | human-set |
+| Opened protected envs | env names | `--open` (`Policy.opened`); must be protected (`session::check_opened`); forces approval on (`launch::run`, `container::connect`; `pazz broker` refuses it without `--confirm`) | human-set |
 | Include parents | bool | `pazz broker --include-parents`; launchers never set it | human-set |
 | Confirm mode | `Off` / `Terminal` / `Dialog` (`pazz_broker::Confirm`) | `--confirm`, `--confirm-dialog`; forced on with opened protected envs | human-set |
 | **Host tags** (plugin: store) | hosts, reach | entry metadata; set only by a human (`tag --host`, `tag --reach` are `Gate::Human`); hosts from any store must be host names (`pazz_core::check_hosts` in `Guarded::meta`) | git: signed manifest; backend: store-trusted (RT13) |
@@ -122,14 +122,14 @@ Outside the table, by caller: `--vault` other than bound needs a terminal and a 
 | Op | session (Claude) | session (Codex) | broker-client | container | plain-agent |
 |---|---|---|---|---|---|
 | `request-access` (grant) | ⓐ dialog; malformed ✘ without quiet; no → 60 s quiet; kept in user config for 30 days (`grants::expiry`); applies on next session (`pazz_broker::answer` `access`, `grants::request`) | ✘ | ✘ | ✘ | ✘ (no broker: `main` refuses for everyone) |
-| Open protected env | ✘ (human at launch only: `--allow-protected`) | ✘ | ✘ | ✘ | ✘ |
+| Open protected env | ✘ (human at launch only: `--open`) | ✘ | ✘ | ✘ | ✘ |
 
 ### 4.7 Protected environments
 
 | Situation | Rule |
 |---|---|
 | Agent selects a protected env | `pazz_core::policy::check_env`: direct agent ✘ (`envs::select`, and `@env` in a path via `envs::check_agent_path`); brokered ✘ unless allowed and opened; deployment: no envs |
-| Human opens env E for a session | `--allow-protected E`; E must be protected (`session::check_opened`); forces approval on (launcher, container); `pazz broker` refuses it without `--confirm` |
+| Human opens env E for a session | `--open E`; E must be protected (`session::check_opened`); forces approval on (launcher, container); `pazz broker` refuses it without `--confirm` |
 | Release from opened E | ⓐ every release, "Allow once" only (`Approvals::approve` with `protected`), also for shared entries allowed "for session" under another env; refused outright by a broker that asks nothing |
 | Change existing entry in opened E (`generate`, `tag`, `rm`, `insert -f`, `request -f`) | ✘: only ops on the allow-list `policy::opened_allows` run there (`env`, `names`, `ls`, `envs`, `find`, `info`, `access`, and `insert`/`request` without `-f`); any other op, a new one included, is refused |
 | Add new entry to opened E | ⓐ every time (`Approvals::approve_new`); name and resulting variable free before and after the dialog (`write::still_free`). `request` asks the human for the value instead |

@@ -52,7 +52,7 @@ pub enum Via<'a> {
     },
 }
 
-/// A protected environment opened to a broker (`--allow-protected`): a new entry in it is approved
+/// A protected environment opened to a broker (`--open`): a new entry in it is approved
 /// on its own, and must override nothing.
 pub struct Opened<'a> {
     /// The request's scope, and the name it gave relative to it.

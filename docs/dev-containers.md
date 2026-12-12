@@ -46,7 +46,7 @@ pazz container                 # finds the dev container for this folder; Ctrl-C
 pazz container my-container    # or name any running container that mounts this folder
 pazz container --allow-env dev # only shared values and dev
 pazz container --confirm       # approve each release in a dialog
-pazz container --allow-protected prod   # prod while serving: run only, each release approved
+pazz container --open prod   # prod while serving: run only, each release approved
 ```
 
 ## How it works
@@ -104,7 +104,7 @@ Native Windows has no sandbox for an agent, so a container is how an agent there
 - **`pazz container` in the foreground keeps the key in its own process.** If the vault is locked when it starts, it asks for the passphrase and never starts an unlock agent, so there is no agent other programs can ask to decrypt, and the key is gone when it stops. A program running as you could still read the memory of `pazz.exe` while it serves: keep agents in the container, not on Windows itself.
 - **If the vault is already unlocked, it says so**: other programs can use it while it serves. `pazz lock` first.
 - **`--background`** (for `initializeCommand`) has to unlock the vault for the server it starts, as on macOS and Linux; it locks again when the container stops. Prefer the foreground while an agent runs on Windows itself.
-- Approval dialogs (`--confirm`, `--allow-protected`) work. `pazz request`, where the agent asks you to type a value into a dialog, is not available on Windows; run `pazz insert` yourself.
+- Approval dialogs (`--confirm`, `--open`) work. `pazz request`, where the agent asks you to type a value into a dialog, is not available on Windows; run `pazz insert` yourself.
 - A project on a Windows drive is shared with the engine's VM, which is slower for large repos than the WSL filesystem.
 
 #### `pazz claude` and `pazz codex` on Windows
@@ -115,7 +115,7 @@ Without a dev container of your own, the same commands as on macOS and Linux sta
 cd C:\Users\me\projects\myapp
 pazz claude                          # this project's shared values and unprotected environments
 pazz claude --allow-env dev
-pazz claude --allow-protected prod   # run only, each release approved in a dialog
+pazz claude --open prod   # run only, each release approved in a dialog
 pazz codex
 ```
 

@@ -51,7 +51,7 @@ Projects/myapp/
 
 - **Scopes.** A secret's scope is the directory it was created in, relative to `$HOME`. `pazz run` exports the secrets of the current scope and every parent; the nearest wins. `pazz scope set myapp` pins a tree to a stable name, so the same project at another path sees the same secrets. Scope names and vault bindings live in your config, never in project files, so a cloned repo can't choose them.
 - **Git worktrees.** A linked worktree (`git worktree add ../myapp-fix`) uses its main project's vault, scope and default environment, so parallel sessions need no setup. pazz trusts the link only when git's own two-way record agrees (the worktree names the project, and the project's `.git` names the worktree back), so a cloned repo can't point at yours. A binding or scope name you set on the worktree itself wins. `pazz claude` fixes the project when the session starts, so the agent rewriting its `.git` file changes nothing.
-- **Environments.** `pazz --env prod insert db-url` writes `myapp/@prod/db-url`; `pazz run --env prod` uses it in place of `myapp/db-url`, and falls back to shared values otherwise. `--env none` forces shared values. `prod`, `production` and `live` are **protected**: agents can't read, run with or modify them unless you open one for a session (`--allow-protected`). Protect any other environment that holds real data (`pazz env protect uat`, `--team` for everyone using the vault). Protection keeps agents out; to keep a person out, give `@prod` its own readers (`pazz init -p @prod -r <key>`). Keep shared values dev-grade. All of this, with examples: [environments.md](environments.md).
+- **Environments.** `pazz --env prod insert db-url` writes `myapp/@prod/db-url`; `pazz run --env prod` uses it in place of `myapp/db-url`, and falls back to shared values otherwise. `--env none` forces shared values. `prod`, `production` and `live` are **protected**: agents can't read, run with or modify them unless you open one for a session (`--open`). Protect any other environment that holds real data (`pazz env protect uat`, `--team` for everyone using the vault). Protection keeps agents out; to keep a person out, give `@prod` its own readers (`pazz init -p @prod -r <key>`). Keep shared values dev-grade. All of this, with examples: [environments.md](environments.md).
 - **Keywords and descriptions** are signed but stored in plaintext, so pazz refuses anything that looks like a credential. `pazz find <word>` searches them without decrypting.
 - **Vaults.** Each has its own repo, key, passphrase and unlock timeout, or its own backend store ([backends.md](backends.md)). Once you have more than one, an unbound directory is an error, and without a terminal only the vault bound to the current directory is reachable.
 
@@ -124,7 +124,7 @@ An agent started directly still meets pazz's reveal gate, scope confinement and 
 cd ~/Projects/myapp
 pazz claude                 # or: pazz codex; anything after -- goes to the agent
 pazz claude --confirm       # approve each release in a dialog (and Touch ID on macOS): once, or for the session
-pazz claude --allow-protected prod   # prod for this session only: run with it and add new entries, never replace or remove, each approved
+pazz claude --open prod   # prod for this session only: run with it and add new entries, never replace or remove, each approved
 
 pazz tag stripe-key --host api.stripe.com      # API key: real value only on requests to Stripe
 pazz tag database-url --host db.internal       # Postgres URL: pazz logs in for the agent
@@ -218,11 +218,11 @@ rm key.txt
 | `vault add NAME --backend vault\|HELPER [--backend-arg ARG…]` | a vault in HashiCorp Vault, OpenBao or another store ([backends](backends.md)); a helper is pinned by its sha256 |
 | `vault pin NAME` | trust a changed backend helper after reviewing it (an upgrade); `--pass-env VAR` lets it read another variable |
 | `bind VAULT [PATH]`, `unbind [PATH]`, `scope set/unset/ls`, `which [--scope]` | bindings and scope names |
-| `claude [--allow-env E] [--allow-protected E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |
-| `container [NAME] [--allow-env E] [--allow-protected E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |
+| `claude [--allow-env E] [--open E] [--confirm] [-- ARGS]`, `codex …` | start the agent sandboxed, with a private broker |
+| `container [NAME] [--allow-env E] [--open E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |
 | `deploy add NAME --path P [--out F] [--days N]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder, expiring after 90 days (`--days 0` never); you, on your machine |
 | `deploy serve [--socket S] [--for UID] [--refresh 5m] [--allow-expired]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`); `--for` (repeatable) names the agent's uid; `--refresh` follows rotations; `--allow-expired` (a person, in an emergency) starts from a vault state whose signature has expired |
-| `broker --for USER --allow DIR… [--allow-env E] [--allow-protected E --confirm] [--include-parents] [--no-hosted] [--socket S]` | serve an agent in another sandbox or OS account |
+| `broker --for USER --allow DIR… [--allow-env E] [--open E --confirm] [--include-parents] [--no-hosted] [--socket S]` | serve an agent in another sandbox or OS account |
 | `hook`, `agent-docs [--write]` | tool-call check for sandboxed sessions; agent instructions in `AGENTS.md` |
 | `completions SHELL` | shell completions (bash, elvish, fish, powershell, zsh) |
 

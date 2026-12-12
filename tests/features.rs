@@ -1,3 +1,4 @@
+#![expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 //! Onboarding and day-to-day helpers: import, run --only, request, scan, the prompt guard, doctor,
 //! history and restore.
 #![cfg(unix)]

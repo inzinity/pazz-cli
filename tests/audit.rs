@@ -1,3 +1,4 @@
+#![expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 //! Regression tests for security findings.
 mod common;
 use common::*;

@@ -123,7 +123,7 @@ An agent started directly still meets pazz's reveal gate, scope confinement and 
 ```sh
 cd ~/Projects/myapp
 pazz claude                 # or: pazz codex; anything after -- goes to the agent
-pazz claude --confirm       # approve each release in a dialog (and Touch ID on macOS): once, or for the session
+pazz claude --confirm       # approve each use of a secret in a dialog (and Touch ID on macOS): once, or for the session
 pazz claude --allow-protected prod   # prod for this session only: run with it and add new entries, never replace or remove, each approved
 
 pazz tag stripe-key --host api.stripe.com      # API key: real value only on requests to Stripe

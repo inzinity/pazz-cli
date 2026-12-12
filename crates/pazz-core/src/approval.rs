@@ -76,7 +76,7 @@ impl Approvals {
             if protected {
                 return Err(coded(
                     Code::Refused,
-                    "a protected environment's release needs the user's approval, and this broker asks for none",
+                    "using a protected environment needs the user's approval, and this broker asks for none",
                 ));
             }
             return Ok(true);

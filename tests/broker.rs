@@ -136,6 +136,21 @@ fn allowed_agent_gets_only_the_allowed_tree() {
 }
 
 #[test]
+fn a_name_only_in_a_child_scope_is_named_where_it_is() {
+    let e = seeded();
+    std::fs::create_dir_all(e.dir("proj/app/svc")).unwrap();
+    e.run(&e.dir("proj/app/svc"), &["insert", "svc-key"], Some("child-secret"));
+    let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);
+    let r = agent(&e, &b, &e.dir("proj/app"), &["info", "svc-key"]);
+    assert!(
+        !r.ok && r.err.contains("proj/app/svc") && r.err.contains("pazz scope set"),
+        "{}",
+        r.err
+    );
+    assert!(!r.err.contains("child-secret"));
+}
+
+#[test]
 fn run_through_the_broker_masks_output() {
     let e = seeded();
     let b = Broker::start(&e, &me(), &[&e.dir("proj/app")]);

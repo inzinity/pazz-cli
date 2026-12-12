@@ -293,19 +293,10 @@ fn check_config(agent: &dyn Agent, sandbox: &dyn Sandbox, project: &Path, deny: 
             file.display()
         )
     };
-    let ask = |file: &Path, found: &[String], which: &str, would: &str| -> Result<()> {
-        if !found.is_empty()
-            && !ops::confirm(&format!(
-                "{} sets {}, {which}. Start anyway?",
-                file.display(),
-                found.join(", ")
-            ))?
-        {
-            bail!(
-                "{}: {} {would}; review it, or start {product} without pazz",
-                file.display(),
-                found.join(", ")
-            );
+    let mut asks: Vec<(PathBuf, Vec<String>, String, &str)> = Vec::new();
+    let mut ask = |file: &Path, found: &[String], which: &str, would: &'static str| -> Result<()> {
+        if !found.is_empty() {
+            asks.push((file.to_path_buf(), found.to_vec(), which.to_string(), would));
         }
         Ok(())
     };
@@ -354,7 +345,33 @@ fn check_config(agent: &dyn Agent, sandbox: &dyn Sandbox, project: &Path, deny: 
             &format!("which {product} runs outside the sandbox or adds to it, with your vault unlocked"),
             "would run outside or widen the sandbox",
         ),
-    })
+    })?;
+    // asked once per file content: a file that changes is asked about again
+    let mut new = Vec::new();
+    for (file, found, which, would) in &asks {
+        let d = crate::settings::file_digest(file)?;
+        if !crate::settings::agent_config_reviewed(&d) {
+            new.push((file, found, which, would, d));
+        }
+    }
+    if new.is_empty() {
+        return Ok(());
+    }
+    for (file, found, which, ..) in &new {
+        eprintln!("{} sets {}, {which}.", file.display(), found.join(", "));
+    }
+    if !ops::confirm("Start anyway? (asked again only if these files change)")? {
+        let (file, found, _, would, _) = &new[0];
+        bail!(
+            "{}: {} {would}; review it, or start {product} without pazz",
+            file.display(),
+            found.join(", ")
+        );
+    }
+    for (.., d) in &new {
+        crate::settings::mark_agent_config_reviewed(d)?;
+    }
+    Ok(())
 }
 
 /// What git runs as you, outside the session: the project's hooks and config, or its `.git` file,

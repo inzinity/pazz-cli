@@ -402,10 +402,89 @@ fn git_paths(project: &Path) -> Vec<PathBuf> {
 /// beside it, run outside the sandbox as you, and the next session would ask about a change the
 /// agent made as if a cloned repo had made it.
 fn agent_config(project: &Path) -> Vec<PathBuf> {
-    [".claude", ".mcp.json", ".codex"]
+    let mut v: Vec<PathBuf> = [".claude", ".mcp.json", ".codex"]
         .iter()
         .map(|p| project.join(p))
-        .collect()
+        .collect();
+    v.extend(config_scripts(project));
+    v
+}
+
+/// Files in the project that the agents' project config names in a command (`./scripts/hook.sh`,
+/// `node mcp/server.js`): Claude Code and Codex read them each time they run one, outside the
+/// sandbox, so the agent rewriting one would get its code run there. What such a file loads in
+/// turn (imports, `npm run` scripts) isn't followed.
+fn config_scripts(project: &Path) -> Vec<PathBuf> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut words = Vec::new();
+    for d in project.ancestors().filter(|d| !home.starts_with(d)) {
+        for f in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
+            if let Some(v) = std::fs::read_to_string(d.join(f))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            {
+                for k in [
+                    "hooks",
+                    "statusLine",
+                    "apiKeyHelper",
+                    "awsAuthRefresh",
+                    "awsCredentialExport",
+                    "otelHeadersHelper",
+                    "mcpServers",
+                ] {
+                    json_strings(&v[k], &mut words);
+                }
+            }
+        }
+        if let Some(v) = std::fs::read_to_string(d.join(".codex/config.toml"))
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+        {
+            for k in ["mcp_servers", "hooks"] {
+                if let Some(x) = v.get(k) {
+                    toml_strings(x, &mut words);
+                }
+            }
+        }
+    }
+    let dir = project.to_string_lossy();
+    let mut out: Vec<PathBuf> = words
+        .iter()
+        .map(|w| {
+            w.replace(['"', '\''], "")
+                .replace("${CLAUDE_PROJECT_DIR}", &dir)
+                .replace("$CLAUDE_PROJECT_DIR", &dir)
+        })
+        .collect::<Vec<_>>()
+        .iter()
+        .flat_map(|w| w.split(|c: char| c.is_whitespace() || ";&|()`<>=".contains(c)))
+        .filter(|t| !t.is_empty())
+        .filter_map(|t| {
+            let p = project.join(t).canonicalize().ok()?;
+            (p.starts_with(project) && p != project && p.is_file()).then_some(p)
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn json_strings(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::String(s) => out.push(s.clone()),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| json_strings(x, out)),
+        serde_json::Value::Object(o) => o.values().for_each(|x| json_strings(x, out)),
+        _ => {}
+    }
+}
+
+fn toml_strings(v: &toml::Value, out: &mut Vec<String>) {
+    match v {
+        toml::Value::String(s) => out.push(s.clone()),
+        toml::Value::Array(a) => a.iter().for_each(|x| toml_strings(x, out)),
+        toml::Value::Table(t) => t.values().for_each(|x| toml_strings(x, out)),
+        _ => {}
+    }
 }
 
 /// Where the boundary is already in place (a dev container served by `pazz container`, or an agent

@@ -376,6 +376,7 @@ pub fn readers_of(g: &AgeGit, folder: &str) -> Result<(String, usize)> {
     Ok((dir, parse_recipients(&text).0.len()))
 }
 
+#[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 pub fn recipients_for(g: &AgeGit, path: &str) -> Result<Vec<x25519::Recipient>> {
     // reading the list first only so an uninitialised store says "run `pazz init`"; nothing uses it
     // before the pin is checked

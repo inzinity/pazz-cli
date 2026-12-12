@@ -318,6 +318,7 @@ pub fn init(
     for r in &recipients {
         crypto::parse_recipient(r)?;
     }
+    #[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
     let id = age::x25519::Identity::generate();
     let pass = store::prompt_passphrase("New passphrase: ")?;
     if pass.expose_secret().chars().count() < 12 {

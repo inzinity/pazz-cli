@@ -565,7 +565,7 @@ fn protected_environments_cannot_be_allowed_to_agents() {
             "nobody",
             "--allow",
             app,
-            "--allow-protected",
+            "--open",
             "dev",
             "--confirm",
         ],

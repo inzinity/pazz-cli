@@ -214,7 +214,7 @@ fn start_broker(
         c.args(["--allow-env", e]);
     }
     for e in protected {
-        c.args(["--allow-protected", e]);
+        c.args(["--open", e]);
     }
     // the agent's proxy holds these; any other host-tagged secret is refused, not left out
     if let Some(held) = held {

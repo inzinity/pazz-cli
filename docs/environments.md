@@ -43,7 +43,7 @@ With a vault in another store, three things are yours to cover:
 
 `pazz env ls` shows both lists, each directory's default, and the environments present. A vault created before `.pazz-protected` existed has no list of its own until you run `pazz env protect prod --team`.
 
-For one session you can open a protected environment yourself: `pazz claude --allow-protected prod` (also `pazz codex`, `pazz container`, `pazz broker --confirm`). Every release is then approved in a dialog, and the session can run with it but never change what is in it. It can add a new entry (`insert`, `import`, `request`), each one approved in its own dialog, so credentials get into prod without you typing them; nothing existing is replaced or removed, and a new name is refused when its variable would override one prod runs already use (a new `database-url` beside `DATABASE_URL`, or a prod entry over the shared value prod inherits). The dialog reminds you that a value the agent supplies has been seen by it, and that code reading a new variable will use it: a new `DATABASE_HOST` or `*_BASE_URL` your app prefers over its default would point production where the agent chose, so allow only entries you expect.
+For one session you can open a protected environment yourself: `pazz claude --open prod` (also `pazz codex`, `pazz container`, `pazz broker --confirm`). Every release is then approved in a dialog, and the session can run with it but never change what is in it. It can add a new entry (`insert`, `import`, `request`), each one approved in its own dialog, so credentials get into prod without you typing them; nothing existing is replaced or removed, and a new name is refused when its variable would override one prod runs already use (a new `database-url` beside `DATABASE_URL`, or a prod entry over the shared value prod inherits). The dialog reminds you that a value the agent supplies has been seen by it, and that code reading a new variable will use it: a new `DATABASE_HOST` or `*_BASE_URL` your app prefers over its default would point production where the agent chose, so allow only entries you expect.
 
 ## Protected is not the same as private
 
@@ -64,7 +64,7 @@ pazz --env prod-ro insert db-url        # a read-only database user
 pazz run --env prod-ro -- psql "$DB_URL"
 ```
 
-`prod-ro` is open, so agents use it without a dialog; tag it with `--host` and the agent gets a placeholder, never the password. When something needs writing, `--allow-protected prod` is the deliberate step, with each use approved.
+`prod-ro` is open, so agents use it without a dialog; tag it with `--host` and the agent gets a placeholder, never the password. When something needs writing, `--open prod` is the deliberate step, with each use approved.
 
 ## Dev never holds production data
 

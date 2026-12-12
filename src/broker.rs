@@ -114,7 +114,7 @@ pub fn serve(o: Options) -> Result<()> {
         .map(|v| Ctx::new(v, None));
     let protected = crate::envs::protected(&vault::load()?, started.as_ref())?;
     if !o.allow_protected.is_empty() && o.confirm == Confirm::Off {
-        bail!("--allow-protected needs --confirm: every release of a protected environment is approved");
+        bail!("--open needs --confirm: every release of a protected environment is approved");
     }
     pazz_core::session::check_opened(&o.allow_protected, |e| protected.iter().any(|p| p == e))?;
     // the rule every request is checked by, for the environments known protected now; the same for

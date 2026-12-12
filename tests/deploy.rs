@@ -1,3 +1,4 @@
+#![expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 //! `pazz deploy`: a machine key that reads one folder, used in a deployment with no human, no pazz
 //! config and no unlock agent; only a read-only checkout of the vault and a token.
 #![cfg(unix)]

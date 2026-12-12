@@ -45,8 +45,8 @@ cd ~/Projects/myapp
 pazz container                 # finds the dev container for this folder; Ctrl-C to stop
 pazz container my-container    # or name any running container that mounts this folder
 pazz container --allow-env dev # only shared values and dev
-pazz container --confirm       # approve each release in a dialog
-pazz container --open prod   # prod while serving: run only, each release approved
+pazz container --confirm       # approve each use of a secret in a dialog
+pazz container --open prod   # prod while serving: run only, each use approved
 ```
 
 ## How it works
@@ -115,7 +115,7 @@ Without a dev container of your own, the same commands as on macOS and Linux sta
 cd C:\Users\me\projects\myapp
 pazz claude                          # this project's shared values and unprotected environments
 pazz claude --allow-env dev
-pazz claude --open prod   # run only, each release approved in a dialog
+pazz claude --open prod   # run only, each use approved in a dialog
 pazz codex
 ```
 

@@ -289,11 +289,7 @@ pub(crate) fn rm<H: Host>(a: &Asked<H>) -> Result<Resp> {
     } = a;
     let p = existing(cx, scope, &req.name)?;
     if !write::rm(policy.caller(), cx, via, &p, false, false)? {
-        refuse!(
-            NotFound,
-            "{} not found in this directory's scope",
-            pazz_core::clean(&req.name)
-        );
+        refuse!(NotFound, "{}", crate::not_found(cx, scope, &req.name));
     }
     eprintln!("[pazz broker] {who} rm {}", pazz_core::clean(&p));
     Ok(Resp {

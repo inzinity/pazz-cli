@@ -65,5 +65,5 @@ On macOS, standard accounts share the `staff` group and home directories are oft
 
 - The broker serves each connection on its own thread and gives a client 5 seconds to send its request, so a slow client or a dialog waiting for you doesn't hold up the others. A misbehaving agent can slow its own requests but cannot get anything more.
 - The broker never asks for passphrases. If a vault locks (TTL), requests fail with "vault is locked" until you `pazz unlock` again.
-- `--confirm` prompts on the broker's terminal for every release, showing the command and the variable names. As in the dialog, `a` allows those entries for the rest of the session (not in a protected environment), and after a no, nothing is asked for a minute.
+- `--confirm` prompts on the broker's terminal for every use of a secret, showing the command and the variable names. As in the dialog, `a` allows those entries for the rest of the session (not in a protected environment), and after a no, nothing is asked for a minute.
 - The broker log (stderr) lists the uid, vault, scope, command and released names. It never lists values.

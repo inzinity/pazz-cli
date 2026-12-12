@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
+#[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 pub fn encrypt(recipients: &[x25519::Recipient], plaintext: &[u8]) -> Result<Vec<u8>> {
     let enc = age::Encryptor::with_recipients(recipients.iter().map(|r| r as &dyn age::Recipient))?;
     let mut out = Vec::new();
@@ -109,6 +110,7 @@ pub fn verify(keys: &[ed25519_dalek::VerifyingKey], msg: &[u8], sig: &[u8]) -> b
     keys.iter().any(|k| k.verify_strict(msg, &sig).is_ok())
 }
 
+#[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 pub fn parse_recipient(s: &str) -> Result<x25519::Recipient> {
     x25519::Recipient::from_str(s.trim())
         .map_err(|e| anyhow!("bad recipient {s:?}: {e}"))
@@ -116,6 +118,7 @@ pub fn parse_recipient(s: &str) -> Result<x25519::Recipient> {
 }
 
 #[cfg(test)]
+#[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 mod tests {
     use super::*;
 

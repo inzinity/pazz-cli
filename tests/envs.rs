@@ -1,3 +1,4 @@
+#![expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 //! Environments: `@env` levels inside scopes, defaults per directory, protection from agents.
 mod common;
 use common::*;

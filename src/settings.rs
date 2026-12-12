@@ -298,6 +298,28 @@ fn digest(f: &Path, bytes: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A project's agent config (hooks, MCP servers, sandbox settings) you agreed to start with, by
+/// path and content; kept in your config, which a sandboxed agent can't write.
+#[cfg(unix)]
+fn agent_config_pins() -> PathBuf {
+    crate::vault::config_root().join("agent-config.reviewed")
+}
+
+#[cfg(unix)]
+pub fn file_digest(f: &Path) -> Result<String> {
+    Ok(digest(f, &std::fs::read(f)?))
+}
+
+#[cfg(unix)]
+pub fn agent_config_reviewed(d: &str) -> bool {
+    std::fs::read_to_string(agent_config_pins()).is_ok_and(|t| t.lines().any(|l| l == d))
+}
+
+#[cfg(unix)]
+pub fn mark_agent_config_reviewed(d: &str) -> Result<()> {
+    append_line(&agent_config_pins(), d)
+}
+
 fn is_pinned(d: &str) -> bool {
     std::fs::read_to_string(pins()).is_ok_and(|t| t.lines().any(|l| l == d))
 }

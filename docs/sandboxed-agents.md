@@ -149,7 +149,7 @@ It refuses to start if any of them:
 - allows reads or writes inside the vault or pazz's config;
 - (managed settings only) disables the sandbox.
 
-It asks you first if the project's own settings or `.mcp.json` (in the starting directory or a parent below your home) define hooks, a status line, credential helpers or MCP servers: Claude Code runs those outside the sandbox, as you, while the vault is unlocked. It also asks if they set anything under `sandbox` or `permissions.additionalDirectories`, which Claude Code adds to pazz's sandbox (more writable paths, sockets, hosts), or an `env` name that changes how programs run (`LD_PRELOAD`, `NODE_OPTIONS`), which reaches the hooks outside it.
+It asks you first if the project's own settings or `.mcp.json` (in the starting directory or a parent below your home) define hooks, a status line, credential helpers or MCP servers: Claude Code runs those outside the sandbox, as you, while the vault is unlocked. It also asks if they set anything under `sandbox` or `permissions.additionalDirectories`, which Claude Code adds to pazz's sandbox (more writable paths, sockets, hosts), or an `env` name that changes how programs run (`LD_PRELOAD`, `NODE_OPTIONS`), which reaches the hooks outside it. All such files are listed in one question, and a file you accept isn't asked about again until its content changes.
 
 It also refuses `--settings`, `--setting-sources`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode bypassPermissions` and `--add-dir` (more writable directories) after `--`.
 

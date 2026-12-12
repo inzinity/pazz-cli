@@ -702,6 +702,29 @@ fn flags_and_settings_that_would_open_the_sandbox_are_refused() {
 }
 
 #[test]
+fn agent_config_you_accepted_is_not_asked_again_until_it_changes() {
+    use sha2::{Digest, Sha256};
+    let e = seeded();
+    let (bin, _) = fake(&e, "claude", "");
+    let file = e.dir("proj/app/.mcp.json");
+    fs::write(&file, r#"{"mcpServers": {"x": {"command": "x"}}}"#).unwrap();
+    let pin = |content: &[u8]| {
+        let mut h = Sha256::new();
+        h.update(fs::canonicalize(&file).unwrap().as_os_str().as_encoded_bytes());
+        h.update([0]);
+        h.update(content);
+        let d: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        fs::write(e.config().join("agent-config.reviewed"), d + "\n").unwrap();
+    };
+    pin(&fs::read(&file).unwrap());
+    let r = launch(&e, &bin, &["claude"]);
+    assert!(r.ok, "{}", r.err);
+    fs::write(&file, r#"{"mcpServers": {"y": {"command": "y"}}}"#).unwrap();
+    let r = launch(&e, &bin, &["claude"]);
+    assert!(!r.ok && r.err.contains("outside the sandbox"), "{}", r.err);
+}
+
+#[test]
 fn a_project_cannot_widen_the_sandbox_without_asking() {
     let e = seeded();
     let (bin, _) = fake(&e, "claude", "");

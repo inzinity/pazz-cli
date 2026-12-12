@@ -26,18 +26,18 @@ fn age_decrypt(identity: &std::path::Path, file: &std::path::Path) -> String {
 
 #[test]
 fn entries_are_standard_age_files() {
-    let (Some(_), Some(keygen)) = (tool("age"), tool("age-keygen")) else {
+    use age::secrecy::ExposeSecret;
+    if tool("age").is_none() {
         eprintln!("age not installed; skipped");
         return;
-    };
+    }
     let e = Env::ready();
     let key = e.dir("key.txt");
-    assert!(Command::new(keygen).arg("-o").arg(&key).status().unwrap().success());
-    let public = fs::read_to_string(&key)
-        .unwrap()
-        .lines()
-        .find_map(|l| l.strip_prefix("# public key: ").map(String::from))
-        .unwrap();
+    // the key comes from the library: age-keygen's default key type changes between releases
+    #[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
+    let id = age::x25519::Identity::generate();
+    fs::write(&key, id.to_string().expose_secret()).unwrap();
+    let public = id.to_public().to_string();
     e.ok(&["init", "-p", "shared", "-r", &public], None);
     e.ok(&["insert", "shared/token"], Some("interop-value"));
     let file = e.store().join("proj/app/shared/token.age");

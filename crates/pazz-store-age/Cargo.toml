@@ -11,7 +11,7 @@ description = "pazz's own vault: age files in a git repo, signed into a manifest
 
 [dependencies]
 pazz-core = { path = "../pazz-core" }
-age = { version = "0.12.1", features = ["armor"] }
+age = { version = "0.13.0", features = ["armor"] }
 anyhow = "1.0.104"
 base64 = "0.23.1"
 ed25519-dalek = "3.0.0"

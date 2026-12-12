@@ -45,7 +45,7 @@ cd ~/Projects/myapp
 pazz container                 # finds the dev container for this folder; Ctrl-C to stop
 pazz container my-container    # or name any running container that mounts this folder
 pazz container --allow-env dev # only shared values and dev
-pazz container --confirm       # approve each release in a dialog
+pazz container --confirm       # approve each use of a secret in a dialog
 pazz container --allow-protected prod   # prod while serving: run only, each release approved
 ```
 

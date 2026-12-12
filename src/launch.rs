@@ -656,11 +656,11 @@ pub fn run<T: Agent + Sandbox>(
     );
     eprintln!("  agent can     find, use, create, store, tag and remove this project's secrets; never shown a value");
     if confirm {
-        eprintln!("  approval      you approve each release in a dialog (once, or for the session)");
+        eprintln!("  approval      you approve each use of a secret in a dialog (once, or for the session)");
     }
     if !allow_protected.is_empty() {
         eprintln!(
-            "  protected     {} open to this session: run and add new entries, never changed, each approved",
+            "  protected     {} open to this session: each use and new entry approved; its saved secrets are never changed, but what commands reach with them (a database) can be: prefer a read-only login",
             allow_protected.join(", ")
         );
     }

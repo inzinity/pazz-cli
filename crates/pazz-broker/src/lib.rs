@@ -876,11 +876,40 @@ fn existing(cx: &impl Vault, scope: &str, name: &str) -> Result<String> {
             return Ok(shared);
         }
     }
-    refuse!(
-        NotFound,
-        "{} not found in this directory's scope",
-        pazz_core::clean(name)
-    )
+    refuse!(NotFound, "{}", not_found(cx, scope, name))
+}
+
+/// "not found", naming the child scopes that have the name: secrets in a child scope reach only a
+/// directory with that scope, which is easy to miss when a project keeps one per service.
+pub(crate) fn not_found(cx: &impl Vault, scope: &str, name: &str) -> String {
+    let mut msg = format!("{} not found in this directory's scope", pazz_core::clean(name));
+    let prefix = format!("{}/", scope.trim_end_matches('/'));
+    let mut children: Vec<String> = cx
+        .guarded()
+        .names()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| {
+            let rest = p.strip_prefix(&prefix)?;
+            let (dir, last) = strip_env(rest)
+                .rsplit_once('/')
+                .map(|(d, l)| (d.to_string(), l.to_string()))?;
+            (last == name).then(|| format!("{prefix}{dir}"))
+        })
+        .collect();
+    children.sort();
+    children.dedup();
+    if let Some(c) = children.first() {
+        msg += &format!(
+            "; it is in {}, which only a directory with that scope reaches (the user can run `pazz scope set {c}` there)",
+            children
+                .iter()
+                .map(|c| pazz_core::clean(c))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    msg
 }
 
 /// `paths` are what would be released (their names shown as `names`); `protected`: from an opened
@@ -905,7 +934,7 @@ fn approved<H: Host>(
         Confirm::Dialog => {
             // names first: they're what's at stake; the command is only what the agent says
             let msg = format!(
-                "An agent session asks for these secrets:\n  {}\n\nEnvironment: {}\nScope: {}\n\nIt says they are for (not verified):\n  {}\n\nAllowing releases the values to the agent's process.",
+                "An agent session asks for these secrets:\n  {}\n\nEnvironment: {}\nScope: {}\n\nIt says they are for (not verified):\n  {}\n\nAllowing gives the values to the command the agent runs.",
                 pazz_core::dialog_text(&names.join(", "), 400),
                 cx.env().unwrap_or("shared values only"),
                 pazz_core::dialog_text(scope, 120),

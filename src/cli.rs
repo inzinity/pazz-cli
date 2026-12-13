@@ -307,13 +307,13 @@ pub enum Cmd {
         /// Project directory (default: here)
         dir: Option<std::path::PathBuf>,
     },
-    /// Serve an agent in another sandbox or OS account: release only the scopes of --allow directories
+    /// Serve an agent in another sandbox or OS account: release only the scopes of --dir directories
     Broker {
         /// The agent's account (name or uid); repeatable
         #[arg(long = "for", required = true)]
         users: Vec<String>,
         /// Directories (and everything below) whose scope secrets may be released; repeatable
-        #[arg(long, required = true)]
+        #[arg(long = "dir", required = true)]
         allow: Vec<std::path::PathBuf>,
         /// Ask on this terminal before releasing anything
         #[arg(long)]
@@ -322,7 +322,7 @@ pub enum Cmd {
         #[arg(long, hide = true)]
         confirm_dialog: bool,
         /// Also serve these protected environments; requires --confirm, each release approved
-        #[arg(long = "open")]
+        #[arg(long = "allow", value_name = "ENV")]
         allow_protected: Vec<String>,
         /// Also release scopes above the allowed directories (default: only the allowed trees)
         #[arg(long)]

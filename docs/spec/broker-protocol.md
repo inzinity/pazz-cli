@@ -17,7 +17,7 @@ A client asks a broker, over a local socket, for what a directory's scope holds:
 | Broker | Started by | Transport | Who may connect |
 |---|---|---|---|
 | Session broker | `pazz claude` / `pazz codex`, which run `pazz broker --for <own uid> --allow <project> --session <launcher pid> …` | unix socket `/tmp/pazz-broker-<uid>/agent-<launcher pid>.sock` | the same uid, and only processes descending from the session's launcher |
-| Account broker | `pazz broker --for <user> --allow <dir>…` | unix socket, `--socket` or `/tmp/pazz-broker-<uid>/broker.sock` | the uids named by `--for` |
+| Account broker | `pazz broker --for <user> --dir <dir>…` | unix socket, `--socket` or `/tmp/pazz-broker-<uid>/broker.sock` | the uids named by `--for` |
 | Deploy sidecar | `pazz deploy serve --socket <path> [--for <user>]` | unix socket at `--socket` | its own uid, or those named by `--for` |
 | Container host | `pazz container` (and `pazz claude`/`codex` on Windows) | the relay's socket inside the container (`/tmp/pazz-relay/broker.sock`, or `pazz relay --socket`), carried to the host over the container engine's `exec` pipe (§1.9) | any process in the container: the container is the boundary |
 
@@ -218,7 +218,7 @@ The deploy token is not a client credential: it configures the sidecar (machine 
 5. A container's `cwd` is mapped through its mounts (§2.8); then `cwd` is canonicalised, once.
 6. `cwd` must lie under a served directory (`--allow`). A container gets one answer for a missing path and one outside the project.
 7. The vault is the broker's `--vault`, or the one bound to the project; a served linked worktree counts as its main project, as settled when the broker started (`src/broker.rs` `worktree_homes`), never re-read.
-8. `env` must be in the broker's allowed environments, and a protected one must be opened to it (`--open`) (`pazz_core::policy::check_env`).
+8. `env` must be in the broker's allowed environments, and a protected one must be opened to it (`--allow`) (`pazz_core::policy::check_env`).
 9. In an opened protected environment, `generate`, `tag`, `rm`, and `insert`/`request` with `force` are refused.
 10. The served scope must not be the whole vault; `cwd`'s scope must hold no `@env` level and lie within the served scope.
 11. Parent scopes are included only with `--include-parents` (`policy::floor`).
@@ -228,7 +228,7 @@ Each request reads the vault afresh; after a dialog it forgets what it read and 
 
 ### 2.3 Approvals
 
-Modes (`pazz_broker::Confirm`): `Off`; `Terminal` (`pazz broker --confirm`, `[y/N]` on `/dev/tty`); `Dialog` (`pazz broker --confirm-dialog`, used by `pazz claude --confirm`; `pazz container --confirm`). Opening a protected environment (`--open`) turns approval on for `pazz claude` and `pazz container`; `pazz broker --open` without a confirm mode refuses to start.
+Modes (`pazz_broker::Confirm`): `Off`; `Terminal` (`pazz broker --confirm`, `[y/N]` on `/dev/tty`); `Dialog` (`pazz broker --confirm-dialog`, used by `pazz claude --confirm`; `pazz container --confirm`). Opening a protected environment (`--allow`) turns approval on for `pazz claude` and `pazz container`; `pazz broker --allow` without a confirm mode refuses to start.
 
 An `env` release (`approved`, `pazz_core::approval::Approvals::approve`):
 
@@ -298,7 +298,7 @@ The host (`pazz_sandbox_container::serve`) and the relay (`pazz_sandbox_containe
 
 ### 2.9 Deploy sidecar
 
-`src/deploy.rs` `serve` starts a broker with one folder (`fixed`), no `--allow`, no approvals, and placeholders. `pazz_broker::answer_fixed`:
+`src/deploy.rs` `serve` starts a broker with one folder (`fixed`), no `--dir`, no approvals, and placeholders. `pazz_broker::answer_fixed`:
 
 - holds `pazz_broker::CHECKOUT` for reading, so a refresh (`git reset --hard` under the write lock, `refresh_checkout`) never interleaves with an answer;
 - checks the token's expiry, vault id and rollback floor against the checkout on every request (`Host::still_serving`, `deploy::serving_still_valid`), and so does every tunnel (`pazz_broker::proxy`);

@@ -250,7 +250,7 @@ sequenceDiagram
 ```
 
 - **1.** In `~/Projects/myapp`. pazz unlocks the vault first if needed, asking once, before the agent starts.
-- **2.** `--allow ~/Projects/myapp --session`, the unprotected environments, and `--held` for what Claude Code holds itself.
+- **2.** `--dir ~/Projects/myapp --session`, the unprotected environments, and `--held` for what Claude Code holds itself.
 - **3.** `--settings` denies the vault, config and key, allows only the broker's socket, masks `STRIPE_KEY` for `api.stripe.com`, and sets `PAZZ_BROKER`.
 - **5.** Never prod, never other projects.
 - **6.** `curl -H "Authorization: Bearer $STRIPE_KEY"`: the agent only ever has the placeholder.

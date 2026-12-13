@@ -736,7 +736,7 @@ fn s16_a_helper_s_error_never_reaches_an_agent_through_the_broker() {
                 "broker",
                 "--for",
                 &uid,
-                "--allow",
+                "--dir",
                 &allow,
                 "--socket",
                 sock.to_str().unwrap(),

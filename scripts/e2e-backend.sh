@@ -59,7 +59,7 @@ D="git-vault commands explain themselves";     ok sh -c "\"$PAZZ\" history db-ur
 echo "== an agent through the broker: placeholders"
 printf tok-E2E-777 | a insert api-token --env none
 a tag api-token --host httpbin.org
-"$PAZZ" broker --for "$(id -u)" --allow "$HOME/proj/app" --socket "$WORK/sock/b.sock" 2>"$WORK/broker.log" &
+"$PAZZ" broker --for "$(id -u)" --dir "$HOME/proj/app" --socket "$WORK/sock/b.sock" 2>"$WORK/broker.log" &
 BROKER=$!; disown
 for _ in $(seq 1 50); do [ -S "$WORK/sock/b.sock" ] && break; sleep 0.1; done
 agent() { env HOME="$WORK/agent" PAZZ_BROKER="$WORK/sock/b.sock" "$PAZZ" "$@"; }

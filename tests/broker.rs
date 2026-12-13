@@ -34,7 +34,7 @@ impl Broker {
             sock.display().to_string(),
         ];
         for a in allow {
-            args.push("--allow".into());
+            args.push("--dir".into());
             args.push(a.display().to_string());
         }
         args.extend(extra.iter().map(|x| x.to_string()));
@@ -245,7 +245,7 @@ fn broker_cannot_be_started_from_an_agent_session() {
             "broker",
             "--for",
             &me(),
-            "--allow",
+            "--dir",
             e.dir("proj/app").to_str().unwrap(),
             "--socket",
             "/tmp/pzb-never.sock",

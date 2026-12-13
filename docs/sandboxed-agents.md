@@ -291,7 +291,7 @@ pazz's broker works with any sandbox that can allow one unix socket, such as [no
 
 ```sh
 mkdir -m 700 -p ~/.pazz-run
-pazz broker --for "$(id -u)" --allow ~/Projects/myapp --socket ~/.pazz-run/myapp.sock
+pazz broker --for "$(id -u)" --dir ~/Projects/myapp --socket ~/.pazz-run/myapp.sock
 # in another terminal
 cd ~/Projects/myapp
 nono run --allow-cwd --allow-unix-socket "$HOME/.pazz-run/myapp.sock" -- \

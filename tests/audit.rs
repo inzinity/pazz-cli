@@ -550,7 +550,7 @@ fn protected_environments_cannot_be_allowed_to_agents() {
     let app = app.to_str().unwrap();
     let r = pz(
         &e,
-        &["broker", "--for", "nobody", "--allow", app, "--allow-env", "prod"],
+        &["broker", "--for", "nobody", "--dir", app, "--allow-env", "prod"],
         None,
         &[],
     );
@@ -560,16 +560,7 @@ fn protected_environments_cannot_be_allowed_to_agents() {
     // and an unprotected one can't come in as if it were opened
     let r = pz(
         &e,
-        &[
-            "broker",
-            "--for",
-            "nobody",
-            "--allow",
-            app,
-            "--open",
-            "dev",
-            "--confirm",
-        ],
+        &["broker", "--for", "nobody", "--dir", app, "--allow", "dev", "--confirm"],
         None,
         &[],
     );

@@ -354,7 +354,7 @@ pub enum Cmd {
         allow_env: Vec<String>,
         /// A protected environment (e.g. prod) for this session only, to run with and add new
         /// entries to, never change; you approve each use and new entry (implies --confirm)
-        #[arg(long = "open")]
+        #[arg(long = "allow", value_name = "ENV")]
         allow_protected: Vec<String>,
         /// Approve each release of secrets in a dialog (once, or for the rest of the session)
         #[arg(long)]
@@ -370,7 +370,7 @@ pub enum Cmd {
         allow_env: Vec<String>,
         /// A protected environment (e.g. prod) for this session only, to run with and add new
         /// entries to, never change; you approve each use and new entry (implies --confirm)
-        #[arg(long = "open")]
+        #[arg(long = "allow", value_name = "ENV")]
         allow_protected: Vec<String>,
         /// Approve each release of secrets in a dialog (once, or for the rest of the session)
         #[arg(long)]
@@ -396,7 +396,7 @@ pub enum Cmd {
         #[arg(long)]
         confirm: bool,
         /// A protected environment for this container while served, each release approved
-        #[arg(long = "open")]
+        #[arg(long = "allow", value_name = "ENV")]
         allow_protected: Vec<String>,
         #[arg(long, hide = true)]
         lock_on_exit: bool,

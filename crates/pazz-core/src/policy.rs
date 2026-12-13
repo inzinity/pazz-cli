@@ -265,7 +265,7 @@ pub fn check_env(caller: Caller, env: &str, protected: bool, served: Option<(&[S
             }
             if protected && !opened.iter().any(|e| e == env) {
                 bail!(
-                    "environment {env:?} is a protected environment; agents get it only with `--open {env}` for one session"
+                    "environment {env:?} is a protected environment; agents get it only with `--allow {env}` (pazz claude, codex or container) for one session"
                 );
             }
             Ok(protected)

@@ -1248,6 +1248,30 @@ exit 0"#,
 
 #[cfg(target_os = "macos")]
 #[test]
+fn one_owner_check_covers_the_next_clicks_for_a_while() {
+    // each use still needs its click on Allow; the password is asked once, not at every click
+    let e = seeded();
+    let dbin = approver(&e, "Allow once", "yes");
+    let (bin, out) = fake(
+        &e,
+        "claude",
+        "pazz run -- true >> $OUT/run 2>&1 && echo ran >> $OUT/run\npazz run -- true >> $OUT/run 2>&1 && echo ran >> $OUT/run\nexit 0",
+    );
+    let path = format!(
+        "{}:{}:{}",
+        bin.display(),
+        dbin.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let o = e.raw_env(&e.dir("proj/app"), &["claude", "--confirm"], None, &[("PATH", &path)]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(read(out.join("run")).matches("ran").count(), 2);
+    assert_eq!(read(e.dir("asked")).lines().count(), 2);
+    assert_eq!(read(e.dir("owner-asked")).lines().count(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_clicked_allow_needs_the_owner_too() {
     // a process driving the desktop can click the button, not give Touch ID or the login password
     for (owner, said) in [("no", "declined"), ("timeout", "no answer"), ("", "declined")] {

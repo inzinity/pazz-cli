@@ -976,11 +976,16 @@ fn scripts_the_project_config_runs_are_read_only_too() {
     fs::write(app.join("scripts/hook.sh"), "true").unwrap();
     fs::write(app.join("mcp/server.js"), "").unwrap();
     fs::write(app.join("notes.txt"), "").unwrap();
+    // a link to a script outside the project: the link itself is what the agent could replace
+    let outside = e.dir("shared-hooks");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("fmt.sh"), "true").unwrap();
+    std::os::unix::fs::symlink(outside.join("fmt.sh"), app.join("scripts/fmt.sh")).unwrap();
     let settings = app.join(".claude/settings.json");
     let mcp = app.join(".mcp.json");
     fs::write(
         &settings,
-        r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/hook.sh && echo notes.txt-ish"}]}]}}"#,
+        r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/hook.sh && scripts/fmt.sh && echo notes.txt-ish"}]}]}}"#,
     )
     .unwrap();
     fs::write(
@@ -1005,7 +1010,7 @@ fn scripts_the_project_config_runs_are_read_only_too() {
     assert!(r.ok, "{}", r.err);
     let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
     let deny_write = s["sandbox"]["filesystem"]["denyWrite"].to_string();
-    for p in ["scripts/hook.sh", "mcp/server.js"] {
+    for p in ["scripts/hook.sh", "mcp/server.js", "scripts/fmt.sh"] {
         assert!(
             deny_write.contains(&format!("\"{}\"", app.join(p).display())),
             "{p}: {deny_write}"

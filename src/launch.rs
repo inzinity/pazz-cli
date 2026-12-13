@@ -459,9 +459,20 @@ fn config_scripts(project: &Path) -> Vec<PathBuf> {
         .iter()
         .flat_map(|w| w.split(|c: char| c.is_whitespace() || ";&|()`<>=".contains(c)))
         .filter(|t| !t.is_empty())
-        .filter_map(|t| {
-            let p = project.join(t).canonicalize().ok()?;
-            (p.starts_with(project) && p != project && p.is_file()).then_some(p)
+        .flat_map(|t| {
+            let named = project.join(t);
+            let target = named
+                .canonicalize()
+                .ok()
+                .filter(|p| p.starts_with(project) && p != project && p.is_file());
+            // a link is locked itself as well: replacing it would point the command elsewhere
+            let link = named
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_symlink())
+                .then(|| Some(named.parent()?.canonicalize().ok()?.join(named.file_name()?)))
+                .flatten()
+                .filter(|p| p.starts_with(project));
+            target.into_iter().chain(link)
         })
         .collect();
     out.sort();

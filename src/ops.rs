@@ -522,13 +522,25 @@ pub fn ask_choice(msg: &str, once: &str, session: Option<&str>) -> Approval {
         return yes;
     }
     // a process allowed to drive the desktop could click the button, but can't give Touch ID or
-    // the login password
+    // the login password; one check covers the clicks of the next few minutes, as typing the
+    // password at every click of a busy session drives people to stop protecting environments
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| t.elapsed() < OWNER_CHECK_REUSE) {
+        return yes;
+    }
     match owner_check(&format!("confirm \"{answer}\" in the pazz dialog")).as_str() {
-        "yes" => yes,
+        "yes" => {
+            *last = Some(std::time::Instant::now());
+            yes
+        }
         "timeout" => Approval::NoAnswer,
         _ => Approval::Deny,
     }
 }
+
+/// How long one Touch ID or password check covers further clicks on Allow.
+const OWNER_CHECK_REUSE: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Touch ID, or the login password where there is none, through LocalAuthentication; prints `yes`,
 /// `no` or `timeout`.

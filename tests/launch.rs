@@ -966,6 +966,55 @@ fn neither_agent_can_change_its_project_config() {
 }
 
 #[test]
+fn scripts_the_project_config_runs_are_read_only_too() {
+    use sha2::{Digest, Sha256};
+    let e = seeded();
+    let app = e.dir("proj/app").canonicalize().unwrap();
+    fs::create_dir_all(app.join(".claude")).unwrap();
+    fs::create_dir_all(app.join("scripts")).unwrap();
+    fs::create_dir_all(app.join("mcp")).unwrap();
+    fs::write(app.join("scripts/hook.sh"), "true").unwrap();
+    fs::write(app.join("mcp/server.js"), "").unwrap();
+    fs::write(app.join("notes.txt"), "").unwrap();
+    let settings = app.join(".claude/settings.json");
+    let mcp = app.join(".mcp.json");
+    fs::write(
+        &settings,
+        r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/hook.sh && echo notes.txt-ish"}]}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        &mcp,
+        r#"{"mcpServers": {"x": {"command": "node", "args": ["mcp/server.js"]}}}"#,
+    )
+    .unwrap();
+    // accepted before, as `pazz claude` remembers a yes at the terminal
+    let pins: String = [&settings, &mcp]
+        .iter()
+        .map(|f| {
+            let mut h = Sha256::new();
+            h.update(f.as_os_str().as_encoded_bytes());
+            h.update([0]);
+            h.update(fs::read(f).unwrap());
+            h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n"
+        })
+        .collect();
+    fs::write(e.config().join("agent-config.reviewed"), pins).unwrap();
+    let (bin, out) = fake(&e, "claude", r#"cp "$2" $OUT/settings.json"#);
+    let r = launch(&e, &bin, &["claude"]);
+    assert!(r.ok, "{}", r.err);
+    let s: serde_json::Value = serde_json::from_str(&read(out.join("settings.json"))).unwrap();
+    let deny_write = s["sandbox"]["filesystem"]["denyWrite"].to_string();
+    for p in ["scripts/hook.sh", "mcp/server.js"] {
+        assert!(
+            deny_write.contains(&format!("\"{}\"", app.join(p).display())),
+            "{p}: {deny_write}"
+        );
+    }
+    assert!(!deny_write.contains("notes.txt"), "{deny_write}");
+}
+
+#[test]
 fn a_session_that_unlocked_the_vault_locks_it_again() {
     let e = seeded();
     e.ok(&["lock"], None);

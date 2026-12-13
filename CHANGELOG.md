@@ -68,6 +68,7 @@ Nothing to do by hand, and sidecars, containers and agents can be upgraded in an
 - `pazz autosync` works on native Windows through Task Scheduler, started headless so no window opens, on battery too; each run appends to the same `autosync.log`. Help and docs now say it syncs git vaults only: a vault in another store has nothing to sync.
 
 ### Agents
+- `pazz claude` and `pazz codex` also make the project files their project config runs read-only for the session (`./scripts/hook.sh` in a hook, `mcp/server.js` in an MCP server's arguments): the agent rewriting one would have its code run outside the sandbox. Not covered: what those files load, and commands such as `npm run`. Native Windows containers are unchanged.
 - "not found in this directory's scope" names the child scopes that have the name, and how to reach one (`pazz scope set`): a run sees its scope and the parents, never children. Approval dialogs and the start-up summary say "use" of a secret instead of "release".
 - `--open ENV` replaces `--allow-protected ENV` (`pazz claude`, `pazz codex`, `pazz container`, `pazz broker`): same behaviour, shorter to type. `pazz agent-docs` now tells agents about it, so they can point you to it instead of saying a protected environment can't be reached.
 - `pazz claude` and `pazz codex` ask about a project's hooks, MCP servers and sandbox settings in one question, and only once per file content: a file you accepted isn't asked about again until it changes. Before, every start asked once per file.

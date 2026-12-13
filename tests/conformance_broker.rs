@@ -27,7 +27,7 @@ impl Broker {
             uid,
             "--socket",
             sock.to_str().unwrap(),
-            "--allow",
+            "--dir",
             allow.to_str().unwrap(),
         ];
         let child = e

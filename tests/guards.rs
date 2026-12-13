@@ -234,7 +234,7 @@ fn the_command_table_and_the_direct_path_agree_for_a_plain_agent() {
         ("deploy add", &["deploy", "add", "x", "--path", "proj"]),
         ("deploy rm", &["deploy", "rm", "x"]),
         ("deploy serve --allow-expired", &["deploy", "serve", "--allow-expired"]),
-        ("broker", &["broker", "--for", "nobody", "--allow", "."]),
+        ("broker", &["broker", "--for", "nobody", "--dir", "."]),
         ("container", &["container"]),
         ("claude", &["claude"]),
         ("codex", &["codex"]),

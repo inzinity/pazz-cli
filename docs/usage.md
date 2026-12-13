@@ -222,7 +222,7 @@ rm key.txt
 | `container [NAME] [--allow-env E] [--allow E] [--confirm] [--background] [--wait]` | serve this project's secrets to its dev container |
 | `deploy add NAME --path P [--out F] [--days N]`, `deploy ls`, `deploy rm NAME` | machine keys that read one folder, expiring after 90 days (`--days 0` never); you, on your machine |
 | `deploy serve [--socket S] [--for UID] [--refresh 5m] [--allow-expired]`, `deploy run -- CMD` | use one in a deployment (`PAZZ_DEPLOY`, `PAZZ_DIR`); `--for` (repeatable) names the agent's uid; `--refresh` follows rotations; `--allow-expired` (a person, in an emergency) starts from a vault state whose signature has expired |
-| `broker --for USER --allow DIR… [--allow-env E] [--open E --confirm] [--include-parents] [--no-hosted] [--socket S]` | serve an agent in another sandbox or OS account |
+| `broker --for USER --dir DIR… [--allow-env E] [--allow E --confirm] [--include-parents] [--no-hosted] [--socket S]` | serve an agent in another sandbox or OS account |
 | `hook`, `agent-docs [--write]` | tool-call check for sandboxed sessions; agent instructions in `AGENTS.md` |
 | `completions SHELL` | shell completions (bash, elvish, fish, powershell, zsh) |
 

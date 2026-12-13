@@ -51,7 +51,7 @@ printf "postgres://app:s3cr3t%%2Fpw@127.0.0.1:$PORT/shop?sslmode=require" | "$PA
 "$PAZZ" tag database-url --host 127.0.0.1
 printf tok-E2E-777 | "$PAZZ" insert api-token
 "$PAZZ" tag api-token --host httpbin.org
-"$PAZZ" broker --for "$(id -u)" --allow "$HOME/proj/app" --socket "$WORK/sock/b.sock" 2>"$WORK/broker.log" &
+"$PAZZ" broker --for "$(id -u)" --dir "$HOME/proj/app" --socket "$WORK/sock/b.sock" 2>"$WORK/broker.log" &
 BROKER=$!; disown
 for _ in $(seq 1 50); do [ -S "$WORK/sock/b.sock" ] && break; sleep 0.1; done
 agent() { env HOME="$WORK/agent" PAZZ_DIR= PAZZ_BROKER="$WORK/sock/b.sock" "$PAZZ" run -- sh -c "$1"; }

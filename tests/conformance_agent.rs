@@ -30,7 +30,7 @@ fn a3_brokered_sessions_get_the_hook_and_the_instructions() {
                 "broker",
                 "--for",
                 &uid,
-                "--allow",
+                "--dir",
                 e.dir("proj/app").to_str().unwrap(),
                 "--socket",
                 sock.to_str().unwrap(),

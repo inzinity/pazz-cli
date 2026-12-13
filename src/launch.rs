@@ -205,7 +205,7 @@ fn start_broker(
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(std::env::current_exe()?);
     c.args(["--vault", &cx.vault.name])
-        .args(["broker", "--for", &unsafe { libc::getuid() }.to_string(), "--allow"])
+        .args(["broker", "--for", &unsafe { libc::getuid() }.to_string(), "--dir"])
         .arg(project)
         .arg("--socket")
         .arg(sock)
@@ -214,7 +214,7 @@ fn start_broker(
         c.args(["--allow-env", e]);
     }
     for e in protected {
-        c.args(["--open", e]);
+        c.args(["--allow", e]);
     }
     // the agent's proxy holds these; any other host-tagged secret is refused, not left out
     if let Some(held) = held {

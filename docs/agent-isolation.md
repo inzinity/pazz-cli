@@ -10,7 +10,7 @@ The leak guards in pazz stop accidents and prompt injection, but an agent that r
  ─────────────                                 ───────────────────────
  pazz unlock                                   claude / codex
  pazz broker --for pazzagent \        socket     └─ pazz run -- npm test
-     --allow ~/Projects/myapp   ◀──────────────     (PAZZ_BROKER=...)
+     --dir ~/Projects/myapp     ◀──────────────     (PAZZ_BROKER=...)
    checks peer uid (kernel),                       gets env for myapp's scope only,
    cwd ∈ allowed dirs, signed manifest,            output masked
    logs names (never values)
@@ -29,7 +29,7 @@ sudo sysadminctl -addUser pazzagent -fullName "Coding agent" -password -
 chmod +a "pazzagent allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit,read,write,append,execute,delete" ~/Projects/myapp
 # 3. as you
 pazz unlock
-pazz broker --for pazzagent --allow ~/Projects/myapp --allow-env dev   # add --confirm to approve each request
+pazz broker --for pazzagent --dir ~/Projects/myapp --allow-env dev   # add --confirm to approve each request
 # 4. start the agent as that user
 sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock \
     sh -c 'cd ~/../'"$USER"'/Projects/myapp && pazz claude'
@@ -42,7 +42,7 @@ sudo useradd --create-home --shell /bin/bash pazzagent
 setfacl -R -m u:pazzagent:rwX -m d:u:pazzagent:rwX ~/Projects/myapp
 setfacl -m u:pazzagent:x ~ ~/Projects          # traverse only
 pazz unlock
-pazz broker --for pazzagent --allow ~/Projects/myapp
+pazz broker --for pazzagent --dir ~/Projects/myapp
 sudo -u pazzagent -i env PAZZ_BROKER=/tmp/pazz-broker-$(id -u)/broker.sock bash -c 'cd /home/'"$USER"'/Projects/myapp && pazz codex'
 ```
 

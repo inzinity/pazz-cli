@@ -4,7 +4,9 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 
 ## Unreleased
 
-No release yet. What exists now:
+## 0.1.0 (2026-12-14)
+
+The first pre-release. What it holds:
 
 ### Upgrade notes (vault format 3)
 New vaults use post-quantum keys. An existing vault keeps working as it is, with classic keys, until you run `pazz vault upgrade` (see docs/usage.md, "Upgrading a vault"). Before you do, update pazz on every machine and deployment sidecar that uses the vault: a release before format 3 refuses it. The upgrade gives every deployment a new token, drops other people's classic keys (add their `age1pq1…` keys again afterwards), and leaves earlier values in git history encrypted to the classic key: rotate long-lived secrets afterwards.

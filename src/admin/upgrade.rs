@@ -122,6 +122,7 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
         "Upgrading vault {} to format 3: post-quantum (ML-KEM-768 + X25519) keys.",
         cx.vault.name
     );
+    println!("pazz before format 3 refuses the vault: update it on every machine and deployment sidecar first.");
     if !deploys.is_empty() {
         println!("Every deployment gets a new key and token; the old tokens stop working at their next refresh:");
         for (name, folder, _) in &deploys {

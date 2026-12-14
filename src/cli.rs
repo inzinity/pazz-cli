@@ -454,6 +454,7 @@ impl Cmd {
                 VaultCmd::Ls => "vault ls",
                 VaultCmd::Rm { .. } => "vault rm",
                 VaultCmd::Upgrade { .. } => "vault upgrade",
+                VaultCmd::Passphrase { .. } => "vault passphrase",
             },
             Cmd::Bind { .. } => "bind",
             Cmd::Unbind { .. } => "unbind",
@@ -780,6 +781,11 @@ pub enum VaultCmd {
         /// Upgrade without asking
         #[arg(short, long)]
         yes: bool,
+    },
+    /// Change a git vault's passphrase (the key stays the same, so nothing is re-encrypted)
+    Passphrase {
+        /// The vault (default: this directory's)
+        name: Option<String>,
     },
 }
 

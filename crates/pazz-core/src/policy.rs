@@ -163,6 +163,7 @@ pub const COMMANDS: &[Command] = &[
     human("vault pin"),
     human("vault rm"),
     human("vault upgrade"),
+    human("vault passphrase"),
     human("trust"),
     human("trust resign"),
     human("trust window"),

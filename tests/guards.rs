@@ -218,6 +218,7 @@ fn the_command_table_and_the_direct_path_agree_for_a_plain_agent() {
         ("vault pin", &["vault", "pin", "default"]),
         ("vault rm", &["vault", "rm", "default"]),
         ("vault upgrade", &["vault", "upgrade", "--yes"]),
+        ("vault passphrase", &["vault", "passphrase"]),
         ("trust", &["trust"]),
         ("trust resign", &["trust", "resign"]),
         ("trust window", &["trust", "window", "3"]),

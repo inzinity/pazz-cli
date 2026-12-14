@@ -439,6 +439,11 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: Option<&str>) -> Result<(
             "[pazz] vault {} has a new key from `pazz vault upgrade`; take it with `pazz sync --trust`",
             cx.vault.name
         );
+    } else if super::trust::passphrase_changed(cx) {
+        eprintln!(
+            "[pazz] vault {}'s passphrase was changed on another machine; this machine keeps the old one until `pazz sync --trust`",
+            cx.vault.name
+        );
     }
     manifest::ack(cx.age()?, &remote.clock)?;
     git_out(cx, &["push", "-q"])?;

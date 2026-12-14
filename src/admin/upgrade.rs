@@ -1,5 +1,6 @@
 //! `pazz vault upgrade`: brings a git vault to the current format. The vault's format decides the
-//! step; today the only one is format 3, post-quantum keys.
+//! step; today the only one is format 3, post-quantum keys. `pazz vault passphrase` re-wraps the
+//! vault's key the same way, keeping it.
 use crate::ctx::Ctx;
 use crate::{agent, store};
 use anyhow::{Context, Result, bail};
@@ -328,4 +329,60 @@ fn token_file(path: &std::path::Path) -> Result<std::fs::File> {
         .mode(0o600)
         .open(path)
         .with_context(|| format!("can't create {} for a token (it must not exist yet)", path.display()))
+}
+
+/// `pazz vault passphrase`: the same key, wrapped with a new passphrase. Other machines keep their
+/// own copy, and its passphrase, until they take the new one with `pazz sync --trust`.
+pub fn passphrase(cx: &Ctx) -> Result<()> {
+    store::refuse(cx, "vault passphrase")?;
+    let g = cx.age()?;
+    let _lock = store::vault_lock(g);
+    store::check_pin(cx)?;
+    let m = store::manifest(cx)?;
+    // format 1 signs no wrapped key, so other machines couldn't take the new one
+    if m.trust.is_none() {
+        bail!(
+            "vault {} is at an old format; `pazz vault upgrade` it first",
+            cx.vault.name
+        );
+    }
+    if store::pending_changes(g) {
+        bail!(
+            "vault {} has changes not yet committed; run `pazz sync` first",
+            cx.vault.name
+        );
+    }
+    let dir = store::store_dir(cx);
+    let key = crypto::unwrap_identity(
+        &std::fs::read(store::identity_path(&cx.vault))?,
+        store::prompt_passphrase(&format!("Current passphrase ({}): ", cx.vault.name))?,
+    )?;
+    if std::fs::read_to_string(dir.join(store::STORE_PUBKEY))?.trim() != key.age.to_public() {
+        bail!("this machine's key is not the vault's key; not changing it");
+    }
+    let wrapped = crypto::wrap_identity(&key, super::vaults::new_passphrase("New passphrase: ")?)?;
+    store::cache_identity(&cx.vault, &key);
+    let apply = || -> Result<()> {
+        store::write_private(&dir.join(store::STORE_IDENTITY), &wrapped)?;
+        store::trust_and_reseal(g)
+    };
+    if let Err(e) = apply() {
+        let _ = store::git(g, &["reset", "-q", "--hard", "HEAD"]);
+        manifest::invalidate(g);
+        return Err(e.context("passphrase not changed"));
+    }
+    store::commit(cx, "change the vault's passphrase");
+    store::write_private(&store::identity_path(&cx.vault), &wrapped)?;
+    let published = super::sync::git_out(cx, &["remote"])?.trim().is_empty()
+        || super::sync::sync_one(cx, None, None)
+            .map_err(|e| eprintln!("[pazz] changed, but not published: {e:#}; `pazz sync` publishes it"))
+            .is_ok();
+    eprintln!("vault {}'s passphrase changed", cx.vault.name);
+    if published {
+        eprintln!(
+            "  - on each other machine: `pazz sync --trust` takes the new passphrase; until then it keeps the old one"
+        );
+    }
+    eprintln!("[pazz] copies of the key from before (git history, old clones) still open with the old passphrase");
+    Ok(())
 }

@@ -189,6 +189,10 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             let cx = &Ctx::new(vault::resolve(name.as_deref(), true)?, None);
             super::upgrade::upgrade(cx, out, days, yes)?;
         }
+        VaultCmd::Passphrase { name } => {
+            let cx = &Ctx::new(vault::resolve(name.as_deref(), true)?, None);
+            super::upgrade::passphrase(cx)?;
+        }
         VaultCmd::Rm { name } => {
             let mut cfg = vault::load()?;
             if cfg.vaults.remove(&name).is_none() {

@@ -341,6 +341,12 @@ Commits that only re-encrypt (the upgrade, `init -p`, `deploy add`/`rm`) end the
 
 The upgrade does not reach git history: earlier commits hold every earlier ciphertext, encrypted to classic keys (W20).
 
+### 10.3 Changing the passphrase
+
+`pazz vault passphrase` (human only, format 2 or later) unwraps this machine's copy of the key with the current passphrase, requires it to match `.identity.pub`, wraps the same key (and signing seed) with the new passphrase, writes `.identity.age` and this machine's copy, re-seals (the trust map covers `.identity.age`), commits and syncs. Nothing is re-encrypted and the signer doesn't change.
+
+Another machine keeps its own copy (§8) and its old passphrase. When the store's `.identity.age` differs from its copy while `.identity.pub` doesn't, sync says so, and `pazz sync --trust` (or `pazz trust`) copies the store's, after the same manifest check as for a new key. Copies wrapped earlier (git history, old clones) still open with the old passphrase.
+
 ## 11. Deployments
 
 ### 11.1 Grant

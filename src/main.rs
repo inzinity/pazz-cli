@@ -413,7 +413,7 @@ fn run() -> Result<()> {
                 #[cfg(windows)]
                 autosync::redirect_output()?;
                 eprintln!("[pazz autosync] {}", admin::sync::now_utc());
-                if prefer.is_some() || trust {
+                if prefer.is_some() || trust.is_some() {
                     anyhow::bail!("--prefer and --trust need you");
                 }
             }

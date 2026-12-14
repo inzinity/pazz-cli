@@ -222,7 +222,7 @@ fn the_command_table_and_the_direct_path_agree_for_a_plain_agent() {
         ("trust resign", &["trust", "resign"]),
         ("trust window", &["trust", "window", "3"]),
         ("sync --prefer", &["sync", "--prefer", "local"]),
-        ("sync --trust", &["sync", "--trust"]),
+        ("sync --trust", &["sync", "--trust", "0123abc"]),
         ("history --restore", &["history", "db-url", "--restore", "HEAD"]),
         ("push github", &["push", "github", "db-url"]),
         ("scan", &["scan"]),

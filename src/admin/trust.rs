@@ -88,45 +88,64 @@ pub(crate) fn adopt_key(cx: &Ctx) -> Result<()> {
     }
     let g = cx.age()?;
     let dir = store::store_dir(cx);
+    let name = &cx.vault.name;
     let public = std::fs::read_to_string(dir.join(store::STORE_PUBKEY))?;
     manifest::invalidate(g);
     // format 1 signs no wrapped key; a manifest that doesn't sign the files as they are is no basis
     if !manifest::load(g).is_ok_and(|m| m.trust.is_some()) {
         return Ok(());
     }
-    // values written here before this machine saw the upgrade (merged in by `git pull`) are still
-    // on the old key, which only this machine's copy opens: read them with it now
-    let mut stale = Vec::new();
-    for p in store::disk_entries(cx, "")? {
-        let Ok(ct) = std::fs::read(dir.join(format!("{p}.age"))) else {
-            continue;
-        };
-        if pazz_store_age::crypto::is_classic(&ct) {
+    // values written here before this machine saw the upgrade are still on the old key, which only
+    // this machine's copy opens. Everything that can fail happens before anything is written
+    let stale: Vec<String> = store::disk_entries(cx, "")?
+        .into_iter()
+        .filter(|p| std::fs::read(dir.join(format!("{p}.age"))).is_ok_and(|ct| pazz_store_age::crypto::is_classic(&ct)))
+        .collect();
+    let wrapped = store::read_capped(g, &dir.join(store::STORE_IDENTITY), store::TRUST_CAP)?;
+    if !stale.is_empty() {
+        if !crate::agent::is_unlocked(&cx.vault) {
+            let old = pazz_store_age::crypto::unwrap_identity(
+                &std::fs::read(store::identity_path(&cx.vault))?,
+                store::prompt_passphrase(&format!("Passphrase of vault {name} before its upgrade: "))?,
+            )?;
+            store::cache_identity(&cx.vault, &old);
+        }
+        let mut plain = Vec::new();
+        for p in &stale {
             eprintln!(
                 "{} is still encrypted to the vault's old key; re-encrypting it",
-                pazz_core::clean(&p)
+                pazz_core::clean(p)
             );
-            let v = store::read(cx, &p)?;
-            stale.push((p, v));
+            plain.push(store::read(cx, p)?);
         }
+        let new = pazz_store_age::crypto::unwrap_identity(
+            &wrapped,
+            store::prompt_passphrase(&format!("New passphrase of vault {name} (set by the upgrade): "))?,
+        )?;
+        if new.age.to_public() != public.trim() {
+            bail!("the vault's wrapped key is not its public key; not taking it");
+        }
+        store::cache_identity(&cx.vault, &new);
+        for (p, v) in stale.iter().zip(&plain) {
+            store::write(cx, p, v)?;
+        }
+        store::commit(
+            cx,
+            &format!("re-encrypt values written before the upgrade{}", store::REENCRYPTED),
+        );
+    } else {
+        store::forget_identity();
     }
-    let wrapped = store::read_capped(g, &dir.join(store::STORE_IDENTITY), store::TRUST_CAP)?;
     store::write_private(&store::identity_path(&cx.vault), &wrapped)?;
     store::write_private(&store::pubkey_path(&cx.vault), public.trim().as_bytes())?;
     if crate::agent::is_unlocked(&cx.vault) {
         crate::agent::lock(&cx.vault)?;
     }
-    store::forget_identity();
     eprintln!(
-        "vault {} has a new key (`pazz vault upgrade` on another machine); unlock it with the passphrase set there",
-        cx.vault.name
+        "vault {name} has a new key (`pazz vault upgrade` on another machine); unlock it with the passphrase set there"
     );
     if !stale.is_empty() {
-        for (p, v) in &stale {
-            store::write(cx, p, v)?;
-        }
-        store::commit(cx, "re-encrypt values written before the upgrade");
-        eprintln!("re-encrypted {} value(s); `pazz sync` publishes them", stale.len());
+        eprintln!("re-encrypted {} value(s) written here before the upgrade", stale.len());
     }
     Ok(())
 }

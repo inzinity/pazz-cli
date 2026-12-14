@@ -21,7 +21,7 @@ pub fn now_utc() -> String {
 }
 
 /// `cx`: the selected vault, synced alone without `all`.
-pub fn sync(cx: Option<&Ctx>, all: bool, prefer: Option<Side>, trust: bool) -> Result<()> {
+pub fn sync(cx: Option<&Ctx>, all: bool, prefer: Option<Side>, trust: Option<String>) -> Result<()> {
     let env = cx.and_then(|c| c.env.clone());
     let targets = match cx {
         Some(cx) if !all => vec![cx.vault.clone()],
@@ -46,7 +46,7 @@ pub fn sync(cx: Option<&Ctx>, all: bool, prefer: Option<Side>, trust: bool) -> R
         if all && git_out(cx, &["remote"]).is_ok_and(|r| r.trim().is_empty()) {
             continue;
         }
-        if let Err(e) = sync_one(cx, prefer, trust) {
+        if let Err(e) = sync_one(cx, prefer, trust.as_deref()) {
             eprintln!("{name}: {e:#}");
             failed.push(name);
         } else if all {
@@ -251,7 +251,7 @@ fn settle_rebase(cx: &Ctx, prefer: Option<Side>) -> bool {
     false
 }
 
-pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: bool) -> Result<()> {
+pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: Option<&str>) -> Result<()> {
     if git_out(cx, &["remote"])?.trim().is_empty() {
         bail!("no remote; add one with `pazz git remote add origin <url>`");
     }
@@ -331,10 +331,21 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: bool) -> Result<()> {
     }
     manifest::invalidate(cx.age()?);
     if !store::pin_matches(cx) {
-        if !trust {
-            return Err(restore(anyhow::anyhow!(
-                "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review with `pazz git log -p @{{u}}`, then `pazz sync --trust` if expected"
-            )));
+        // only the remote state a person reviewed: not whatever was pushed after they looked
+        let upstream = git_out(cx, &["rev-parse", "@{u}"])?.trim().to_string();
+        let short = &upstream[..upstream.len().min(12)];
+        match trust {
+            Some(c) if c.len() >= 7 && upstream.starts_with(&c.to_ascii_lowercase()) => {}
+            Some(_) => {
+                return Err(restore(anyhow::anyhow!(
+                    "the remote is now at {short}, not the commit you reviewed. Nothing was changed. Review it with `pazz git log -p @{{u}}`, then `pazz sync --trust {short}` if expected"
+                )));
+            }
+            None => {
+                return Err(restore(anyhow::anyhow!(
+                    "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review with `pazz git log -p @{{u}}`, then `pazz sync --trust {short}` if expected"
+                )));
+            }
         }
         println!("Taking these changes to who can read or sign vault {}:", cx.vault.name);
         for l in store::trust_diff(g) {
@@ -405,11 +416,11 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: bool) -> Result<()> {
             .map_err(restore)?;
         store::commit(cx, "merge vault manifest");
     }
-    if trusted.get() {
-        super::trust::adopt_key(cx)?;
+    if trust.is_some() {
+        super::trust::adopt_key(cx).map_err(restore)?;
     } else if super::trust::key_changed(cx) {
         eprintln!(
-            "[pazz] vault {} has a new key from `pazz vault upgrade`; take it with `pazz trust`",
+            "[pazz] vault {} has a new key from `pazz vault upgrade`; take it with `pazz sync --trust <commit>` or `pazz trust`",
             cx.vault.name
         );
     }
@@ -418,6 +429,20 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: bool) -> Result<()> {
     let now = store::manifest(cx)?;
     manifest::ack(cx.age()?, &now.clock)?;
     report_incoming(cx, &local.entries, &now.entries);
+    // pushed by a machine that hadn't seen `pazz vault upgrade` yet: it re-encrypts them when it
+    // takes the new key
+    if store::is_pq(cx.age()?) {
+        for p in store::disk_entries(cx, "")? {
+            if std::fs::read(store::store_dir(cx).join(format!("{p}.age")))
+                .is_ok_and(|ct| pazz_store_age::crypto::is_classic(&ct))
+            {
+                eprintln!(
+                    "[pazz] {} is still encrypted to the vault's old key, which only the machine that wrote it has: it re-encrypts it at its `pazz sync --trust`",
+                    pazz_core::clean(&p)
+                );
+            }
+        }
+    }
     if let Some(w) = manifest::expiry_warning(cx.age()?, &now) {
         eprintln!("[pazz] {w}");
     }

@@ -895,9 +895,25 @@ fn a_value_another_machine_wrote_before_it_saw_the_upgrade_is_re_encrypted_when_
     a.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
     a.ok(&["sync"], None);
 
-    assert!(b.fail(&["sync"], None).contains("pazz sync --trust"));
+    let err = b.fail(&["sync"], None);
+    let commit = err
+        .split("pazz sync --trust ")
+        .nth(1)
+        .unwrap()
+        .split('`')
+        .next()
+        .unwrap();
+    // only the commit reviewed: a different one is refused
+    assert!(
+        b.fail(&["sync", "--trust", "0000000"], None)
+            .contains("not the commit you reviewed")
+    );
     // b is still unlocked with the old key: it reads its own value with it, then asks for the new one
-    let r = b.run(&b.dir("proj/app"), &["sync", "--trust"], Some(&format!("{NEW_PASS}\n")));
+    let r = b.run(
+        &b.dir("proj/app"),
+        &["sync", "--trust", commit],
+        Some(&format!("{NEW_PASS}\n")),
+    );
     assert!(r.ok && r.err.contains("re-encrypting"), "{} {}", r.out, r.err);
     b.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
     assert_eq!(b.ok(&["show", "/from-b"], None), "B");

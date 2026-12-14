@@ -136,7 +136,7 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
         };
         let text = format!("{text}{MARK}{name}\n{}\n", id.to_public());
         store::set_folder_recipients(cx, &folder, &text)?;
-        store::commit(cx, &format!("deploy {name}: may read {folder}"));
+        store::commit(cx, &format!("deploy {name}: may read {folder}{}", store::REENCRYPTED));
         issue(cx, name, &folder, &id, days)
     })();
     let token = match made {
@@ -230,7 +230,7 @@ pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
         );
         store::set_folder_recipients(cx, folder, &(kept.join("\n") + "\n"))?;
     }
-    store::commit(cx, &format!("deploy {name}: revoked"));
+    store::commit(cx, &format!("deploy {name}: revoked{}", store::REENCRYPTED));
     eprintln!("[pazz] revoked {name}; run `pazz sync`. It could read, so rotate:");
     for s in readable {
         eprintln!("  {}", pazz_core::clean(&s));

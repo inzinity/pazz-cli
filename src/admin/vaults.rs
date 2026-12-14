@@ -312,7 +312,7 @@ pub fn init(
             &sub,
             &(all.join("\n") + "\n" + &store::own_deploy_lines(cx.age()?, &sub)),
         )?;
-        store::commit(cx, &format!("set recipients for {sub}"));
+        store::commit(cx, &format!("set recipients for {sub}{}", store::REENCRYPTED));
         return Ok(());
     }
 

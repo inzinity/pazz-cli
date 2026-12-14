@@ -169,6 +169,10 @@ pub fn cache_identity(v: &Vault, id: &crypto::VaultKey) {
     *LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = Some((v.name.clone(), id.clone()));
 }
 
+/// Ends the message of a commit that only re-encrypts values, so `pazz doctor` doesn't read it as
+/// a rotation.
+pub const REENCRYPTED: &str = " (re-encrypted, values unchanged)";
+
 /// Drops this process's key, so the next use asks again (after the vault's key changed).
 pub fn forget_identity() {
     *LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = None;

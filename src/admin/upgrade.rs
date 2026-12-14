@@ -82,6 +82,8 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
                 marked = Some(name.trim().to_string());
             } else if l.starts_with('#') {
             } else if let Some(name) = deploy {
+                // the name becomes a token's file name
+                pazz_core::check_word(&name, "deployment", 40)?;
                 let id = crypto::Identity::generate_pq();
                 new_text += &id.to_public();
                 new_text.push('\n');
@@ -150,6 +152,9 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
     if !yes && !crate::ops::confirm("Upgrade?")? {
         bail!("not upgraded");
     }
+    println!(
+        "Restoring a version from before the upgrade (`pazz history --restore`) will ask for the current passphrase: keep it, or keep a copy of it."
+    );
     let wrapped = crypto::wrap_identity(
         &new,
         super::vaults::new_passphrase("New passphrase (may be the same): ")?,
@@ -213,7 +218,10 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
             return Err(e.context("upgrade failed; the vault is unchanged"));
         }
     };
-    store::commit(cx, "upgrade to vault format 3: post-quantum keys");
+    store::commit(
+        cx,
+        &format!("upgrade to vault format 3: post-quantum keys{}", store::REENCRYPTED),
+    );
     store::write_private(&store::identity_path(&cx.vault), &wrapped)?;
     store::write_private(&store::pubkey_path(&cx.vault), new_pub.as_bytes())?;
     #[cfg(unix)]
@@ -229,15 +237,22 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
     }
     #[cfg(not(unix))]
     drop(tokens);
+    // published at once: what other machines push meanwhile would still be on the old key
+    let published = git(&["remote"])?.trim().is_empty()
+        || super::sync::sync_one(cx, None, None)
+            .map_err(|e| eprintln!("[pazz] upgraded, but not published: {e:#}"))
+            .is_ok();
     eprintln!("vault {} upgraded to format 3. Next:", cx.vault.name);
-    eprintln!("  1. pazz unlock                   the old unlock ended with the old key");
-    eprintln!("  2. pazz sync                     publish it");
+    eprintln!("  - pazz unlock                   the old unlock ended with the old key");
+    if !published {
+        eprintln!("  - pazz sync                     publish it");
+    }
     eprintln!(
-        "  3. on each other machine: update pazz, then `pazz sync`, review what it shows, `pazz sync --trust`, `pazz unlock`"
+        "  - on each other machine: update pazz, then `pazz sync`, review what it shows, then `pazz sync --trust <commit>` as it says, and `pazz unlock`"
     );
     if !deploys.is_empty() {
         eprintln!(
-            "  4. replace each deployment's token ({})",
+            "  - replace each deployment's token ({})",
             out.as_ref()
                 .map_or("printed above".into(), |o| format!("in {}", o.display()))
         );

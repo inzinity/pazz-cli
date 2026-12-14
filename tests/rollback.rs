@@ -1000,3 +1000,57 @@ fn readers_another_machine_changed_before_it_saw_the_upgrade_are_made_post_quant
     a.ok(&["sync", "--trust", commit], None);
     assert_eq!(a.ok(&["show", "/x/k"], None), "K");
 }
+
+#[test]
+fn a_changed_passphrase_keeps_the_key_and_another_machine_takes_it_when_asked() {
+    const THIRD: &str = "a third correct horse";
+    let (a, bare) = Env::format1();
+    let b = machine_b(&bare);
+    a.unlock();
+    assert!(upgrade(&a, &["--out", a.home.to_str().unwrap()]).ok);
+    let err = b.fail(&["sync"], None);
+    let commit = err
+        .split("pazz sync --trust ")
+        .nth(1)
+        .unwrap()
+        .split('`')
+        .next()
+        .unwrap();
+    b.ok(&["sync", "--trust", commit], Some(&format!("{NEW_PASS}\n")));
+    let pubkey = fs::read_to_string(a.store().join(".identity.pub")).unwrap();
+
+    // the wrong current passphrase changes nothing
+    let r = a.run(
+        &a.dir("proj/app"),
+        &["vault", "passphrase"],
+        Some(&format!("{PASS}\n{THIRD}\n{THIRD}\n")),
+    );
+    assert!(!r.ok, "{}", r.out);
+    let r = a.run(
+        &a.dir("proj/app"),
+        &["vault", "passphrase"],
+        Some(&format!("{NEW_PASS}\n{THIRD}\n{THIRD}\n")),
+    );
+    assert!(r.ok && r.err.contains("passphrase changed"), "{} {}", r.out, r.err);
+    assert_eq!(fs::read_to_string(a.store().join(".identity.pub")).unwrap(), pubkey);
+    a.ok(&["unlock", "--ttl", "5m"], Some(&format!("{THIRD}\n")));
+    assert_eq!(a.ok(&["show", "db-url"], None), "old-db");
+
+    // b keeps its own copy, and its passphrase, until it takes the new one
+    let r = b.run(&b.dir("proj/app"), &["sync"], None);
+    assert!(r.ok && r.err.contains("keeps the old one"), "{}", r.err);
+    b.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
+    b.ok(&["lock"], None);
+    let r = b.run(&b.dir("proj/app"), &["sync", "--trust"], None);
+    assert!(r.ok && r.err.contains("now uses the new one"), "{}", r.err);
+    b.ok(&["unlock", "--ttl", "5m"], Some(&format!("{THIRD}\n")));
+    assert_eq!(b.ok(&["show", "db-url"], None), "old-db");
+
+    // a wrapped key the manifest doesn't sign never replaces this machine's copy
+    let local = walk(&b.home).into_iter().find(|p| p.ends_with("identity.age")).unwrap();
+    let before = fs::read(&local).unwrap();
+    fs::write(b.store().join(".identity.age"), "tampered").unwrap();
+    let r = b.run(&b.dir("proj/app"), &["trust", "--yes"], None);
+    assert!(!r.ok && r.err.contains("not taking it"), "{}", r.err);
+    assert_eq!(fs::read(&local).unwrap(), before);
+}

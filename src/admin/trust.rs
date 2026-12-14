@@ -74,6 +74,13 @@ pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
 }
 
 /// The vault's public key differs from this machine's copy of it.
+/// The same key, wrapped with a new passphrase (`pazz vault passphrase` on another machine).
+pub(crate) fn passphrase_changed(cx: &Ctx) -> bool {
+    !key_changed(cx)
+        && std::fs::read(store::store_dir(cx).join(store::STORE_IDENTITY))
+            .is_ok_and(|s| std::fs::read(store::identity_path(&cx.vault)).is_ok_and(|l| l != s))
+}
+
 pub(crate) fn key_changed(cx: &Ctx) -> bool {
     std::fs::read_to_string(store::store_dir(cx).join(store::STORE_PUBKEY))
         .is_ok_and(|p| std::fs::read_to_string(store::pubkey_path(&cx.vault)).is_ok_and(|l| l.trim() != p.trim()))
@@ -83,7 +90,8 @@ pub(crate) fn key_changed(cx: &Ctx) -> bool {
 /// of the wrapped key (spec §8) and takes the new one only as the manifest, verified with this
 /// machine's signers, signs it.
 pub(crate) fn adopt_key(cx: &Ctx) -> Result<()> {
-    if !key_changed(cx) {
+    let new_passphrase = passphrase_changed(cx);
+    if !key_changed(cx) && !new_passphrase {
         return Ok(());
     }
     let g = cx.age()?;
@@ -92,12 +100,20 @@ pub(crate) fn adopt_key(cx: &Ctx) -> Result<()> {
     let public = std::fs::read_to_string(dir.join(store::STORE_PUBKEY))?;
     manifest::invalidate(g);
     // format 1 signs no wrapped key; a manifest that doesn't sign the files as they are is no basis
+    // the trust map covers the wrapped key: this machine's copy, the only one it can open, is
+    // replaced only by the wrapped key as signed
     match manifest::load(g) {
         Ok(m) if m.trust.is_some() => {}
         Ok(_) => bail!("vault {name}'s key changed, but its manifest doesn't sign the new key; not taking it"),
         Err(e) => {
             bail!("vault {name}'s key changed, but its manifest can't vouch for the new key ({e:#}); not taking it")
         }
+    }
+    if new_passphrase {
+        let wrapped = store::read_capped(g, &dir.join(store::STORE_IDENTITY), store::TRUST_CAP)?;
+        store::write_private(&store::identity_path(&cx.vault), &wrapped)?;
+        eprintln!("vault {name}'s passphrase was changed on another machine; this machine now uses the new one");
+        return Ok(());
     }
     // recipients files changed here before this machine saw the upgrade still name classic keys:
     // made post-quantum as the upgrade made the others. A deployment added here loses its key

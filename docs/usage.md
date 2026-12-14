@@ -228,6 +228,7 @@ Running it again on a current vault does nothing.
 | `trust fingerprint`, `init --remote URL --fingerprint CODE` | compare who can read and sign a vault between machines |
 | `trust [-y]`, `trust resign [-y]`, `trust verify`, `trust window [DAYS]` | review trust changes (and sign them); re-sign after review; check integrity; how long each signed state stays valid for deployments (default 14 days) |
 | `vault add NAME [--path P]`, `vault ls`, `vault rm NAME` | register git vaults |
+| `vault passphrase [NAME]` | change a git vault's passphrase; the key stays, so nothing is re-encrypted. Other machines keep their old passphrase until `pazz sync --trust`. Copies of the key from before (git history, old clones) still open with the old one |
 | `vault upgrade [NAME] [--out DIR] [--days N] [-y]` | bring a git vault to the current format: post-quantum keys for a vault made before format 3; prints new deployment tokens ([upgrading](#upgrading-a-vault)) |
 | `vault add NAME --backend vault\|HELPER [--backend-arg ARG…]` | a vault in HashiCorp Vault, OpenBao or another store ([backends](backends.md)); a helper is pinned by its sha256 |
 | `vault pin NAME` | trust a changed backend helper after reviewing it (an upgrade); `--pass-env VAR` lets it read another variable |

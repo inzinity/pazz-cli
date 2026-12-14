@@ -1,12 +1,15 @@
 name: release
-# Runs only for a version tag: git tag v0.1.0 && git push origin v0.1.0 (see docs/RELEASING.md).
-# Builds binaries for macOS and Linux with build-provenance attestations, publishes a GitHub
-# pre-release with checksums and the CHANGELOG section as notes, and the dev container Feature.
+# Runs for a version tag: git tag v0.1.0 && git push origin v0.1.0 (see docs/RELEASING.md).
+# Builds binaries for macOS, Linux and Windows with build-provenance attestations, publishes a
+# GitHub pre-release with checksums and the CHANGELOG section as notes, and the dev container
+# Feature. Run by hand (Actions → release → Run workflow), it is a dry run: tests and builds every
+# archive as a workflow artifact, and publishes nothing.
 # Each job gets only the permissions it needs, and no job keeps git credentials on disk while
 # third-party build scripts run. Actions are pinned to commits.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions: {}
 jobs:
   check:
@@ -19,6 +22,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: tag matches Cargo.toml and the CHANGELOG, and is on main
+        if: github.event_name == 'push'
         run: |
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $v"; exit 1; }
@@ -43,6 +47,7 @@ jobs:
           - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
           - { target: aarch64-apple-darwin, runner: macos-latest }
           - { target: x86_64-apple-darwin, runner: macos-latest }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,17 +61,30 @@ jobs:
       - run: cargo install cargo-auditable --locked --version 0.7.8
       - run: cargo auditable build --release --locked --target ${{ matrix.target }}
       - name: package
+        if: runner.os != 'Windows'
         run: |
           name=pazz-${{ matrix.target }}.tar.gz
           tar -czf "$name" -C target/${{ matrix.target }}/release pazz
           if command -v sha256sum >/dev/null; then sha256sum "$name" > "$name.sha256"; else shasum -a 256 "$name" > "$name.sha256"; fi
+      # a zip, which Windows opens without other tools; its .sha256 has the same "hash  name" form
+      - name: package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "pazz-${{ matrix.target }}.zip"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/pazz.exe" -DestinationPath $name
+          $hash = (Get-FileHash -Algorithm SHA256 $name).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/$name.sha256", "$hash  $name`n")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
-          path: pazz-${{ matrix.target }}.tar.gz*
+          path: |
+            pazz-${{ matrix.target }}.tar.gz*
+            pazz-${{ matrix.target }}.zip*
 
   attest:
     needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -78,10 +96,13 @@ jobs:
           merge-multiple: true
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
 
   publish:
     needs: attest
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -107,6 +128,7 @@ jobs:
 
   feature:
     needs: publish
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read

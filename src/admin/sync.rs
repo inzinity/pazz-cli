@@ -288,12 +288,19 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: Option<&str>) -> Result<(
                 manifest::merge3_with(&base.entries, &local.entries, &remote.entries, prefer_local).unwrap_or_default()
             }
             None => bail!(
-                "the same secret changed differently on two machines: {}. Nothing was changed. Decide, then run `pazz sync --prefer local` or `--prefer remote`",
+                "the same secret changed differently on two machines: {}. Nothing was changed. Decide, then run `pazz sync --prefer local` or `--prefer remote`{}",
                 conflicts
                     .iter()
                     .map(|p| pazz_core::clean(p))
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                // the remote's side may only be the upgrade re-encrypting them; the local value is
+                // re-encrypted when this machine takes the new key
+                if remote.format == Some(manifest::FORMAT) && !store::is_pq(cx.age()?) {
+                    ". If the other machine only ran `pazz vault upgrade`, it re-encrypted them without changing them: keep yours with `--prefer local`"
+                } else {
+                    ""
+                }
             ),
         },
     };
@@ -331,11 +338,24 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: Option<&str>) -> Result<(
     }
     manifest::invalidate(cx.age()?);
     if !store::pin_matches(cx) {
-        // only the remote state a person reviewed: not whatever was pushed after they looked
-        let upstream = git_out(cx, &["rev-parse", "@{u}"])?.trim().to_string();
-        let short = &upstream[..upstream.len().min(12)];
+        // only the remote state a person reviewed, not whatever was pushed after they looked: the
+        // one fetched above, confirmed as shown, or named by its whole id (a short prefix can be
+        // matched by a commit made to match it)
+        let short = git_out(cx, &["rev-parse", "@{u}"])?.trim().to_string();
+        let show = || {
+            println!("The remote changes who can read or sign vault {}:", cx.vault.name);
+            for l in store::trust_diff(g) {
+                println!("  {l}");
+            }
+        };
         match trust {
-            Some(c) if c.len() >= 7 && upstream.starts_with(&c.to_ascii_lowercase()) => {}
+            Some("") => {
+                show();
+                if !crate::ops::confirm("Take these changes?")? {
+                    return Err(restore(anyhow::anyhow!("not taken. Nothing was changed")));
+                }
+            }
+            Some(c) if c.eq_ignore_ascii_case(&short) => show(),
             Some(_) => {
                 return Err(restore(anyhow::anyhow!(
                     "the remote is now at {short}, not the commit you reviewed. Nothing was changed. Review it with `pazz git log -p @{{u}}`, then `pazz sync --trust {short}` if expected"
@@ -343,13 +363,9 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: Option<&str>) -> Result<(
             }
             None => {
                 return Err(restore(anyhow::anyhow!(
-                    "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review with `pazz git log -p @{{u}}`, then `pazz sync --trust {short}` if expected"
+                    "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review them with `pazz sync --trust`, which shows them and asks (or `pazz git log -p @{{u}}`, then `pazz sync --trust {short}`)"
                 )));
             }
-        }
-        println!("Taking these changes to who can read or sign vault {}:", cx.vault.name);
-        for l in store::trust_diff(g) {
-            println!("  {l}");
         }
         store::set_pin(g).map_err(restore)?;
         trusted.set(true);
@@ -420,7 +436,7 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: Option<&str>) -> Result<(
         super::trust::adopt_key(cx).map_err(restore)?;
     } else if super::trust::key_changed(cx) {
         eprintln!(
-            "[pazz] vault {} has a new key from `pazz vault upgrade`; take it with `pazz sync --trust <commit>` or `pazz trust`",
+            "[pazz] vault {} has a new key from `pazz vault upgrade`; take it with `pazz sync --trust`",
             cx.vault.name
         );
     }

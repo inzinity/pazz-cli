@@ -108,6 +108,8 @@ pub fn parse_recipient(s: &str) -> Result<Recipient> {
 
 /// Post-quantum recipients are about 2000 characters: enough of one to tell keys apart.
 pub fn short_key(s: &str) -> String {
+    // the text can come from a pulled recipients file: never print control characters
+    let s = &pazz_core::clean(s);
     let n = s.chars().count();
     if n <= 40 {
         return s.to_string();

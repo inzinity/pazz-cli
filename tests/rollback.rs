@@ -948,3 +948,55 @@ fn an_upgrade_that_cannot_write_its_tokens_changes_nothing() {
     a.unlock();
     assert_eq!(a.ok(&["show", "db-url"], None), "old-db");
 }
+
+#[test]
+fn readers_another_machine_changed_before_it_saw_the_upgrade_are_made_post_quantum() {
+    let (a, bare) = Env::format1();
+    let b = machine_b(&bare);
+    #[expect(deprecated, reason = "a teammate's key from before vault format 3")]
+    let classic = age::x25519::Identity::generate().to_public().to_string();
+    b.ok(&["init", "-p", "/x", "-r", &classic], None);
+    b.ok(&["--env", "none", "insert", "/x/k"], Some("K"));
+    a.unlock();
+    assert!(upgrade(&a, &["--out", a.home.to_str().unwrap()]).ok);
+    let err = b.fail(&["sync"], None);
+    let commit = err
+        .split("pazz sync --trust ")
+        .nth(1)
+        .unwrap()
+        .split('`')
+        .next()
+        .unwrap();
+    // without a terminal to confirm on, nothing is taken
+    assert!(b.fail(&["sync", "--trust"], None).contains("not taken"));
+    // a prefix of it is not enough
+    assert!(
+        b.fail(&["sync", "--trust", &commit[..7]], None)
+            .contains("not the commit you reviewed")
+    );
+    let r = b.run(
+        &b.dir("proj/app"),
+        &["sync", "--trust", commit],
+        Some(&format!("{NEW_PASS}\n")),
+    );
+    assert!(r.ok && r.err.contains("dropped the classic key"), "{} {}", r.out, r.err);
+    let readers = fs::read_to_string(b.store().join("x/.age-recipients")).unwrap();
+    assert!(
+        !readers.contains(&classic) && readers.starts_with("age1pq1"),
+        "{readers}"
+    );
+    b.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
+    assert_eq!(b.ok(&["show", "/x/k"], None), "K");
+    a.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
+    // b's new readers for /x are a trust change for a, like any other
+    let err = a.fail(&["sync"], None);
+    let commit = err
+        .split("pazz sync --trust ")
+        .nth(1)
+        .unwrap()
+        .split('`')
+        .next()
+        .unwrap();
+    a.ok(&["sync", "--trust", commit], None);
+    assert_eq!(a.ok(&["show", "/x/k"], None), "K");
+}

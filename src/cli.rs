@@ -280,9 +280,9 @@ pub enum Cmd {
         #[arg(long, value_enum)]
         prefer: Option<Side>,
         /// Take the remote's changes to who can read or sign the vault, and its new key after `pazz
-        /// vault upgrade`, as they are at COMMIT: the remote commit you reviewed (`pazz git log -p
-        /// @{u}`; a plain `pazz sync` names it)
-        #[arg(long, value_name = "COMMIT", conflicts_with = "all")]
+        /// vault upgrade`: shown and confirmed, or as they are at COMMIT, the remote commit you
+        /// reviewed (`pazz git log -p @{u}`)
+        #[arg(long, value_name = "COMMIT", num_args = 0..=1, default_missing_value = "", conflicts_with = "all")]
         trust: Option<String>,
         /// Run by autosync: never ask for anything; stop and log what needs a person
         #[arg(long, hide = true)]

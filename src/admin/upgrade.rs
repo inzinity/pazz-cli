@@ -72,44 +72,22 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
         let text = String::from_utf8(store::read_capped(g, &dir.join(&rel), store::TRUST_CAP)?)
             .with_context(|| format!("{rel} is not UTF-8"))?;
         let folder = rel.rsplit_once('/').map_or("", |(d, _)| d).to_string();
-        let (mut had, mut has) = (0, 0);
-        let mut marked: Option<String> = None;
-        let mut new_text = String::new();
-        // the same reading as pazz_store_age::parse_recipients: a marker names the next line
-        for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let deploy = marked.take();
-            if let Some(name) = l.strip_prefix(DEPLOY_MARK) {
-                marked = Some(name.trim().to_string());
-            } else if l.starts_with('#') {
-            } else if let Some(name) = deploy {
+        let text = convert(
+            &folder,
+            &text,
+            &old_pub,
+            &new_pub,
+            &mut |name| {
                 // the name becomes a token's file name
-                pazz_core::check_word(&name, "deployment", 40)?;
+                pazz_core::check_word(name, "deployment", 40)?;
                 let id = crypto::Identity::generate_pq();
-                new_text += &id.to_public();
-                new_text.push('\n');
-                deploys.push((name, folder.clone(), id));
-                continue;
-            } else {
-                had += 1;
-                if l == old_pub {
-                    has += 1;
-                    new_text += &new_pub;
-                    new_text.push('\n');
-                } else {
-                    dropped.push((folder.clone(), l.to_string()));
-                }
-                continue;
-            }
-            new_text += l;
-            new_text.push('\n');
-        }
-        if had > 0 && has == 0 {
-            bail!(
-                "only other people's classic keys read {0}: dropping them would hand the folder to the readers above it. Add yours with `pazz init -p /{0} -r KEY` (one of theirs; yours is kept), upgrade, then add their age1pq1… keys",
-                pazz_core::clean(&folder)
-            );
-        }
-        planned.push(Planned { rel, text: new_text });
+                let public = id.to_public();
+                deploys.push((name.to_string(), folder.clone(), id));
+                Ok(Some(public))
+            },
+            &mut dropped,
+        )?;
+        planned.push(Planned { rel, text });
     }
 
     if !deploys.is_empty() {
@@ -124,7 +102,9 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
         "Upgrading vault {} to format 3: post-quantum (ML-KEM-768 + X25519) keys.",
         cx.vault.name
     );
-    println!("pazz before format 3 refuses the vault: update it on every machine and deployment sidecar first.");
+    println!(
+        "pazz before format 3 refuses the vault: update it on every machine and deployment sidecar first, and sync each of them."
+    );
     if !deploys.is_empty() {
         println!("Every deployment gets a new key and token; the old tokens stop working at their next refresh:");
         for (name, folder, _) in &deploys {
@@ -222,21 +202,29 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
         cx,
         &format!("upgrade to vault format 3: post-quantum keys{}", store::REENCRYPTED),
     );
-    store::write_private(&store::identity_path(&cx.vault), &wrapped)?;
-    store::write_private(&store::pubkey_path(&cx.vault), new_pub.as_bytes())?;
+    // the tokens first: they exist nowhere else, and the vault already lists their keys
     #[cfg(unix)]
     {
         use std::io::Write;
         let mut files = files.into_iter();
         for (name, token) in &tokens {
             match files.next() {
-                Some((_, mut f)) => f.write_all(token.as_bytes())?,
+                Some((path, mut f)) => {
+                    if let Err(e) = f.write_all(token.as_bytes()) {
+                        eprintln!(
+                            "[pazz] couldn't write {} ({e}); deployment {name} has no token: `pazz deploy rm {name}`, then `pazz deploy add` it again",
+                            path.display()
+                        );
+                    }
+                }
                 None => println!("{name}: {}", token.as_str()),
             }
         }
     }
     #[cfg(not(unix))]
     drop(tokens);
+    store::write_private(&store::identity_path(&cx.vault), &wrapped)?;
+    store::write_private(&store::pubkey_path(&cx.vault), new_pub.as_bytes())?;
     // published at once: what other machines push meanwhile would still be on the old key
     let published = git(&["remote"])?.trim().is_empty()
         || super::sync::sync_one(cx, None, None)
@@ -248,7 +236,7 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
         eprintln!("  - pazz sync                     publish it");
     }
     eprintln!(
-        "  - on each other machine: update pazz, then `pazz sync`, review what it shows, then `pazz sync --trust <commit>` as it says, and `pazz unlock`"
+        "  - on each other machine: update pazz, then `pazz sync --trust` (it shows the change and asks), and `pazz unlock`"
     );
     if !deploys.is_empty() {
         eprintln!(
@@ -261,6 +249,74 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
         "[pazz] git history still holds every earlier version encrypted to the classic key: rotate long-lived secrets, so what a future quantum computer could read there is no longer valid"
     );
     Ok(())
+}
+
+/// A recipients file with its classic keys made post-quantum: the vault's old key becomes `new_pub`,
+/// a deployment's key the one `deploy` gives for its name (or the deployment goes, on `None`), and
+/// other people's classic keys are dropped into `dropped`. Post-quantum lines stay. Refuses a file
+/// that would keep none of the member keys it had: its folder would fall back to the readers above.
+pub(crate) fn convert(
+    folder: &str,
+    text: &str,
+    old_pub: &str,
+    new_pub: &str,
+    deploy: &mut dyn FnMut(&str) -> Result<Option<String>>,
+    dropped: &mut Vec<(String, String)>,
+) -> Result<String> {
+    let (mut had, mut has) = (0, 0);
+    let mut marker: Option<&str> = None;
+    let mut out = String::new();
+    // the same reading as pazz_store_age::parse_recipients: a marker names the next line
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let mark = marker.take();
+        if l.starts_with(DEPLOY_MARK) {
+            marker = Some(l);
+            continue;
+        }
+        let line = if l.starts_with('#') || crypto::is_pq_recipient(l) {
+            if !l.starts_with('#') && mark.is_none() {
+                had += 1;
+                has += 1;
+            }
+            Some(l.to_string())
+        } else if let Some(m) = mark {
+            match deploy(m[DEPLOY_MARK.len()..].trim())? {
+                Some(k) => Some(k),
+                None => {
+                    dropped.push((folder.to_string(), l.to_string()));
+                    continue;
+                }
+            }
+        } else {
+            had += 1;
+            if l == old_pub {
+                has += 1;
+                Some(new_pub.to_string())
+            } else {
+                dropped.push((folder.to_string(), l.to_string()));
+                None
+            }
+        };
+        if let Some(line) = line {
+            if let Some(m) = mark {
+                out += m;
+                out.push('\n');
+            }
+            out += &line;
+            out.push('\n');
+        }
+    }
+    if let Some(m) = marker {
+        out += m;
+        out.push('\n');
+    }
+    if had > 0 && has == 0 {
+        bail!(
+            "only other people's classic keys read {0}: dropping them would hand the folder to the readers above it. Add yours with `pazz init -p /{0} -r KEY` (one of theirs; yours is kept), upgrade, then add their age1pq1… keys",
+            pazz_core::clean(folder)
+        );
+    }
+    Ok(out)
 }
 
 #[cfg(unix)]

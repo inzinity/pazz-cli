@@ -17,12 +17,12 @@ mod names;
 pub use meta::*;
 pub use names::*;
 #[cfg(unix)]
-pub use pazz_store_age::{DEPLOY_MARK, folder_recipients, is_pq, pin_signers};
+pub use pazz_store_age::{DEPLOY_MARK, folder_recipients, pin_signers};
 pub use pazz_store_age::{
     Keys, PROTECTED, RECIPIENTS, SIGNERS, STORE_IDENTITY, STORE_PUBKEY, TRUST_CAP, entry_hash_on_disk, fingerprint,
-    fingerprint_matches, git, git_setup, keep_bytes_exact, own_deploy_lines, own_signer, pending_changes, read_capped,
-    readers_of, reseal_from_disk, set_pin, set_vault_protected, trust_and_reseal, trust_diff, trust_map, vault_lock,
-    write_private,
+    fingerprint_matches, git, git_setup, is_pq, keep_bytes_exact, own_deploy_lines, own_signer, pending_changes,
+    read_capped, readers_of, reseal_from_disk, set_pin, set_vault_protected, trust_and_reseal, trust_diff, trust_map,
+    vault_lock, write_private,
 };
 
 use crate::ctx::Backing;

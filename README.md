@@ -167,7 +167,7 @@ pazz is opinionated. These are the rules it is built to:
 5. **Build on what exists.** The agent's own OS sandbox, the secrets store you already run, plain age and git.
 6. **Your data stays yours.** Plain age files you can decrypt without pazz, or values that never leave your store.
 7. **Least privilege, time-bound.** One project per session, one folder per deployment. Sandbox grants expire after 30 days, signed vault states after 14, deployment tokens after 90; a placeholder is worth something only on requests to its hosts, and a broker's only to the run it was issued to.
-8. **Open, versioned formats.** Vault format 2, store helper protocol v1 and pazz broker protocol v1 are written down in [docs/spec/](docs/spec/README.md), so other tools can read a vault or talk to pazz.
+8. **Open, versioned formats.** Vault format 3, store helper protocol v1 and pazz broker protocol v1 are written down in [docs/spec/](docs/spec/README.md), so other tools can read a vault or talk to pazz.
 
 The core is small and meant to be audited on its own; everything else is a plugin in its own crate:
 

@@ -397,6 +397,7 @@ fn run() -> Result<()> {
         Some(Cmd::Sync {
             all,
             prefer,
+            trust,
             unattended,
         }) => {
             if unattended {
@@ -412,11 +413,11 @@ fn run() -> Result<()> {
                 #[cfg(windows)]
                 autosync::redirect_output()?;
                 eprintln!("[pazz autosync] {}", admin::sync::now_utc());
-                if prefer.is_some() {
-                    anyhow::bail!("--prefer needs you");
+                if prefer.is_some() || trust.is_some() {
+                    anyhow::bail!("--prefer and --trust need you");
                 }
             }
-            sync(selected.as_ref(), all, prefer)
+            sync(selected.as_ref(), all, prefer, trust)
         }
         Some(Cmd::Autosync { cmd }) => match cmd {
             AutosyncCmd::On { every } => autosync::on(every),

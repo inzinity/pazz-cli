@@ -289,7 +289,19 @@ fn audit_protected(cx: &Ctx, r: &Report) {
         }
     }
     // newest change per entry, from one pass over history
-    let log = crate::admin::sync::git_out(cx, &["log", "--format=%x00%ct", "--name-only"]).unwrap_or_default();
+    // a commit that only re-encrypted (new readers, an upgrade) didn't rotate anything
+    let log = crate::admin::sync::git_out(
+        cx,
+        &[
+            "log",
+            "--format=%x00%ct",
+            "--name-only",
+            "-F",
+            "--invert-grep",
+            &format!("--grep={}", store::REENCRYPTED),
+        ],
+    )
+    .unwrap_or_default();
     let mut changed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let mut when = 0;
     for l in log.lines() {

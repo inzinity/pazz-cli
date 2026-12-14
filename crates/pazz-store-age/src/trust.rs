@@ -1,6 +1,5 @@
 //! Who can read and sign a git vault: recipients, signers, the trust pin and the fingerprint.
 use super::*;
-use age::x25519;
 use serde::{Deserialize, Serialize};
 
 const TRUST_NAMES: [&str; 5] = [RECIPIENTS, SIGNERS, ".gitattributes", STORE_PUBKEY, PROTECTED];
@@ -376,13 +375,44 @@ pub fn readers_of(g: &AgeGit, folder: &str) -> Result<(String, usize)> {
     Ok((dir, parse_recipients(&text).0.len()))
 }
 
-#[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
-pub fn recipients_for(g: &AgeGit, path: &str) -> Result<Vec<x25519::Recipient>> {
+pub fn recipients_for(g: &AgeGit, path: &str) -> Result<Vec<crypto::Recipient>> {
     // reading the list first only so an uninitialised store says "run `pazz init`"; nothing uses it
     // before the pin is checked
     let list = recipient_lines(g, path)?;
     check_pin(g)?;
-    list.iter().map(|l| crypto::parse_recipient(l)).collect()
+    list.iter().map(|l| parse_recipient_in(g, l)).collect()
+}
+
+/// Every recipients file, relative to the store root.
+pub fn recipient_files(g: &AgeGit) -> Vec<String> {
+    trust_files(g)
+        .into_keys()
+        .filter(|k| k.rsplit('/').next() == Some(RECIPIENTS))
+        .collect()
+}
+
+/// Format 3: the vault's own key is post-quantum (`.identity.pub`, pinned and signed), so every key
+/// that reads it must be. age never puts both kinds in one file.
+pub fn is_pq(g: &AgeGit) -> bool {
+    fs::read_to_string(store_dir(g).join(STORE_PUBKEY)).is_ok_and(|p| crypto::is_pq_recipient(&p))
+}
+
+/// A recipient of the same kind as the vault's own key.
+pub fn parse_recipient_in(g: &AgeGit, line: &str) -> Result<crypto::Recipient> {
+    let r = crypto::parse_recipient(line)?;
+    match (is_pq(g), r.is_pq()) {
+        (true, false) => bail!(
+            "vault {} uses post-quantum keys and {} is a classic age key; ask for an age1pq1… key (`age-keygen -pq`)",
+            g.name,
+            crypto::short_key(line.trim())
+        ),
+        (false, true) => bail!(
+            "vault {} uses classic keys; run `pazz vault upgrade` before adding the post-quantum key {}",
+            g.name,
+            crypto::short_key(line.trim())
+        ),
+        _ => Ok(r),
+    }
 }
 
 /// Signers fixed by a deployment token. A deployment trusts these, not whatever `.pazz-signers` the

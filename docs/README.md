@@ -42,7 +42,7 @@ The exact rules, formats and protocols, as drafts for review. Index and status: 
 | [Core policy](spec/core-policy.md) | Every decision the core owns, per operation and caller. |
 | [Broker protocol](spec/broker-protocol.md) | pazz broker protocol v1: the broker's wire protocol. |
 | [Plugin protocol](spec/plugin-protocol.md) | Stores, sandboxes, injectors and agents as plugins: traits, store helper protocol v1, failure rules. |
-| [Git vault format](spec/age-git-format.md) | The git vault on disk, exactly (vault format 2). |
+| [Git vault format](spec/age-git-format.md) | The git vault on disk, exactly (vault format 3). |
 
 ## The project
 

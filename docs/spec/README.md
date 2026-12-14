@@ -8,9 +8,9 @@ The normative description of what pazz does: the rules the core enforces, the fo
 | [core-policy.md](core-policy.md) | every decision the core owns, as tables of inputs and outcomes per operation and caller; the known gaps | who may do what |
 | [broker-protocol.md](broker-protocol.md) | pazz broker protocol v1: framing, requests, answers, error codes, placeholders and tunnels, the container relay; the internal unlock agent protocol | talking to pazz from another sandbox or tool |
 | [plugin-protocol.md](plugin-protocol.md) | the seams (store, sandbox, injector, agent): traits, store protocol v1 for helpers, failure rules, trust tiers, conformance items | writing or reviewing a plugin |
-| [age-git-format.md](age-git-format.md) | vault format 2 on disk, exactly: entries, metadata, recipients, signers, manifest, signing key, trust pin, sync, deployments; known weaknesses | reading or verifying a vault without pazz |
+| [age-git-format.md](age-git-format.md) | vault format 3 on disk, exactly: entries, metadata, recipients, signers, manifest, signing key, trust pin, sync, deployments; known weaknesses | reading or verifying a vault without pazz |
 
-Versioned formats and protocols: vault format 2 (`"format": 2` in the manifest), store protocol v1 (`version` in a helper's `hello`), pazz broker protocol v1 (`version` on every request). Each spec says what may change within a version and what needs the next one.
+Versioned formats and protocols: vault format 3 (`"format": 3` in the manifest), store protocol v1 (`version` in a helper's `hello`), pazz broker protocol v1 (`version` on every request). Each spec says what may change within a version and what needs the next one.
 
 ## Specs and code
 

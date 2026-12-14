@@ -120,8 +120,12 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
         None => None,
     };
     let made = (|| -> Result<Zeroizing<String>> {
-        #[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
-        let id = age::x25519::Identity::generate();
+        // age never mixes key kinds in one file: a deployment's key is the vault's kind
+        let id = if store::is_pq(cx.age()?) {
+            crypto::Identity::generate_pq()
+        } else {
+            crypto::Identity::generate_classic()
+        };
         // its own file, if it has one; otherwise a file with just this key, so the folder keeps
         // following its parent's members (see pazz_store_age::recipient_lines)
         let (file, text) = store::folder_recipients(cx.age()?, &folder)?;
@@ -132,27 +136,8 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
         };
         let text = format!("{text}{MARK}{name}\n{}\n", id.to_public());
         store::set_folder_recipients(cx, &folder, &text)?;
-        store::commit(cx, &format!("deploy {name}: may read {folder}"));
-        let signers = std::fs::read_to_string(store::store_dir(cx).join(store::SIGNERS))?
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(String::from)
-            .collect();
-        let m = crate::store::manifest(cx)?;
-        Ok(Zeroizing::new(format!(
-            "{TOKEN_PREFIX}{}",
-            B64.encode(serde_json::to_vec(&Token {
-                name: name.into(),
-                folder: folder.clone(),
-                key: id.to_string().expose_secret().to_string(),
-                signers,
-                floor: m.clock,
-                until: (days > 0).then(|| pazz_core::today() + i64::from(days)),
-                vault: m.vault,
-                requires_expiry: m.expires.is_some(),
-            })?)
-        )))
+        store::commit(cx, &format!("deploy {name}: may read {folder}{}", store::REENCRYPTED));
+        issue(cx, name, &folder, &id, days)
     })();
     let token = match made {
         Ok(t) => t,
@@ -192,6 +177,30 @@ pub fn add(cx: &Ctx, name: &str, path: &str, out: Option<PathBuf>, days: u32) ->
     Ok(())
 }
 
+/// A token for a deployment whose key the vault, as signed now, already lists.
+pub fn issue(cx: &Ctx, name: &str, folder: &str, id: &crypto::Identity, days: u32) -> Result<Zeroizing<String>> {
+    let signers = std::fs::read_to_string(store::store_dir(cx).join(store::SIGNERS))?
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect();
+    let m = crate::store::manifest(cx)?;
+    Ok(Zeroizing::new(format!(
+        "{TOKEN_PREFIX}{}",
+        B64.encode(serde_json::to_vec(&Token {
+            name: name.into(),
+            folder: folder.into(),
+            key: id.to_string().expose_secret().to_string(),
+            signers,
+            floor: m.clock,
+            until: (days > 0).then(|| pazz_core::today() + i64::from(days)),
+            vault: m.vault,
+            requires_expiry: m.expires.is_some(),
+        })?)
+    )))
+}
+
 pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
     let folders: Vec<String> = list(cx)?
         .into_iter()
@@ -221,7 +230,7 @@ pub fn rm(cx: &Ctx, name: &str) -> Result<()> {
         );
         store::set_folder_recipients(cx, folder, &(kept.join("\n") + "\n"))?;
     }
-    store::commit(cx, &format!("deploy {name}: revoked"));
+    store::commit(cx, &format!("deploy {name}: revoked{}", store::REENCRYPTED));
     eprintln!("[pazz] revoked {name}; run `pazz sync`. It could read, so rotate:");
     for s in readable {
         eprintln!("  {}", pazz_core::clean(&s));
@@ -272,8 +281,8 @@ fn machine(allow_expired: bool) -> Result<(Token, Ctx)> {
             .map(|s| crypto::parse_signer(s))
             .collect::<Result<_>>()?,
     );
-    let id = age::x25519::Identity::from_str(&t.key).map_err(|e| anyhow::anyhow!("deployment key: {e}"))?;
-    store::cache_identity(&cx.vault, &id);
+    let id = crypto::Identity::from_str(&t.key).context("deployment key")?;
+    store::cache_identity(&cx.vault, &crypto::VaultKey::new(id));
     check_name(&t.name)?;
     if t.folder.is_empty() {
         bail!("damaged deployment token");

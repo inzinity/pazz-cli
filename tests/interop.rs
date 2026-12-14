@@ -33,9 +33,8 @@ fn entries_are_standard_age_files() {
     }
     let e = Env::ready();
     let key = e.dir("key.txt");
-    // the key comes from the library: age-keygen's default key type changes between releases
-    #[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
-    let id = age::x25519::Identity::generate();
+    // the key comes from the library, so the test needs no age-keygen
+    let id = age::pq::Identity::generate();
     fs::write(&key, id.to_string().expose_secret()).unwrap();
     let public = id.to_public().to_string();
     e.ok(&["init", "-p", "shared", "-r", &public], None);
@@ -63,4 +62,30 @@ fn the_vault_can_be_recovered_without_pazz() {
     let o = Command::new(expect).arg("-c").arg(&script).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
     assert_eq!(age_decrypt(&key, &e.store().join("proj/app/db-url.age")), "recover-me");
+}
+
+#[test]
+fn an_upgraded_vault_can_be_recovered_without_pazz() {
+    let (Some(age), Some(expect)) = (tool("age"), tool("expect")) else {
+        eprintln!("age or expect not installed; skipped");
+        return;
+    };
+    let (e, _bare) = Env::format1();
+    e.unlock();
+    e.ok(
+        &["vault", "upgrade", "--yes", "--out", e.home.to_str().unwrap()],
+        Some(&format!("{PASS}\n{PASS}\n{PASS}\n")),
+    );
+    let key = e.dir("recovered.txt");
+    let script = format!(
+        "spawn {} -d -o {} {}\nexpect -re {{(?i)passphrase}}\nsend \"{PASS}\\r\"\nexpect eof\nlassign [wait] pid spawnid os_error status\nexit $status\n",
+        age.display(),
+        key.display(),
+        e.store().join(".identity.age").display()
+    );
+    let o = Command::new(expect).arg("-c").arg(&script).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+    // the signing seed is an age comment: the age tool reads the file as one post-quantum key
+    assert!(fs::read_to_string(&key).unwrap().contains("# pazz-sign-seed: "));
+    assert_eq!(age_decrypt(&key, &e.store().join("proj/app/db-url.age")), "old-db");
 }

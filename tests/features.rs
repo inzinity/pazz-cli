@@ -1,4 +1,3 @@
-#![expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 //! Onboarding and day-to-day helpers: import, run --only, request, scan, the prompt guard, doctor,
 //! history and restore.
 #![cfg(unix)]
@@ -302,7 +301,7 @@ fn restore_refuses_a_version_the_signers_never_vouched_for() {
     let e = Env::ready();
     e.ok(&["insert", "db-url"], Some("real"));
     // someone commits a planted ciphertext directly, without a signed manifest for it
-    let pubkey: age::x25519::Recipient = fs::read_to_string(e.store().join(".identity.pub"))
+    let pubkey: age::pq::Recipient = fs::read_to_string(e.store().join(".identity.pub"))
         .unwrap()
         .trim()
         .parse()
@@ -771,7 +770,7 @@ fn recognisable_api_keys_get_a_hint_to_tie_them_to_their_host() {
 #[test]
 fn doctor_reports_who_can_read_production_and_values_due_for_rotation() {
     let e = Env::ready();
-    let teammate = age::x25519::Identity::generate().to_public().to_string();
+    let teammate = age::pq::Identity::generate().to_public().to_string();
     // a teammate reads the whole project, prod included
     e.ok(&["init", "-p", "/proj", "-r", &teammate], None);
     let old = [
@@ -794,7 +793,7 @@ fn doctor_reports_who_can_read_production_and_values_due_for_rotation() {
     assert!(doc.contains("proj/app/@prod/stripe-key (prod) unchanged for"), "{doc}");
     assert!(!doc.contains("db-url (prod) unchanged"), "{doc}");
     // its own readers, and a recorded expiry, settle both
-    let ops = age::x25519::Identity::generate().to_public().to_string();
+    let ops = age::pq::Identity::generate().to_public().to_string();
     e.ok(&["init", "-p", "/proj/app/@prod", "-r", &ops], None);
     e.ok(&["--env", "prod", "tag", "stripe-key", "--expires", "2099-01-01"], None);
     let doc = app(&e, &["doctor"], None, &[]).out;

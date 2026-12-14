@@ -24,7 +24,7 @@ native() {
   command -v cargo-deny >/dev/null || { echo "install cargo-deny (brew install cargo-deny)"; exit 1; }
   cargo deny check
   step "$(uname -s): tests"
-  command -v age >/dev/null || echo "note: age not installed; interop tests will skip (brew install age)"
+  command -v age >/dev/null || echo "note: age not installed; interop tests will skip (brew install age; 1.3 or later)"
   cargo test --workspace --locked --features fast-kdf
   # the fast work factor is for tests only: a normal build must still use the full one
   cargo test --locked --bin pazz release_builds_use_the_full_work_factor
@@ -37,7 +37,8 @@ linux() {
   step "Linux ($IMAGE in $(basename "$engine")): format, lint, tests"
   # source is mounted read-only and copied in; registry and build output live in a cached volume
   "$engine" run --rm -v "$ROOT":/src:ro -v pazz-ci-cache:/cache "$IMAGE" bash -euo pipefail -c '
-    apt-get -qq update >/dev/null && apt-get -qq install -y age expect python3 curl >/dev/null
+    apt-get -qq update >/dev/null && apt-get -qq install -y expect python3 curl >/dev/null
+    /src/scripts/install-age.sh
     rustup component add rustfmt clippy >/dev/null 2>&1
     useradd -m -u 1000 ci 2>/dev/null || true
     mkdir -p /cache && chown 1000:1000 /cache

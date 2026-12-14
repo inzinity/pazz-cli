@@ -28,7 +28,7 @@ How pazz is put together, how a secret moves, and where each security decision i
 5. **Build on what exists.** The agent's own OS sandbox (Claude Code's, Codex's), your existing secrets store (HashiCorp Vault, OpenBao, 1Password, Himitsu, or any through a helper), and plain age files in git. Boundaries come from the OS, a container or the broker, not from asking the model to behave.
 6. **Your data stays yours.** The git vault is a repo you own of standard age files, recoverable without pazz (`tests/interop.rs` decrypts it with the reference `age` tool); or the values stay in your store, which pazz reads and writes only through it.
 7. **Least privilege, time-bound.** An agent gets one directory's scope, for its session; a deployment one folder, read-only. Sandbox grants expire (30 days by default), signed vault states expire (14 days by default, renewed by any sync that can sign), placeholders work only at their tagged hosts and only for the run they were issued to, and a session that unlocked the vault locks it again.
-8. **Open, versioned formats and protocols.** [Vault format 2](spec/age-git-format.md), [store helper protocol v1](spec/plugin-protocol.md#13-out-of-process-store-protocol-v1) and [pazz broker protocol v1](spec/broker-protocol.md) are specified, versioned, and refuse a version they don't know.
+8. **Open, versioned formats and protocols.** [Vault format 3](spec/age-git-format.md), [store helper protocol v1](spec/plugin-protocol.md#13-out-of-process-store-protocol-v1) and [pazz broker protocol v1](spec/broker-protocol.md) are specified, versioned, and refuse a version they don't know.
 
 Every limitation is written down ([SECURITY.md](../SECURITY.md#known-limitations)), and where Anthropic and OpenAI document how agents should handle credentials, pazz uses their mechanisms ([below](#best-practice-and-where-it-comes-from)).
 
@@ -177,7 +177,7 @@ This is the default git vault. A backend vault keeps values elsewhere ([Backend 
         └── db-url.age
 ```
 
-- **Confidentiality** comes from age: X25519 recipients, ChaCha20-Poly1305.
+- **Confidentiality** comes from age: hybrid post-quantum recipients (ML-KEM-768 + X25519; X25519 alone in a vault not yet upgraded), ChaCha20-Poly1305.
 - **Integrity** comes from the manifest. It lists the SHA-256 of every entry and its metadata, of every file that decides who can read or sign and of the wrapped key, plus a version clock per device, the vault's id and an expiry, and is signed with a key derived from your age key.
 - **Trust changes are pinned.** Each machine pins a digest of the recipients and signers files and the root `.gitattributes`, `.identity.pub` and `.pazz-protected`. A change from outside stops pazz until you review it with `pazz trust`.
 - **What's visible:** names, directory layout, keywords, descriptions and sizes are plaintext to anyone with the repo. Values are not.
@@ -376,7 +376,7 @@ The same secret changed differently on two machines is reported, never merged si
 | [core-policy.md](spec/core-policy.md) | every decision the core owns, as tables per operation and caller |
 | [broker-protocol.md](spec/broker-protocol.md) | pazz broker protocol v1, the container relay, the unlock agent's socket |
 | [plugin-protocol.md](spec/plugin-protocol.md) | the seams (store, sandbox, injector, agent), their traits, store protocol v1, failure rules, conformance |
-| [age-git-format.md](spec/age-git-format.md) | vault format 2, exactly enough to verify a vault without pazz |
+| [age-git-format.md](spec/age-git-format.md) | vault format 3, exactly enough to verify a vault without pazz |
 
 Which tests check each seam: [tests/CONFORMANCE.md](../tests/CONFORMANCE.md).
 

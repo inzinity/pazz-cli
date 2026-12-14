@@ -1,4 +1,3 @@
-#![expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 mod common;
 use common::*;
 use std::fs;
@@ -566,7 +565,7 @@ fn every_change_is_committed_to_git() {
 #[test]
 fn multiple_recipients_can_all_decrypt() {
     let e = Env::ready();
-    let other = age::x25519::Identity::generate();
+    let other = age::pq::Identity::generate();
     e.ok(&["init", "-p", "/team", "-r", &other.to_public().to_string()], None);
     e.ok(&["insert", "/team/shared"], Some("for-both"));
     let ct = fs::read(e.store().join("team/shared.age")).unwrap();
@@ -579,7 +578,7 @@ fn multiple_recipients_can_all_decrypt() {
 fn changing_recipients_reencrypts_existing_secrets() {
     let e = Env::ready();
     e.ok(&["insert", "/team/old"], Some("legacy"));
-    let other = age::x25519::Identity::generate();
+    let other = age::pq::Identity::generate();
     e.ok(&["init", "-p", "/team", "-r", &other.to_public().to_string()], None);
     let ct = fs::read(e.store().join("team/old.age")).unwrap();
     assert!(age::decrypt(&other, &ct).is_ok());
@@ -873,5 +872,24 @@ fn push_github_reports_a_gh_that_refuses_without_reading_the_value() {
     assert!(
         err.contains("gh could not set DB_URL") && err.contains("0 of 1 set"),
         "{err}"
+    );
+}
+
+#[test]
+fn a_new_vault_uses_post_quantum_keys_only() {
+    let e = Env::ready();
+    assert!(
+        fs::read_to_string(e.store().join(".identity.pub"))
+            .unwrap()
+            .starts_with("age1pq1")
+    );
+    e.ok(&["insert", "x"], Some("v"));
+    let m: serde_json::Value = serde_json::from_slice(&fs::read(e.store().join(".pazz-manifest")).unwrap()).unwrap();
+    assert_eq!(m["format"], 3);
+    #[expect(deprecated, reason = "a key from before vault format 3")]
+    let classic = age::x25519::Identity::generate().to_public().to_string();
+    assert!(
+        e.fail(&["init", "-p", "/team", "-r", &classic], None)
+            .contains("classic age key")
     );
 }

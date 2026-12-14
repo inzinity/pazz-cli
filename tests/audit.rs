@@ -1,4 +1,3 @@
-#![expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 //! Regression tests for security findings.
 mod common;
 use common::*;
@@ -7,7 +6,7 @@ use std::process::{Command, Stdio};
 
 const AGENT: &[(&str, &str)] = &[("CLAUDECODE", "1")];
 
-fn own_pubkey(e: &Env) -> age::x25519::Recipient {
+fn own_pubkey(e: &Env) -> age::pq::Recipient {
     fs::read_to_string(e.store().join(".identity.pub"))
         .unwrap()
         .trim()
@@ -160,7 +159,7 @@ fn resign_never_accepts_a_changed_recipient_list() {
     let e = Env::ready();
     e.ok(&["insert", "db"], Some("v"));
     let f = e.store().join(".age-recipients");
-    let other = age::x25519::Identity::generate().to_public().to_string();
+    let other = age::pq::Identity::generate().to_public().to_string();
     fs::write(&f, fs::read_to_string(&f).unwrap() + &other + "\n").unwrap();
     fs::remove_file(e.store().join(".pazz-manifest")).unwrap();
     let r = pz(&e, &["trust", "resign", "--yes"], None, &[]);
@@ -286,7 +285,7 @@ fn missing_pin_on_a_populated_store_requires_trust() {
 fn symlinked_recipient_files_are_refused() {
     let e = Env::ready();
     let elsewhere = e.home.join("evil-recipients");
-    fs::write(&elsewhere, age::x25519::Identity::generate().to_public().to_string()).unwrap();
+    fs::write(&elsewhere, age::pq::Identity::generate().to_public().to_string()).unwrap();
     fs::create_dir_all(e.store().join("proj/app")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, e.store().join("proj/app/.age-recipients")).unwrap();
     assert!(!pz(&e, &["insert", "x"], Some("v"), &[]).ok);
@@ -711,7 +710,7 @@ fn agents_cannot_copy_or_move_a_sibling_project_through_a_shared_parent() {
 fn removing_a_folder_with_its_own_recipients_keeps_the_vault_usable() {
     let e = Env::ready();
     e.ok(&["insert", "/team/x"], Some("v"));
-    let key = age::x25519::Identity::generate().to_public().to_string();
+    let key = age::pq::Identity::generate().to_public().to_string();
     e.ok(&["init", "-p", "team", "-r", &key], None);
     e.ok(&["rm", "-r", "-f", "/team"], None);
     e.ok(&["insert", "y"], Some("w"));

@@ -5,7 +5,6 @@ use crate::agent;
 use crate::ctx::Ctx;
 use crate::vault::Vault;
 use age::secrecy::SecretString;
-use age::x25519;
 use anyhow::{Context, Result, anyhow, bail};
 use pazz_store_age::{crypto, manifest};
 use std::fs;
@@ -21,9 +20,9 @@ pub use names::*;
 pub use pazz_store_age::{DEPLOY_MARK, folder_recipients, pin_signers};
 pub use pazz_store_age::{
     Keys, PROTECTED, RECIPIENTS, SIGNERS, STORE_IDENTITY, STORE_PUBKEY, TRUST_CAP, entry_hash_on_disk, fingerprint,
-    fingerprint_matches, git, git_setup, keep_bytes_exact, own_deploy_lines, own_signer, pending_changes, read_capped,
-    readers_of, reseal_from_disk, set_pin, set_vault_protected, trust_and_reseal, trust_diff, trust_map, vault_lock,
-    write_private,
+    fingerprint_matches, git, git_setup, is_pq, keep_bytes_exact, own_deploy_lines, own_signer, pending_changes,
+    read_capped, readers_of, reseal_from_disk, set_pin, set_vault_protected, trust_and_reseal, trust_diff, trust_map,
+    vault_lock, write_private,
 };
 
 use crate::ctx::Backing;
@@ -150,11 +149,11 @@ pub fn prompt_passphrase(prompt: &str) -> Result<SecretString> {
     Ok(SecretString::from(p))
 }
 
-pub fn load_identity(v: &Vault) -> Result<x25519::Identity> {
+pub fn load_identity(v: &Vault) -> Result<crypto::VaultKey> {
     let wrapped = fs::read(identity_path(v)).context("no identity; run `pazz init`")?;
     let id = crypto::unwrap_identity(&wrapped, prompt_passphrase(&format!("Passphrase ({}): ", v.name))?)?;
     // the wrapped key came from the remote at clone; a format 1 manifest doesn't sign it
-    if fs::read_to_string(pubkey_path(v)).is_ok_and(|p| p.trim() != id.to_public().to_string()) {
+    if fs::read_to_string(pubkey_path(v)).is_ok_and(|p| p.trim() != id.age.to_public()) {
         bail!(
             "the wrapped key ({}) is not the key of this vault's public key; it was swapped on the remote. Not using it",
             identity_path(v).display()
@@ -163,15 +162,24 @@ pub fn load_identity(v: &Vault) -> Result<x25519::Identity> {
     Ok(id)
 }
 
-static LOCAL_IDENTITY: std::sync::Mutex<Option<(String, x25519::Identity)>> = std::sync::Mutex::new(None);
+static LOCAL_IDENTITY: std::sync::Mutex<Option<(String, crypto::VaultKey)>> = std::sync::Mutex::new(None);
 
 /// Lets `init` use the identity it just created without asking for the passphrase again.
-pub fn cache_identity(v: &Vault, id: &x25519::Identity) {
+pub fn cache_identity(v: &Vault, id: &crypto::VaultKey) {
     *LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = Some((v.name.clone(), id.clone()));
 }
 
+/// Ends the message of a commit that only re-encrypts values, so `pazz doctor` doesn't read it as
+/// a rotation.
+pub const REENCRYPTED: &str = " (re-encrypted, values unchanged)";
+
+/// Drops this process's key, so the next use asks again (after the vault's key changed).
+pub fn forget_identity() {
+    *LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The key for this vault when no agent is running: asks once per process.
-pub fn identity(v: &Vault) -> Result<x25519::Identity> {
+pub fn identity(v: &Vault) -> Result<crypto::VaultKey> {
     // inside a sandbox the running agent refuses us; say so rather than ask for a passphrase
     if let Some(e) = agent::refusal(v) {
         bail!("{e}");
@@ -194,12 +202,12 @@ pub fn decrypt(v: &Vault, ct: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     if let Some((n, id)) = LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         && *n == v.name
     {
-        return crypto::decrypt(id, ct);
+        return crypto::decrypt(&id.age, ct);
     }
     if agent::is_unlocked(v) {
         return agent::decrypt(v, ct);
     }
-    crypto::decrypt(&identity(v)?, ct)
+    crypto::decrypt(&identity(v)?.age, ct)
 }
 
 /// The git vault's key: this process's own, the unlock agent's, or asked for.
@@ -273,7 +281,7 @@ pub fn set_folder_recipients(cx: &Ctx, folder: &str, text: &str) -> Result<()> {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
     {
-        crypto::parse_recipient(l)?;
+        pazz_store_age::parse_recipient_in(g, l)?;
     }
     let secrets = all_secrets(cx, folder)?;
     let plain: Vec<_> = secrets.iter().map(|s| read(cx, s)).collect::<Result<_>>()?;

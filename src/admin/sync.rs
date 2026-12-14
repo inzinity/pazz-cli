@@ -21,7 +21,7 @@ pub fn now_utc() -> String {
 }
 
 /// `cx`: the selected vault, synced alone without `all`.
-pub fn sync(cx: Option<&Ctx>, all: bool, prefer: Option<Side>) -> Result<()> {
+pub fn sync(cx: Option<&Ctx>, all: bool, prefer: Option<Side>, trust: Option<String>) -> Result<()> {
     let env = cx.and_then(|c| c.env.clone());
     let targets = match cx {
         Some(cx) if !all => vec![cx.vault.clone()],
@@ -46,7 +46,7 @@ pub fn sync(cx: Option<&Ctx>, all: bool, prefer: Option<Side>) -> Result<()> {
         if all && git_out(cx, &["remote"]).is_ok_and(|r| r.trim().is_empty()) {
             continue;
         }
-        if let Err(e) = sync_one(cx, prefer) {
+        if let Err(e) = sync_one(cx, prefer, trust.as_deref()) {
             eprintln!("{name}: {e:#}");
             failed.push(name);
         } else if all {
@@ -142,7 +142,20 @@ pub fn restore(cx: &Ctx, name: &str, rev: &str) -> Result<()> {
             pazz_core::clean(rev)
         );
     }
-    let value = store::decrypt(&cx.vault, &ct)?;
+    let value = match store::decrypt(&cx.vault, &ct) {
+        Ok(v) => v,
+        // a version from before `pazz vault upgrade`: only the vault's key at that commit opens it
+        Err(_) if pazz_store_age::crypto::is_classic(&ct) && store::is_pq(cx.age()?) => {
+            let wrapped = git_blob(cx, &format!("{rev}:{}", store::STORE_IDENTITY), store::TRUST_CAP)?
+                .context("that commit has no wrapped key")?;
+            let old = pazz_store_age::crypto::unwrap_identity(
+                &wrapped,
+                store::prompt_passphrase("Passphrase of the vault's key before its upgrade: ")?,
+            )?;
+            pazz_store_age::crypto::decrypt(&old.age, &ct)?
+        }
+        Err(e) => return Err(e),
+    };
     store::write(cx, &p, &value)?;
     store::commit(cx, &format!("restore {p} from {rev}"));
     eprintln!(
@@ -238,7 +251,7 @@ fn settle_rebase(cx: &Ctx, prefer: Option<Side>) -> bool {
     false
 }
 
-pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
+pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: Option<&str>) -> Result<()> {
     if git_out(cx, &["remote"])?.trim().is_empty() {
         bail!("no remote; add one with `pazz git remote add origin <url>`");
     }
@@ -275,12 +288,19 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
                 manifest::merge3_with(&base.entries, &local.entries, &remote.entries, prefer_local).unwrap_or_default()
             }
             None => bail!(
-                "the same secret changed differently on two machines: {}. Nothing was changed. Decide, then run `pazz sync --prefer local` or `--prefer remote`",
+                "the same secret changed differently on two machines: {}. Nothing was changed. Decide, then run `pazz sync --prefer local` or `--prefer remote`{}",
                 conflicts
                     .iter()
                     .map(|p| pazz_core::clean(p))
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                // the remote's side may only be the upgrade re-encrypting them; the local value is
+                // re-encrypted when this machine takes the new key
+                if remote.format == Some(manifest::FORMAT) && !store::is_pq(cx.age()?) {
+                    ". If the other machine only ran `pazz vault upgrade`, it re-encrypted them without changing them: keep yours with `--prefer local`"
+                } else {
+                    ""
+                }
             ),
         },
     };
@@ -289,9 +309,14 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     let before = before.trim();
     // any failure after the pull puts the vault back exactly as it was
     let g = cx.age()?;
+    let trusted = std::cell::Cell::new(false);
     let restore = |why: anyhow::Error| -> anyhow::Error {
         let _ = git_out(cx, &["rebase", "--abort"]);
         let _ = git_out(cx, &["reset", "-q", "--hard", before]);
+        // back to trusting the files as they were before this sync
+        if trusted.get() {
+            let _ = store::set_pin(g);
+        }
         manifest::invalidate(g);
         why
     };
@@ -313,9 +338,37 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     }
     manifest::invalidate(cx.age()?);
     if !store::pin_matches(cx) {
-        return Err(restore(anyhow::anyhow!(
-            "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review with `pazz git log -p @{{u}}`, then `pazz trust` if expected"
-        )));
+        // only the remote state a person reviewed, not whatever was pushed after they looked: the
+        // one fetched above, confirmed as shown, or named by its whole id (a short prefix can be
+        // matched by a commit made to match it)
+        let short = git_out(cx, &["rev-parse", "@{u}"])?.trim().to_string();
+        let show = || {
+            println!("The remote changes who can read or sign vault {}:", cx.vault.name);
+            for l in store::trust_diff(g) {
+                println!("  {l}");
+            }
+        };
+        match trust {
+            Some("") => {
+                show();
+                if !crate::ops::confirm("Take these changes?")? {
+                    return Err(restore(anyhow::anyhow!("not taken. Nothing was changed")));
+                }
+            }
+            Some(c) if c.eq_ignore_ascii_case(&short) => show(),
+            Some(_) => {
+                return Err(restore(anyhow::anyhow!(
+                    "the remote is now at {short}, not the commit you reviewed. Nothing was changed. Review it with `pazz git log -p @{{u}}`, then `pazz sync --trust {short}` if expected"
+                )));
+            }
+            None => {
+                return Err(restore(anyhow::anyhow!(
+                    "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review them with `pazz sync --trust`, which shows them and asks (or `pazz git log -p @{{u}}`, then `pazz sync --trust {short}`)"
+                )));
+            }
+        }
+        store::set_pin(g).map_err(restore)?;
+        trusted.set(true);
     }
     // the pin doesn't cover the wrapped key, and the merge below would sign whatever is on disk:
     // each trust file must be as one side signed it, and absent only if one side signed it absent
@@ -379,11 +432,33 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
             .map_err(restore)?;
         store::commit(cx, "merge vault manifest");
     }
+    if trust.is_some() {
+        super::trust::adopt_key(cx).map_err(restore)?;
+    } else if super::trust::key_changed(cx) {
+        eprintln!(
+            "[pazz] vault {} has a new key from `pazz vault upgrade`; take it with `pazz sync --trust`",
+            cx.vault.name
+        );
+    }
     manifest::ack(cx.age()?, &remote.clock)?;
     git_out(cx, &["push", "-q"])?;
     let now = store::manifest(cx)?;
     manifest::ack(cx.age()?, &now.clock)?;
     report_incoming(cx, &local.entries, &now.entries);
+    // pushed by a machine that hadn't seen `pazz vault upgrade` yet: it re-encrypts them when it
+    // takes the new key
+    if store::is_pq(cx.age()?) {
+        for p in store::disk_entries(cx, "")? {
+            if std::fs::read(store::store_dir(cx).join(format!("{p}.age")))
+                .is_ok_and(|ct| pazz_store_age::crypto::is_classic(&ct))
+            {
+                eprintln!(
+                    "[pazz] {} is still encrypted to the vault's old key, which only the machine that wrote it has: it re-encrypts it at its `pazz sync --trust`",
+                    pazz_core::clean(&p)
+                );
+            }
+        }
+    }
     if let Some(w) = manifest::expiry_warning(cx.age()?, &now) {
         eprintln!("[pazz] {w}");
     }

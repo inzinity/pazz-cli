@@ -279,6 +279,11 @@ pub enum Cmd {
         /// When the same secret changed differently on two machines, keep this side's version
         #[arg(long, value_enum)]
         prefer: Option<Side>,
+        /// Take the remote's changes to who can read or sign the vault, and its new key after `pazz
+        /// vault upgrade`: shown and confirmed, or as they are at COMMIT, the remote commit you
+        /// reviewed (`pazz git log -p @{u}`)
+        #[arg(long, value_name = "COMMIT", num_args = 0..=1, default_missing_value = "", conflicts_with = "all")]
+        trust: Option<String>,
         /// Run by autosync: never ask for anything; stop and log what needs a person
         #[arg(long, hide = true)]
         unattended: bool,
@@ -448,6 +453,7 @@ impl Cmd {
                 VaultCmd::Pin { .. } => "vault pin",
                 VaultCmd::Ls => "vault ls",
                 VaultCmd::Rm { .. } => "vault rm",
+                VaultCmd::Upgrade { .. } => "vault upgrade",
             },
             Cmd::Bind { .. } => "bind",
             Cmd::Unbind { .. } => "unbind",
@@ -501,6 +507,7 @@ impl Cmd {
             Cmd::Cp { .. } => "cp",
             Cmd::Git { .. } => "git",
             Cmd::Sync { prefer: Some(_), .. } => "sync --prefer",
+            Cmd::Sync { trust: Some(_), .. } => "sync --trust",
             Cmd::Sync { .. } => "sync",
             Cmd::Autosync { cmd } => match cmd {
                 AutosyncCmd::On { .. } => "autosync on",
@@ -759,6 +766,21 @@ pub enum VaultCmd {
     Ls,
     /// Forget a vault (its repo and identity files are left in place)
     Rm { name: String },
+    /// Bring a git vault to the current format (format 3: post-quantum keys), re-encrypting every
+    /// entry and replacing every deployment key
+    Upgrade {
+        /// The vault (default: this directory's)
+        name: Option<String>,
+        /// Directory for the deployments' new tokens, one NAME.token each (printed only to a terminal otherwise)
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// The new tokens stop working after this many days (default 90; 0 for never)
+        #[arg(long, default_value_t = 90)]
+        days: u32,
+        /// Upgrade without asking
+        #[arg(short, long)]
+        yes: bool,
+    },
 }
 
 fn parse_interval(s: &str) -> Result<std::time::Duration, String> {

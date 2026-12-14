@@ -1,6 +1,6 @@
 # pazz git vault format (age-git)
 
-Status: normative, implemented. Describes vault format 2 as pazz writes it, and how pazz still reads and upgrades format 1 vaults, trust pins, fingerprints and deploy tokens. Section 16 lists known weaknesses; section 17 the proposals, implemented and open. References name the crate module or function to read (`pazz_store_age::manifest::covers`, `src/admin/sync.rs` `sync_one`).
+Status: normative, implemented. Describes vault format 3 as pazz writes it, format 2 (the same with classic keys), and how pazz still reads and upgrades format 1 and 2 vaults, trust pins, fingerprints and deploy tokens. Section 16 lists known weaknesses; section 17 the proposals, implemented and open. References name the crate module or function to read (`pazz_store_age::manifest::covers`, `src/admin/sync.rs` `sync_one`).
 
 Key words MUST, MUST NOT, SHOULD, MAY are as in RFC 2119. "pazz" means the reference implementation. A **reader** decrypts entries. A **verifier** checks a checkout against signatures, the trust pin and rollback state. A **writer** changes the vault and re-signs it.
 
@@ -62,8 +62,8 @@ Paths are compared byte-for-byte. No Unicode normalisation or case folding is ap
 
 ### 4.1 Vault identity
 
-- One age X25519 identity per vault, shared by every machine that uses the vault. Its string form is the age Bech32 encoding `AGE-SECRET-KEY-1…` in upper case.
-- `.identity.age` is an **armored** age file (`-----BEGIN AGE ENCRYPTED FILE-----`) with exactly one `scrypt` stanza. Its plaintext is the identity string with no trailing newline (`crypto::wrap_identity`). Readers also accept the binary form.
+- One age identity per vault, shared by every machine that uses the vault. In format 3 it is a hybrid post-quantum identity (ML-KEM-768 + X25519, age's `mlkem768x25519` recipient type), string form `AGE-SECRET-KEY-PQ-1…`; in formats 1 and 2 an X25519 identity, `AGE-SECRET-KEY-1…`. Both are age's upper-case Bech32 encoding (`crypto::Identity`). `pazz init` makes format 3 vaults.
+- `.identity.age` is an **armored** age file (`-----BEGIN AGE ENCRYPTED FILE-----`) with exactly one `scrypt` stanza. Its plaintext is an age identity file (`crypto::VaultKey::to_text`): the identity string with no trailing newline, preceded, in a vault upgraded to format 3 (§10.2), by the line `# pazz-sign-seed: ` || b64(32-byte Ed25519 seed) || `\n` (§4.4). The age tool reads it as one identity, since identity files ignore `#` lines. Readers trim each line, ignore empty lines and other `#` lines, and require exactly one identity (`crypto::VaultKey::from_text`). Readers also accept the binary form.
 - Writers MUST use scrypt work factor (log2 N) **18** (`crypto::WORK_FACTOR`). A `fast-kdf` test build uses 10 and prints a warning; such files MUST NOT be produced for real vaults.
 - Readers MUST refuse a work factor above **20** before running scrypt (`crypto::unwrap_identity`). They trim whitespace from the plaintext before parsing it.
 - `.identity.pub` is `identity.to_public()` (`age1…`) with no newline (`src/admin/vaults.rs` `init`).
@@ -76,7 +76,7 @@ UTF-8 text (invalid UTF-8 is an error), at most 1 MiB (`TRUST_CAP`). Parsing (`p
 2. A line starting with `# pazz deploy ` (with the trailing space) is a **deploy marker**; the deployment name is the rest, trimmed. The marker applies to the **next non-empty line**, whatever that line is.
 3. Any other line starting with `#` is a comment.
 4. Any other line is a recipient: a **deploy key** if the previous non-empty line was a marker, a **member key** otherwise.
-5. Every recipient MUST parse as an age X25519 recipient `age1…` (`crypto::parse_recipient`). SSH and plugin recipients are not supported.
+5. Every recipient MUST parse as an age recipient of the vault's kind (`pazz_store_age::parse_recipient_in`): in a format 3 vault, where `.identity.pub` starts with `age1pq1`, a post-quantum recipient `age1pq1…`; otherwise an X25519 recipient `age1…`. age refuses to encrypt one file to both kinds, and a writer refuses the other kind before changing anything (`pazz_store_age::is_pq`). SSH and plugin recipients are not supported.
 
 **Recipient resolution** for entry `P` with directory `D` = dirname(`P`) (`recipient_lines`):
 - Deploy keys come **only** from `D/.age-recipients`.
@@ -98,7 +98,7 @@ seed  = SHA-256( "pazz-sign-v1" || 0x00 || UTF8(identity_string) )   // identity
 sk    = Ed25519 secret key with RFC 8032 seed `seed`
 pub   = sk.verifying_key()                                           // 32 bytes
 ```
-(`crypto::signing_key`). Because every machine shares the identity, a vault normally has exactly one signer.
+(`crypto::signing_key`). If the wrapped key has a `# pazz-sign-seed:` line (§4.1), `seed` is that line's 32 bytes instead, so a vault upgraded to format 3 keeps the signer it had (§10.2). Because every machine shares the identity, a vault normally has exactly one signer.
 
 **Signer string** (`crypto::signer_public`, `crypto::parse_signer`): `"pazzsig1:" || b64(pub)`, 9 + 44 bytes. Parsers trim whitespace and require exactly 32 decoded bytes that decompress to a curve point.
 
@@ -114,9 +114,9 @@ UTF-8, at most 1 MiB, lines trimmed, empty lines and lines starting with `#` ign
 
 ### 5.1 Data
 
-`.pazz-manifest` is a JSON object (`manifest::Manifest`). Format 2:
+`.pazz-manifest` is a JSON object (`manifest::Manifest`). Formats 2 and 3 (format 3 has the same members and marks post-quantum keys, §4.1):
 ```
-{ "format":  2,
+{ "format":  3,
   "vault":   <32 hex chars>,                           // §5.6
   "expires": <time>,                                   // §3, §5.7
   "window":  <days, 1..365>,                           // §5.7
@@ -129,7 +129,7 @@ Format 1 (written by releases before format 2):
 { "clock":   { <device_id>: <u64>, ... },
   "entries": { <entry path>: <entry hash>, ... } }
 ```
-- A manifest without `format` is format 1 and MUST have none of `vault`, `expires`, `window`, `trust`. A manifest with `"format": 2` MUST have all four, with `expires` a valid time, `window` in 1–365 and `vault` 32 ASCII hex digits (pazz writes lowercase; readers accept either case and compare ids exactly). A reader MUST reject a `format` greater than the highest it implements ("made by a newer pazz; upgrade"), and any other combination as malformed (`manifest::check_shape`).
+- A manifest without `format` is format 1 and MUST have none of `vault`, `expires`, `window`, `trust`. A manifest with `"format": 2` or `3` MUST have all four, with `expires` a valid time, `window` in 1–365 and `vault` 32 ASCII hex digits (pazz writes lowercase; readers accept either case and compare ids exactly). A reader MUST reject a `format` greater than the highest it implements ("made by a newer pazz; upgrade"), and any other combination as malformed (`manifest::check_shape`).
 - `device_id`: written by pazz as 16 hex chars, from 8 random bytes stored locally in `device.id` (`manifest::device_id`). Readers accept any string.
 - `entry hash` = `hex(SHA-256(ct)) || hex(SHA-256(meta))`, 128 hex chars (`manifest::entry_hash`). `ct` is the exact bytes of `P.age`. `meta` is the exact bytes of `P.meta`, or the empty string if the file is absent. So an entry without metadata ends in `e3b0c442…b855`.
 - Every `entries` key MUST be a valid entry path (§2.1), otherwise the manifest is rejected.
@@ -182,7 +182,7 @@ Manifests read from git history (the remote, the merge base, a restore) get step
 ### 5.4 Version clock and rollback rule
 
 - `covers(a, b)` ⇔ for every `(d, n)` in `b`: `a.get(d, 0) ≥ n` (`manifest::covers`). `merge(a, b)` = pointwise max (`manifest::merge_clocks`).
-- **Sealing** (`manifest::seal`): a writer increments its own device's counter by 1 (inserting 0 first if absent; a counter at `u64::MAX` fails the seal, never wraps), sets the format 2 fields (§5.6, §5.7), serialises, signs, and only then writes the entry files and the manifest (`manifest::store_sealed`).
+- **Sealing** (`manifest::seal`): a writer increments its own device's counter by 1 (inserting 0 first if absent; a counter at `u64::MAX` fails the seal, never wraps), sets `format` (3 if the vault's key is post-quantum, else 2) and the other fields (§5.6, §5.7), serialises, signs, and only then writes the entry files and the manifest (`manifest::store_sealed`).
 - **Acked clock** (local, §8): the merge of every manifest clock this machine accepted at clone, saw on the remote during sync, or served as a deployment (`manifest::ack`). It only grows.
 - **Rollback rule**: a manifest whose clock does not `cover` the acked clock MUST be rejected (`manifest::check_not_rolled_back`). This applies to the local manifest on every load and to the remote one before sync.
 - **Equal clocks**: two manifests with equal clocks are the same state only if their `entries` are equal too. Equal clocks with different entries (two machines sharing a `device.id`) are concurrent: sync three-way merges them (§10 step 6) and a deployment refresh refuses (§11.3).
@@ -282,7 +282,7 @@ Stored in the pazz config dir (`<config>/pazz`) for the default vault, or `vault
 
 | File | Content |
 |---|---|
-| `identity.age`, `identity.pub` | copies of the store's files, taken at init or clone and never refreshed from the remote |
+| `identity.age`, `identity.pub` | copies of the store's files, taken at init or clone; refreshed from the remote only by `pazz trust` after an upgrade, as §10.2 says |
 | `device.id` | device id (§5.1) |
 | `manifest.acked` | compact JSON clock; grows monotonically (§5.4) |
 | `recipients.pin` | §7.3 |
@@ -312,7 +312,7 @@ A compatible verifier MUST keep equivalents of `manifest.acked`, `recipients.pin
    - else the three-way merge of `B`, `L` and `R` per key: `l == r` gives `l`; `l == b` gives `r`; `r == b` gives `l`; anything else is a conflict. Absent counts as a value, so deletion is a change (`manifest::merge3_with`).
    - Conflicts abort with nothing changed, unless `--prefer local|remote` (human only) picks a side for them.
 7. Record `HEAD`. `git rebase @{u}`, with `-X theirs`/`-X ours` under `--prefer`, plus resolution of edit/delete conflicts (`settle_rebase`). On failure, `rebase --abort` and `reset --hard` to the recorded `HEAD`.
-8. **Trust-change stop**: if the pin no longer matches the rebased tree, restore and abort. Then the signed-trust check of §5.6: a trust file neither side signed restores and aborts.
+8. **Trust-change stop**: if the pin no longer matches the rebased tree, restore and abort; with `--trust`, print the change and, after a person confirms it (or when `COMMIT` is the full id of `@{u}`), re-pin instead. Then the signed-trust check of §5.6: a trust file neither side signed restores and aborts.
 9. Hash every on-disk entry. If the result is not exactly `expected`, restore and abort.
 10. Load the on-disk manifest per §5.3. Keep it if it loads, its entries equal `expected`, its clock covers `merge(L.clock, R.clock)`, and it doesn't need renewal or the unlock agent isn't running (§5.7). This fast-forward case needs no key. Otherwise seal `{clock: merge(L,R), entries: expected, vault: R.vault or L.vault, window: §5.7}` (which increments this device and sets the format 2 fields) and commit; a failed seal restores.
 11. Ack `R.clock`, push, then ack the clock of the manifest now on disk. Report entries added, changed or removed by other machines (names only), and warn if under 3 days are left.
@@ -323,13 +323,31 @@ The working tree changes only at step 7. Steps 8–10 undo it on any failure.
 
 `pazz history <name> --restore <rev>` (`src/admin/sync.rs` `restore`). `rev` MUST NOT start with `-` or contain `:`. The `.age` and `.meta` blobs at `rev` are size-checked with `git cat-file -s` against the caps of §12 before reading. A past version is accepted only if the manifest at `rev`, verified with the **current** signers (`manifest_at`), maps `P` to `hash(ct@rev, meta@rev)`. The value is then written as a new version: encrypted to the current recipients, with the entry's current metadata, and sealed with a new clock.
 
+### 10.2 Upgrading to format 3
+
+`pazz vault upgrade [NAME] [--out DIR] [--days N] [-y]` (`src/admin/upgrade.rs`), human only. A format 3 vault reports there is nothing to do; a later format would add its own step here. On a format 1 or 2 vault, under the vault lock, with the pin matching and the manifest verified and nothing uncommitted:
+1. Lock the unlock agent and ask for the passphrase; refuse a key whose public key isn't `.identity.pub`.
+2. Make a new post-quantum identity that keeps the old signing seed (`crypto::VaultKey::upgrade`, §4.4).
+3. Plan every recipients file: the vault's old recipient becomes the new one; every deploy key (§4.2, same marker rule) becomes a new post-quantum key; any other member key (classic, another person's) is dropped and listed. A file that had member keys and would keep none is refused, since its folder would fall back to the readers above it.
+4. List deployments and dropped keys, confirm, and ask for the new passphrase twice (it may be the same).
+5. Refuse unless the checkout is at its upstream after a fetch (when it has a remote), so no machine's pushed value is left on the old key. Decrypt every entry with the old key, then write the recipients files, `.identity.age` and `.identity.pub`, re-pin and re-seal (now format 3), and write every entry again: encrypted to the new keys, metadata unchanged. Any failure resets the checkout to `HEAD`. Commit, then write the local copies (§8).
+6. Before step 5 changes anything, create every `--out` token file; issue a `pazzdeploy2_` token (§11.2) per deployment before the commit (a failure resets as above) and write them after it, to `DIR/<name>.token` or a terminal, each with `until` from `--days` (default 90, 0 for none): the vault doesn't record the old tokens' `until`.
+
+**Other machines** keep the old local copies. Their next sync stops at the trust-change check (§10 step 8). `pazz sync --trust [COMMIT]` (human only) shows the change of the `@{u}` it just fetched and, once the person confirms it, or when `COMMIT` is the full id of that `@{u}` (a prefix could be matched by a commit made to match it), re-pins it there and goes on with the sync, so values written there and not yet pushed are merged and signed as usual; a later failure restores the checkout and re-pins it. Before pushing (or, after a manual `pazz git pull`, at `pazz trust`), if `.identity.pub` differs from the local copy and the manifest loads (signature by a **pinned** signer, rollback, vault id, and the trust map equal to disk, which includes `.identity.age`), it copies `.identity.age` and `.identity.pub` into local state and locks the unlock agent (`src/admin/trust.rs` `adopt_key`). First, while this machine still holds the old key, it reads every signed entry whose age header has an `X25519` stanza (`crypto::is_classic`): values written there before it saw the upgrade. Recipients files changed there before it saw the upgrade are converted as step 3 converts them (a deployment added there is dropped and named, since its token can't change). It re-encrypts the values with the new key and commits. A key that changed but that the manifest doesn't vouch for is refused with the reason. `history --restore` of a version from before the upgrade asks for the passphrase of the wrapped key at that commit (§10.1). The unchanged signer is what lets the new manifest verify there.
+
+7. Sync (§10) at once, so other machines' writes on the old key have no time to arrive. Sync warns about any entry of a format 3 vault whose header has an `X25519` stanza: the machine that wrote it re-encrypts it when it takes the new key.
+
+Commits that only re-encrypt (the upgrade, `init -p`, `deploy add`/`rm`) end their message with ` (re-encrypted, values unchanged)`; `pazz doctor` skips them when it dates a value's last rotation.
+
+The upgrade does not reach git history: earlier commits hold every earlier ciphertext, encrypted to classic keys (W20).
+
 ## 11. Deployments
 
 ### 11.1 Grant
 
 `pazz deploy add <name> --path <folder>` (`src/deploy.rs` `add`):
 1. Refuse the store root, and a name already listed anywhere in the vault.
-2. Generate a fresh X25519 identity.
+2. Generate a fresh identity of the vault's kind (§4.2): post-quantum in format 3, X25519 otherwise.
 3. Append `# pazz deploy <name>\n<age1…>\n` to the folder's **own** `.age-recipients` (trailing whitespace of the existing text trimmed first). If the folder has no file of its own, create one containing only those two lines, so members still come from the parent.
 4. Write the file, re-pin and re-seal, re-encrypt every entry under the folder (`set_folder_recipients`), and commit.
 5. Issue the token (§11.2), with `floor`, `vault` and `requires_expiry` from the manifest just sealed.
@@ -344,7 +362,7 @@ token = "pazzdeploy2_" || b64url( JSON )        (compact serde_json::to_vec)
         | "pazzdeploy1_" || b64url( JSON )        (earlier releases)
 JSON  = { "name":    string,                    // deployment name
           "folder":  string,                    // entry-path folder, non-empty, valid per §2.1
-          "key":     "AGE-SECRET-KEY-1...",     // the deployment's age identity
+          "key":     "AGE-SECRET-KEY-PQ-1...",  // the deployment's age identity (AGE-SECRET-KEY-1... in formats 1 and 2)
           "signers": [ "pazzsig1:..." , ... ],  // root .pazz-signers lines at creation (comments/blank removed)
           "floor":   { device_id: u64, ... },   // manifest clock at creation (required)
           "until":   day | null,                // last valid day, inclusive; null = never expires (--days 0; default 90 days)
@@ -384,7 +402,7 @@ Deployments are read-only and hold no signing key.
 
 ## 13. Versioning
 
-Format 1 has no version field. Format 2 adds `"format": 2` (§5.1); readers reject a later format. Other version markers: the domain strings `pazz-manifest-v1\0` and `pazz-sign-v1\0`, the prefixes `pazzsig1:`, `pazzdeploy1_` and `pazzdeploy2_`, the trust digest domain `pazz-trust-v2\0`, the vault id domain `pazz-vault-id\0`, and the file names.
+Format 1 has no version field. Format 2 adds `"format": 2` (§5.1); readers reject a later format. Format 3 (`"format": 3`) changes no member: it marks a vault whose keys are post-quantum (§4.1), so a release that knows only format 2 refuses it ("made by a newer pazz; upgrade pazz") instead of failing on a key it can't parse. The domain stays `pazz-manifest-v1\0`: such a release can't read the vault anyway, and the signer is unchanged (§10.2). Other version markers: the domain strings `pazz-manifest-v1\0` and `pazz-sign-v1\0`, the prefixes `pazzsig1:`, `pazzdeploy1_` and `pazzdeploy2_`, the trust digest domain `pazz-trust-v2\0`, the vault id domain `pazz-vault-id\0`, and the file names.
 
 **Format 2 keeps the manifest domain `pazz-manifest-v1\0`.** Its fields are additive, so a reader on the previous release still verifies, reads and syncs a format 2 vault and simply doesn't enforce the new fields. The cost is that such a release, when it seals, writes format 1 again (serde drops the members it doesn't know). That downgrade is not exploitable by the remote, since it needs the signing key and must cover the acked clock; it is handled as:
 - developer machines on format 2 accept it and renew it to format 2 at their next sync that can sign (§5.7);
@@ -409,7 +427,7 @@ A **reader** additionally needs only age and the identity.
 
 ## 15. History
 
-Format 1 shipped in releases before vault format 2. Format 2 added `format`, `vault`, `expires`, `window` and `trust` (§5.1), the v2 trust digest (§7.2) and `pazzdeploy2_` tokens (§11.2); §17 lists the proposals behind them.
+Format 1 shipped in releases before vault format 2. Format 2 added `format`, `vault`, `expires`, `window` and `trust` (§5.1), the v2 trust digest (§7.2) and `pazzdeploy2_` tokens (§11.2); §17 lists the proposals behind them. Format 3 moved every key to age's hybrid post-quantum type (§4.1, §10.2), against harvest-now-decrypt-later; signatures stay Ed25519.
 
 ## 16. Weaknesses and ambiguities
 
@@ -456,6 +474,8 @@ Severity is a rough guide: **H** = an attacker with push access can affect confi
 **W18 (L). Sync's signed-trust check saw only files on disk.** *Fixed*: a signed trust file missing after the rebase must be signed absent by one side (§5.6). It refused a trust file whose hash neither side signed, but not a signed trust file that the rebase deleted. Pinned files are covered by the pin check; `.identity.age` is not. A remote that deletes `.identity.age` makes the on-disk manifest fail its trust check, so sync re-seals (§10 step 10) and signs the deletion whenever it can sign. Effect: new clones fail ("remote store has no identity"); existing machines keep their local copy.
 
 **W19 (L). Refresh moved to a tree it hadn't checked.** *Fixed*: after `reset --hard` and before any request sees it, the checkout must load and be consistent with its manifest, or the refresh resets back (§11.3). `refresh_checkout` verified only the fetched manifest before `reset --hard`. If the fetched tree doesn't match it (tampered entries or trust files), the next answer's checks refuse every request until a later refresh reaches a good state, instead of the sidecar staying on the last good checkout. Fails closed (DoS only).
+
+**W20 (M). Upgrading leaves history classic.** Every ciphertext committed before `pazz vault upgrade`, and every deployment token issued before it, stays readable by whoever breaks X25519, given a copy of the repo (or the token). Only values changed after the upgrade are protected. Rotate long-lived secrets after upgrading; rewriting history would not reach existing clones. The manifest is still signed with Ed25519 (forgery, not disclosure, if it falls).
 
 ## 17. Proposed changes
 

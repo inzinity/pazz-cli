@@ -171,7 +171,7 @@ pazz log                    # what agent sessions and containers asked for and c
 
 ## Syncing
 
-`pazz sync` (or `--all`) pulls and pushes a git vault. Before anything touches your working tree it verifies the remote's signed manifest, refuses an older state than this machine has seen, works out the exact three-way merge result and resets if the files don't match. Conflicting changes stop it until you choose `--prefer local|remote`; a change to who can read or sign stops it until you review it with `pazz trust`. `pazz autosync on --every 15` runs it in the background (launchd, a systemd timer or Windows Task Scheduler) and stops at anything that needs you. Vaults in another store (HashiCorp Vault, Himitsu, a helper) have nothing to sync: the store is the source, so `sync --all` and autosync pass them by. The algorithm: [architecture.md](architecture.md#sync), and §10 of [spec/age-git-format.md](spec/age-git-format.md).
+`pazz sync` (or `--all`) pulls and pushes a git vault. Before anything touches your working tree it verifies the remote's signed manifest, refuses an older state than this machine has seen, works out the exact three-way merge result and resets if the files don't match. Conflicting changes stop it until you choose `--prefer local|remote`; a change to who can read or sign stops it until you take it with `pazz sync --trust`, which shows the change and asks; it pins exactly the remote state it showed. Scripts, or anyone who reviewed with `pazz git log -p @{u}`, pass that commit's full id: `--trust COMMIT`. `pazz autosync on --every 15` runs it in the background (launchd, a systemd timer or Windows Task Scheduler) and stops at anything that needs you. Vaults in another store (HashiCorp Vault, Himitsu, a helper) have nothing to sync: the store is the source, so `sync --all` and autosync pass them by. The algorithm: [architecture.md](architecture.md#sync), and §10 of [spec/age-git-format.md](spec/age-git-format.md).
 
 ## Recovery without pazz
 
@@ -183,7 +183,20 @@ age -d -i key.txt ~/.pazz-store/Projects/myapp/db-url.age
 rm key.txt
 ```
 
-`tests/interop.rs` checks this exact path on every CI run.
+`tests/interop.rs` checks this exact path on every CI run, for a new vault and an upgraded one (age 1.3 or later reads post-quantum keys; the upgraded key file's `# pazz-sign-seed` line is a comment to age).
+
+## Upgrading a vault
+
+A vault made before format 3 uses classic X25519 keys. `pazz vault upgrade` moves it to post-quantum ones (ML-KEM-768 + X25519):
+
+1. Update pazz on every machine and deployment sidecar first: an older pazz refuses a format 3 vault. Then run `pazz sync` on each machine, so none holds changes it hasn't pushed: those conflict with the upgrade's re-encryption (keep them with `--prefer local`).
+2. On one machine: `pazz vault upgrade --out ~/tokens`. It asks for the passphrase, then a new one (keeping the same one is simplest: restoring a version from before the upgrade asks for the old one, and nothing else can open those versions), re-encrypts every value and gives each deployment a new key; its new token is written to `~/tokens/NAME.token`. New tokens expire after 90 days, whatever the old ones did (the vault doesn't record that): give `--days 0` to keep a deployment that should never expire running, or another number. Other people's classic keys are dropped (it lists them): add their `age1pq1…` keys back with `pazz init -p FOLDER -r KEY`.
+3. `pazz unlock`. The upgrade publishes itself (it syncs); if that failed, `pazz sync`.
+4. On each other machine: `pazz sync --trust` shows the trust change, asks, then takes it and the vault's new key (asking for the new passphrase), and re-encrypts any value that machine wrote before it saw the upgrade. Then `pazz unlock`.
+5. Replace each deployment's token.
+6. Rotate long-lived secrets. Git history still holds every earlier value encrypted to the classic key, and the upgrade can't change that.
+
+Running it again on a current vault does nothing.
 
 ## Commands
 
@@ -210,11 +223,12 @@ rm key.txt
 | `history NAME [--restore COMMIT]`, `log [-n N]` | versions of a secret, or put back a signed earlier one; agent and container activity |
 | `doctor` | check the vault, this directory and the agents' setup; for protected environments, who besides their own readers can decrypt them and which values are due for rotation |
 | `--env ENV` (any command), `env set/unset/ls/protect/unprotect [--team]` | environments; `--team` changes the vault's own protected list |
-| `git …`, `sync [--all] [--prefer local\|remote]` | git in the vault; verified sync |
+| `git …`, `sync [--all] [--prefer local\|remote] [--trust [COMMIT]]` | git in the vault; verified sync; `--trust` shows a change to who can read or sign and asks (or takes it as it is at that remote commit) |
 | `autosync on [--every MIN]`, `autosync off`, `autosync status` | sync every git vault in the background |
 | `trust fingerprint`, `init --remote URL --fingerprint CODE` | compare who can read and sign a vault between machines |
 | `trust [-y]`, `trust resign [-y]`, `trust verify`, `trust window [DAYS]` | review trust changes (and sign them); re-sign after review; check integrity; how long each signed state stays valid for deployments (default 14 days) |
 | `vault add NAME [--path P]`, `vault ls`, `vault rm NAME` | register git vaults |
+| `vault upgrade [NAME] [--out DIR] [--days N] [-y]` | bring a git vault to the current format: post-quantum keys for a vault made before format 3; prints new deployment tokens ([upgrading](#upgrading-a-vault)) |
 | `vault add NAME --backend vault\|HELPER [--backend-arg ARG…]` | a vault in HashiCorp Vault, OpenBao or another store ([backends](backends.md)); a helper is pinned by its sha256 |
 | `vault pin NAME` | trust a changed backend helper after reviewing it (an upgrade); `--pass-env VAR` lets it read another variable |
 | `bind VAULT [PATH]`, `unbind [PATH]`, `scope set/unset/ls`, `which [--scope]` | bindings and scope names |

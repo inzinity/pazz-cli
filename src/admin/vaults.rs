@@ -185,6 +185,10 @@ pub fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 }
             }
         }
+        VaultCmd::Upgrade { name, out, days, yes } => {
+            let cx = &Ctx::new(vault::resolve(name.as_deref(), true)?, None);
+            super::upgrade::upgrade(cx, out, days, yes)?;
+        }
         VaultCmd::Rm { name } => {
             let mut cfg = vault::load()?;
             if cfg.vaults.remove(&name).is_none() {
@@ -294,9 +298,10 @@ pub fn init(
         store::check_pin(cx)?;
         // always keep our own key so re-encrypting can't lock us out
         let own = std::fs::read_to_string(store::pubkey_path(&cx.vault)).context("no identity; run `pazz init`")?;
-        let mut all = vec![crypto::parse_recipient(&own)?.to_string()];
+        let g = cx.age()?;
+        let mut all = vec![pazz_store_age::parse_recipient_in(g, &own)?.to_string()];
         for r in &recipients {
-            let r = crypto::parse_recipient(r)?.to_string();
+            let r = pazz_store_age::parse_recipient_in(g, r)?.to_string();
             if !all.contains(&r) {
                 all.push(r);
             }
@@ -307,7 +312,7 @@ pub fn init(
             &sub,
             &(all.join("\n") + "\n" + &store::own_deploy_lines(cx.age()?, &sub)),
         )?;
-        store::commit(cx, &format!("set recipients for {sub}"));
+        store::commit(cx, &format!("set recipients for {sub}{}", store::REENCRYPTED));
         return Ok(());
     }
 
@@ -316,25 +321,20 @@ pub fn init(
         bail!("identity already exists at {}", idp.display());
     }
     for r in &recipients {
-        crypto::parse_recipient(r)?;
+        if !crypto::parse_recipient(r)?.is_pq() {
+            bail!(
+                "new vaults use post-quantum keys and {} is a classic age key; ask for an age1pq1… key (`age-keygen -pq`)",
+                crypto::short_key(r)
+            );
+        }
     }
-    #[expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
-    let id = age::x25519::Identity::generate();
-    let pass = store::prompt_passphrase("New passphrase: ")?;
-    if pass.expose_secret().chars().count() < 12 {
-        eprintln!(
-            "warning: the wrapped key is stored in your repo, so a short passphrase can be brute-forced offline; use 12+ characters"
-        );
-    }
-    if store::prompt_passphrase("Repeat passphrase: ")?.expose_secret() != pass.expose_secret() {
-        bail!("passphrases differ");
-    }
-    let wrapped = crypto::wrap_identity(&id, pass)?;
+    let id = crypto::VaultKey::new(crypto::Identity::generate_pq());
+    let wrapped = crypto::wrap_identity(&id, new_passphrase("New passphrase: ")?)?;
     vault::create_private_dir(idp.parent().unwrap())?;
     store::write_private(&idp, &wrapped)?;
     vault::create_private_dir(&dir)?;
     store::write_private(&dir.join(store::STORE_IDENTITY), &wrapped)?;
-    let public = id.to_public().to_string();
+    let public = id.age.to_public();
     store::write_private(&dir.join(store::STORE_PUBKEY), public.as_bytes())?;
     store::write_private(&store::pubkey_path(&cx.vault), public.as_bytes())?;
     let mut recips = vec![public];
@@ -372,6 +372,19 @@ pub fn init(
     }
     eprintln!("store ready at {}", dir.display());
     Ok(())
+}
+
+pub fn new_passphrase(prompt: &str) -> Result<age::secrecy::SecretString> {
+    let pass = store::prompt_passphrase(prompt)?;
+    if pass.expose_secret().chars().count() < 12 {
+        eprintln!(
+            "warning: the wrapped key is stored in your repo, so a short passphrase can be brute-forced offline; use 12+ characters"
+        );
+    }
+    if store::prompt_passphrase("Repeat passphrase: ")?.expose_secret() != pass.expose_secret() {
+        bail!("passphrases differ");
+    }
+    Ok(pass)
 }
 
 #[cfg(test)]

@@ -279,6 +279,10 @@ pub enum Cmd {
         /// When the same secret changed differently on two machines, keep this side's version
         #[arg(long, value_enum)]
         prefer: Option<Side>,
+        /// Take the remote's changes to who can read or sign the vault, after showing them (review
+        /// them first with `pazz git log -p @{u}`), and the vault's new key after `pazz vault upgrade`
+        #[arg(long, conflicts_with = "all")]
+        trust: bool,
         /// Run by autosync: never ask for anything; stop and log what needs a person
         #[arg(long, hide = true)]
         unattended: bool,
@@ -502,6 +506,7 @@ impl Cmd {
             Cmd::Cp { .. } => "cp",
             Cmd::Git { .. } => "git",
             Cmd::Sync { prefer: Some(_), .. } => "sync --prefer",
+            Cmd::Sync { trust: true, .. } => "sync --trust",
             Cmd::Sync { .. } => "sync",
             Cmd::Autosync { cmd } => match cmd {
                 AutosyncCmd::On { .. } => "autosync on",

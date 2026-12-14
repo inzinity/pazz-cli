@@ -167,6 +167,7 @@ pub const COMMANDS: &[Command] = &[
     human("trust resign"),
     human("trust window"),
     human("sync --prefer"),
+    human("sync --trust"),
     human("history --restore"),
     human("push github"),
     human("scan"),

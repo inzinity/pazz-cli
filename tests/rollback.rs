@@ -844,6 +844,9 @@ fn an_upgrade_drops_other_peoples_classic_keys_and_a_post_quantum_vault_takes_no
     );
     a.ok(&["init", "-p", "/team", "-r", &classic], None);
     a.ok(&["--env", "none", "insert", "/team/x"], Some("v"));
+    // an upgrade waits for what this machine hasn't pushed
+    assert!(upgrade(&a, &[]).err.contains("pazz sync"));
+    a.ok(&["sync"], None);
     let r = upgrade(&a, &["--out", a.home.to_str().unwrap()]);
     assert!(
         r.ok && r.out.contains("lose access") && r.out.contains(&classic[..20]),
@@ -877,6 +880,55 @@ fn a_failed_upgrade_leaves_the_vault_as_it_was() {
     );
     assert!(!r.ok && r.err.contains("differ"), "{}", r.err);
     assert_eq!(fs::read_to_string(a.store().join(".identity.pub")).unwrap(), before);
+    a.unlock();
+    assert_eq!(a.ok(&["show", "db-url"], None), "old-db");
+}
+
+#[test]
+fn a_value_another_machine_wrote_before_it_saw_the_upgrade_is_re_encrypted_when_it_takes_the_new_key() {
+    let (a, bare) = Env::format1();
+    let b = machine_b(&bare);
+    // b writes while a upgrades; b hasn't pushed yet
+    b.ok(&["--env", "none", "insert", "/from-b"], Some("B"));
+    a.unlock();
+    assert!(upgrade(&a, &["--out", a.home.to_str().unwrap()]).ok);
+    a.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
+    a.ok(&["sync"], None);
+
+    assert!(b.fail(&["sync"], None).contains("pazz sync --trust"));
+    // b is still unlocked with the old key: it reads its own value with it, then asks for the new one
+    let r = b.run(&b.dir("proj/app"), &["sync", "--trust"], Some(&format!("{NEW_PASS}\n")));
+    assert!(r.ok && r.err.contains("re-encrypting"), "{} {}", r.out, r.err);
+    b.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
+    assert_eq!(b.ok(&["show", "/from-b"], None), "B");
+    b.ok(&["sync"], None);
+    a.ok(&["sync"], None);
+    assert_eq!(a.ok(&["show", "/from-b"], None), "B");
+}
+
+#[test]
+fn a_version_from_before_the_upgrade_is_restored_with_the_old_passphrase() {
+    let (a, _bare) = Env::format1();
+    a.unlock();
+    let before = a.ok(&["git", "rev-parse", "HEAD"], None);
+    assert!(upgrade(&a, &["--out", a.home.to_str().unwrap()]).ok);
+    a.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
+    a.ok(&["--env", "none", "insert", "-f", "db-url"], Some("rotated"));
+    a.ok(
+        &["history", "db-url", "--restore", before.trim()],
+        Some(&format!("{PASS}\n")),
+    );
+    assert_eq!(a.ok(&["show", "db-url"], None), "old-db");
+}
+
+#[test]
+fn an_upgrade_that_cannot_write_its_tokens_changes_nothing() {
+    let (a, _bare) = Env::format1();
+    a.unlock();
+    let pubkey = fs::read_to_string(a.store().join(".identity.pub")).unwrap();
+    let r = upgrade(&a, &["--out", a.dir("missing").to_str().unwrap()]);
+    assert!(!r.ok && r.err.contains("can't create"), "{}", r.err);
+    assert_eq!(fs::read_to_string(a.store().join(".identity.pub")).unwrap(), pubkey);
     a.unlock();
     assert_eq!(a.ok(&["show", "db-url"], None), "old-db");
 }

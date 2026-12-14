@@ -169,6 +169,11 @@ pub fn cache_identity(v: &Vault, id: &crypto::VaultKey) {
     *LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = Some((v.name.clone(), id.clone()));
 }
 
+/// Drops this process's key, so the next use asks again (after the vault's key changed).
+pub fn forget_identity() {
+    *LOCAL_IDENTITY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The key for this vault when no agent is running: asks once per process.
 pub fn identity(v: &Vault) -> Result<crypto::VaultKey> {
     // inside a sandbox the running agent refuses us; say so rather than ask for a passphrase

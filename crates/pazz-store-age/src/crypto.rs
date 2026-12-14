@@ -108,10 +108,23 @@ pub fn parse_recipient(s: &str) -> Result<Recipient> {
 
 /// Post-quantum recipients are about 2000 characters: enough of one to tell keys apart.
 pub fn short_key(s: &str) -> String {
-    match s.char_indices().nth(40) {
-        Some(_) => format!("{}…{}", &s[..24], &s[s.len() - 8..]),
-        None => s.to_string(),
+    let n = s.chars().count();
+    if n <= 40 {
+        return s.to_string();
     }
+    let head: String = s.chars().take(24).collect();
+    let tail: String = s.chars().skip(n - 8).collect();
+    format!("{head}…{tail}")
+}
+
+/// Encrypted to classic X25519 keys: an entry written before `pazz vault upgrade`. Read from the
+/// age header alone, so it needs no key.
+pub fn is_classic(ciphertext: &[u8]) -> bool {
+    let mut raw = Vec::new();
+    let _ = ArmoredReader::new(ciphertext).take(64 << 10).read_to_end(&mut raw);
+    raw.split(|b| *b == b'\n')
+        .take_while(|l| !l.starts_with(b"---"))
+        .any(|l| l.starts_with(b"-> X25519 "))
 }
 
 pub fn encrypt(recipients: &[Recipient], plaintext: &[u8]) -> Result<Vec<u8>> {
@@ -404,6 +417,21 @@ mod tests {
         assert!(VaultKey::from_text(&format!("{}\n{}", *a, *a)).is_err());
         assert!(VaultKey::from_text("# pazz-sign-seed: AAAA\n").is_err());
         assert!(VaultKey::from_text(&format!("# pazz-sign-seed: AAAA\n{}", *a)).is_err());
+    }
+
+    #[test]
+    fn short_keys_are_cut_on_characters() {
+        assert_eq!(short_key("age1abc"), "age1abc");
+        let k = "é".repeat(50);
+        assert_eq!(short_key(&k).chars().count(), 33);
+    }
+
+    #[test]
+    fn classic_ciphertext_is_told_from_its_header() {
+        let c = VaultKey::new(Identity::generate_classic());
+        let p = pq();
+        assert!(is_classic(&encrypt(&[recipient(&c)], b"x").unwrap()));
+        assert!(!is_classic(&encrypt(&[recipient(&p)], b"x").unwrap()));
     }
 
     #[test]

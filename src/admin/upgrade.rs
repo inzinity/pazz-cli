@@ -39,6 +39,17 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
             cx.vault.name
         );
     }
+    // values another machine pushed but this one hasn't pulled would stay on the old key
+    let git = |args: &[&str]| super::sync::git_out(cx, args);
+    if !git(&["remote"])?.trim().is_empty() {
+        git(&["fetch", "-q"])?;
+        if git(&["rev-parse", "--verify", "-q", "@{u}"]).is_ok_and(|u| Some(u) != git(&["rev-parse", "HEAD"]).ok()) {
+            bail!(
+                "vault {} is not in step with its remote; run `pazz sync` first, so every machine's values are upgraded",
+                cx.vault.name
+            );
+        }
+    }
     let dir = store::store_dir(cx);
     let old_pub = std::fs::read_to_string(dir.join(store::STORE_PUBKEY))?
         .trim()
@@ -103,19 +114,8 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
         if cfg!(windows) {
             bail!("this vault has deployments, which pazz issues tokens for on macOS and Linux only; upgrade it there");
         }
-        match &out {
-            Some(o) => {
-                for (name, _, _) in &deploys {
-                    let f = o.join(format!("{name}.token"));
-                    if f.exists() {
-                        bail!("{} exists; give --out an empty directory", f.display());
-                    }
-                }
-            }
-            None if !std::io::stdout().is_terminal() => {
-                bail!("give --out <dir> for the deployments' new tokens (they are printed only to a terminal)")
-            }
-            None => {}
+        if out.is_none() && !std::io::stdout().is_terminal() {
+            bail!("give --out <dir> for the deployments' new tokens (they are printed only to a terminal)");
         }
     }
     println!(
@@ -157,7 +157,26 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
 
     let secrets = store::all_secrets(cx, "")?;
     let plain: Vec<_> = secrets.iter().map(|s| store::read(cx, s)).collect::<Result<_>>()?;
-    let apply = || -> Result<()> {
+    // the token files exist before the vault changes: a new deployment key with nowhere to go
+    // would be lost
+    #[cfg(unix)]
+    let mut files = Vec::new();
+    #[cfg(unix)]
+    if let Some(o) = &out {
+        for (name, _, _) in &deploys {
+            let f = o.join(format!("{name}.token"));
+            match token_file(&f) {
+                Ok(h) => files.push((f, h)),
+                Err(e) => {
+                    for (f, _) in &files {
+                        let _ = std::fs::remove_file(f);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+    }
+    let apply = || -> Result<Vec<(String, zeroize::Zeroizing<String>)>> {
         for p in &planned {
             store::write_private(&dir.join(&p.rel), p.text.as_bytes())?;
         }
@@ -168,36 +187,53 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
         for (s, p) in secrets.iter().zip(&plain) {
             store::write(cx, s, p)?;
         }
-        Ok(())
+        // none on Windows: refused above
+        #[cfg(not(unix))]
+        let _ = days;
+        #[cfg(unix)]
+        return deploys
+            .iter()
+            .map(|(name, folder, id)| Ok((name.clone(), crate::deploy::issue(cx, name, folder, id, days)?)))
+            .collect();
+        #[cfg(not(unix))]
+        Ok(Vec::new())
     };
-    if let Err(e) = apply() {
-        // nothing was committed: the checkout goes back to the old keys
-        let _ = store::git(g, &["reset", "-q", "--hard", "HEAD"]);
-        store::cache_identity(&cx.vault, &old);
-        let _ = store::set_pin(g);
-        manifest::invalidate(g);
-        return Err(e.context("upgrade failed; the vault is unchanged"));
-    }
+    let tokens = match apply() {
+        Ok(t) => t,
+        Err(e) => {
+            // nothing was committed: the checkout goes back to the old keys
+            let _ = store::git(g, &["reset", "-q", "--hard", "HEAD"]);
+            store::cache_identity(&cx.vault, &old);
+            let _ = store::set_pin(g);
+            manifest::invalidate(g);
+            #[cfg(unix)]
+            for (f, _) in &files {
+                let _ = std::fs::remove_file(f);
+            }
+            return Err(e.context("upgrade failed; the vault is unchanged"));
+        }
+    };
     store::commit(cx, "upgrade to vault format 3: post-quantum keys");
     store::write_private(&store::identity_path(&cx.vault), &wrapped)?;
     store::write_private(&store::pubkey_path(&cx.vault), new_pub.as_bytes())?;
-
-    // none on Windows: refused above
-    #[cfg(not(unix))]
-    let _ = days;
     #[cfg(unix)]
-    for (name, folder, id) in &deploys {
-        let token = crate::deploy::issue(cx, name, folder, id, days)?;
-        match &out {
-            Some(o) => write_token(&o.join(format!("{name}.token")), &token)?,
-            None => println!("{name}: {}", token.as_str()),
+    {
+        use std::io::Write;
+        let mut files = files.into_iter();
+        for (name, token) in &tokens {
+            match files.next() {
+                Some((_, mut f)) => f.write_all(token.as_bytes())?,
+                None => println!("{name}: {}", token.as_str()),
+            }
         }
     }
+    #[cfg(not(unix))]
+    drop(tokens);
     eprintln!("vault {} upgraded to format 3. Next:", cx.vault.name);
     eprintln!("  1. pazz unlock                   the old unlock ended with the old key");
     eprintln!("  2. pazz sync                     publish it");
     eprintln!(
-        "  3. on each other machine: update pazz, then `pazz sync`, `pazz git pull`, `pazz trust`, `pazz unlock`"
+        "  3. on each other machine: update pazz, then `pazz sync`, review what it shows, `pazz sync --trust`, `pazz unlock`"
     );
     if !deploys.is_empty() {
         eprintln!(
@@ -213,13 +249,12 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
 }
 
 #[cfg(unix)]
-fn write_token(path: &std::path::Path, token: &str) -> Result<()> {
-    use std::io::Write;
+fn token_file(path: &std::path::Path) -> Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new();
-    f.write(true).create_new(true).mode(0o600);
-    f.open(path)
-        .with_context(|| format!("can't create {}", path.display()))?
-        .write_all(token.as_bytes())?;
-    Ok(())
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("can't create {} for a token (it must not exist yet)", path.display()))
 }

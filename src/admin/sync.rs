@@ -21,7 +21,7 @@ pub fn now_utc() -> String {
 }
 
 /// `cx`: the selected vault, synced alone without `all`.
-pub fn sync(cx: Option<&Ctx>, all: bool, prefer: Option<Side>) -> Result<()> {
+pub fn sync(cx: Option<&Ctx>, all: bool, prefer: Option<Side>, trust: bool) -> Result<()> {
     let env = cx.and_then(|c| c.env.clone());
     let targets = match cx {
         Some(cx) if !all => vec![cx.vault.clone()],
@@ -46,7 +46,7 @@ pub fn sync(cx: Option<&Ctx>, all: bool, prefer: Option<Side>) -> Result<()> {
         if all && git_out(cx, &["remote"]).is_ok_and(|r| r.trim().is_empty()) {
             continue;
         }
-        if let Err(e) = sync_one(cx, prefer) {
+        if let Err(e) = sync_one(cx, prefer, trust) {
             eprintln!("{name}: {e:#}");
             failed.push(name);
         } else if all {
@@ -142,7 +142,20 @@ pub fn restore(cx: &Ctx, name: &str, rev: &str) -> Result<()> {
             pazz_core::clean(rev)
         );
     }
-    let value = store::decrypt(&cx.vault, &ct)?;
+    let value = match store::decrypt(&cx.vault, &ct) {
+        Ok(v) => v,
+        // a version from before `pazz vault upgrade`: only the vault's key at that commit opens it
+        Err(_) if pazz_store_age::crypto::is_classic(&ct) && store::is_pq(cx.age()?) => {
+            let wrapped = git_blob(cx, &format!("{rev}:{}", store::STORE_IDENTITY), store::TRUST_CAP)?
+                .context("that commit has no wrapped key")?;
+            let old = pazz_store_age::crypto::unwrap_identity(
+                &wrapped,
+                store::prompt_passphrase("Passphrase of the vault's key before its upgrade: ")?,
+            )?;
+            pazz_store_age::crypto::decrypt(&old.age, &ct)?
+        }
+        Err(e) => return Err(e),
+    };
     store::write(cx, &p, &value)?;
     store::commit(cx, &format!("restore {p} from {rev}"));
     eprintln!(
@@ -238,7 +251,7 @@ fn settle_rebase(cx: &Ctx, prefer: Option<Side>) -> bool {
     false
 }
 
-pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
+pub fn sync_one(cx: &Ctx, prefer: Option<Side>, trust: bool) -> Result<()> {
     if git_out(cx, &["remote"])?.trim().is_empty() {
         bail!("no remote; add one with `pazz git remote add origin <url>`");
     }
@@ -289,9 +302,14 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     let before = before.trim();
     // any failure after the pull puts the vault back exactly as it was
     let g = cx.age()?;
+    let trusted = std::cell::Cell::new(false);
     let restore = |why: anyhow::Error| -> anyhow::Error {
         let _ = git_out(cx, &["rebase", "--abort"]);
         let _ = git_out(cx, &["reset", "-q", "--hard", before]);
+        // back to trusting the files as they were before this sync
+        if trusted.get() {
+            let _ = store::set_pin(g);
+        }
         manifest::invalidate(g);
         why
     };
@@ -313,9 +331,17 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
     }
     manifest::invalidate(cx.age()?);
     if !store::pin_matches(cx) {
-        return Err(restore(anyhow::anyhow!(
-            "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review with `pazz git log -p @{{u}}`, then `pazz trust` if expected"
-        )));
+        if !trust {
+            return Err(restore(anyhow::anyhow!(
+                "the remote changes who can read or sign this vault (or its .gitattributes). Nothing was changed. Review with `pazz git log -p @{{u}}`, then `pazz sync --trust` if expected"
+            )));
+        }
+        println!("Taking these changes to who can read or sign vault {}:", cx.vault.name);
+        for l in store::trust_diff(g) {
+            println!("  {l}");
+        }
+        store::set_pin(g).map_err(restore)?;
+        trusted.set(true);
     }
     // the pin doesn't cover the wrapped key, and the merge below would sign whatever is on disk:
     // each trust file must be as one side signed it, and absent only if one side signed it absent
@@ -378,6 +404,14 @@ pub fn sync_one(cx: &Ctx, prefer: Option<Side>) -> Result<()> {
             .and_then(|s| manifest::store_sealed(cx.age()?, s))
             .map_err(restore)?;
         store::commit(cx, "merge vault manifest");
+    }
+    if trusted.get() {
+        super::trust::adopt_key(cx)?;
+    } else if super::trust::key_changed(cx) {
+        eprintln!(
+            "[pazz] vault {} has a new key from `pazz vault upgrade`; take it with `pazz trust`",
+            cx.vault.name
+        );
     }
     manifest::ack(cx.age()?, &remote.clock)?;
     git_out(cx, &["push", "-q"])?;

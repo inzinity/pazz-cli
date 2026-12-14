@@ -71,10 +71,12 @@ pazz is the guardrail between an agent and your credentials. It doesn't replace 
 Check [what works on your platform](docs/compatibility.md) first: macOS, Linux, WSL2 and native Windows differ, most of all for sandboxed agents.
 
 ```sh
+brew install inzinity/tap/pazz                                       # macOS, Linux
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/inzinity/pazz-cli/main/scripts/install.sh | sh   # or: checksum-verified, into ~/.local/bin
 cargo install --locked --git https://github.com/inzinity/pazz-cli   # from source (Rust 1.88+ and a C compiler)
 ```
 
-There are no binary releases yet: until the first one, build from source as above (on native Windows with the MSVC toolchain, [details](docs/compatibility.md#native-windows-detail)). Releases will be GitHub pre-releases with a one-line installer and a Homebrew tap, and a zip for native Windows; pazz isn't on crates.io.
+Releases are [GitHub pre-releases](https://github.com/inzinity/pazz-cli/releases) with checksums and build-provenance attestations ([verifying a download](docs/RELEASING.md#verifying-a-download)). On native Windows, unzip `pazz.exe` from `pazz-x86_64-pc-windows-msvc.zip` into a folder on your `PATH`, or build from source with the MSVC toolchain ([details](docs/compatibility.md#native-windows-detail)). pazz isn't on crates.io.
 
 You also need `git`. `gh` is optional; `pazz init --github` uses it to create the vault repo.
 

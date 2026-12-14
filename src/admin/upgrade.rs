@@ -352,9 +352,21 @@ pub fn passphrase(cx: &Ctx) -> Result<()> {
             cx.vault.name
         );
     }
+    // a change pushed meanwhile (another new passphrase, an upgrade) would conflict with this one
+    let git = |args: &[&str]| super::sync::git_out(cx, args);
+    if !git(&["remote"])?.trim().is_empty() {
+        git(&["fetch", "-q"])?;
+        if git(&["rev-parse", "--verify", "-q", "@{u}"]).is_ok_and(|u| Some(u) != git(&["rev-parse", "HEAD"]).ok()) {
+            bail!(
+                "vault {} is not in step with its remote; run `pazz sync` first",
+                cx.vault.name
+            );
+        }
+    }
     let dir = store::store_dir(cx);
+    let local = std::fs::read(store::identity_path(&cx.vault))?;
     let key = crypto::unwrap_identity(
-        &std::fs::read(store::identity_path(&cx.vault))?,
+        &local,
         store::prompt_passphrase(&format!("Current passphrase ({}): ", cx.vault.name))?,
     )?;
     if std::fs::read_to_string(dir.join(store::STORE_PUBKEY))?.trim() != key.age.to_public() {
@@ -364,16 +376,17 @@ pub fn passphrase(cx: &Ctx) -> Result<()> {
     store::cache_identity(&cx.vault, &key);
     let apply = || -> Result<()> {
         store::write_private(&dir.join(store::STORE_IDENTITY), &wrapped)?;
-        store::trust_and_reseal(g)
+        store::trust_and_reseal(g)?;
+        store::write_private(&store::identity_path(&cx.vault), &wrapped)
     };
     if let Err(e) = apply() {
         let _ = store::git(g, &["reset", "-q", "--hard", "HEAD"]);
+        let _ = store::write_private(&store::identity_path(&cx.vault), &local);
         manifest::invalidate(g);
         return Err(e.context("passphrase not changed"));
     }
     store::commit(cx, "change the vault's passphrase");
-    store::write_private(&store::identity_path(&cx.vault), &wrapped)?;
-    let published = super::sync::git_out(cx, &["remote"])?.trim().is_empty()
+    let published = git(&["remote"])?.trim().is_empty()
         || super::sync::sync_one(cx, None, None)
             .map_err(|e| eprintln!("[pazz] changed, but not published: {e:#}; `pazz sync` publishes it"))
             .is_ok();

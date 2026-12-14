@@ -1045,4 +1045,12 @@ fn a_changed_passphrase_keeps_the_key_and_another_machine_takes_it_when_asked() 
     assert!(r.ok && r.err.contains("now uses the new one"), "{}", r.err);
     b.ok(&["unlock", "--ttl", "5m"], Some(&format!("{THIRD}\n")));
     assert_eq!(b.ok(&["show", "db-url"], None), "old-db");
+
+    // a wrapped key the manifest doesn't sign never replaces this machine's copy
+    let local = walk(&b.home).into_iter().find(|p| p.ends_with("identity.age")).unwrap();
+    let before = fs::read(&local).unwrap();
+    fs::write(b.store().join(".identity.age"), "tampered").unwrap();
+    let r = b.run(&b.dir("proj/app"), &["trust", "--yes"], None);
+    assert!(!r.ok && r.err.contains("not taking it"), "{}", r.err);
+    assert_eq!(fs::read(&local).unwrap(), before);
 }

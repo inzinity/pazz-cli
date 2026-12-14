@@ -100,6 +100,8 @@ pub(crate) fn adopt_key(cx: &Ctx) -> Result<()> {
     let public = std::fs::read_to_string(dir.join(store::STORE_PUBKEY))?;
     manifest::invalidate(g);
     // format 1 signs no wrapped key; a manifest that doesn't sign the files as they are is no basis
+    // the trust map covers the wrapped key: this machine's copy, the only one it can open, is
+    // replaced only by the wrapped key as signed
     match manifest::load(g) {
         Ok(m) if m.trust.is_some() => {}
         Ok(_) => bail!("vault {name}'s key changed, but its manifest doesn't sign the new key; not taking it"),

@@ -21,8 +21,10 @@ pub const DOMAIN: &[u8] = b"pazz-manifest-v1\0";
 pub type Clock = BTreeMap<String, u64>;
 
 /// Written since format 2. A manifest without `format` is format 1 and has none of the fields below
-/// up to `clock`; older pazz reads format 2 and ignores what it doesn't know.
-pub const FORMAT: u32 = 2;
+/// up to `clock`; older pazz reads format 2 and ignores what it doesn't know. Format 3 has the same
+/// fields and marks a vault whose keys are post-quantum (`crate::is_pq`): pazz before it refuses
+/// the vault rather than fail on keys it can't read.
+pub const FORMAT: u32 = 3;
 pub const DEFAULT_WINDOW: u32 = 14;
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
@@ -92,8 +94,8 @@ pub fn device_id(g: &AgeGit) -> Result<String> {
     Ok(id)
 }
 
-/// Format 1 has none of the format 2 fields; format 2 has all of them. A later format is refused
-/// rather than read as this one.
+/// Format 1 has none of the format 2 fields; formats 2 and 3 have all of them. A later format is
+/// refused rather than read as one of these.
 fn check_shape(m: &Manifest) -> Result<()> {
     let v2_fields = [
         m.vault.is_some(),
@@ -103,7 +105,7 @@ fn check_shape(m: &Manifest) -> Result<()> {
     ];
     match m.format {
         None if v2_fields.iter().all(|f| !f) => {}
-        Some(FORMAT) if v2_fields.iter().all(|f| *f) => {}
+        Some(2..=FORMAT) if v2_fields.iter().all(|f| *f) => {}
         Some(n) if n > FORMAT => bail!(
             "the vault manifest is format {n}, made by a newer pazz than this one (format {FORMAT}); upgrade pazz"
         ),
@@ -355,7 +357,7 @@ pub fn seal(g: &AgeGit, mut m: Manifest) -> Result<Sealed> {
     *n = n
         .checked_add(1)
         .context("this device's manifest clock is at its maximum")?;
-    m.format = Some(FORMAT);
+    m.format = Some(if crate::is_pq(g) { FORMAT } else { 2 });
     m.vault = match m.vault {
         Some(v) => Some(v),
         None => Some(recorded_vault(g)?.unwrap_or_else(|| new_vault_id(g))),
@@ -551,7 +553,7 @@ mod tests {
     fn manifest_signature_vector() {
         let v: serde_json::Value = serde_json::from_str(include_str!("../../../tests/vectors/signing.json")).unwrap();
         let json = v["manifest"].as_str().unwrap().as_bytes();
-        let id: age::x25519::Identity = v["identity"].as_str().unwrap().parse().unwrap();
+        let id = crypto::VaultKey::from_text(v["identity"].as_str().unwrap()).unwrap();
         use base64::Engine;
         let sig = base64::engine::general_purpose::STANDARD.encode(crypto::sign(&id, &message(json)));
         assert_eq!(sig, v["sig"]);
@@ -567,13 +569,18 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_is_wholly_format_1_or_wholly_format_2_and_never_a_later_one() {
+    fn a_manifest_is_wholly_format_1_or_wholly_format_2_or_3_and_never_a_later_one() {
         let v: serde_json::Value = serde_json::from_str(include_str!("../../../tests/vectors/signing.json")).unwrap();
         let full: Manifest = serde_json::from_str(v["manifest"].as_str().unwrap()).unwrap();
         check_shape(&Manifest::default()).unwrap();
         check_shape(&full).unwrap();
-        let later = Manifest {
+        check_shape(&Manifest {
             format: Some(3),
+            ..full.clone()
+        })
+        .unwrap();
+        let later = Manifest {
+            format: Some(4),
             ..full.clone()
         };
         assert!(check_shape(&later).unwrap_err().to_string().contains("newer pazz"));

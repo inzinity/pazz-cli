@@ -6,6 +6,9 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 
 No release yet. What exists now:
 
+### Upgrade notes (vault format 3)
+New vaults use post-quantum keys. An existing vault keeps working as it is, with classic keys, until you run `pazz vault upgrade` (see docs/usage.md, "Upgrading a vault"). Before you do, update pazz on every machine and deployment sidecar that uses the vault: a release before format 3 refuses it. The upgrade gives every deployment a new token, drops other people's classic keys (add their `age1pq1…` keys again afterwards), and leaves earlier values in git history encrypted to the classic key: rotate long-lived secrets afterwards.
+
 ### Upgrade notes (deployments)
 Before upgrading a `pazz deploy serve` sidecar:
 - If the agent runs as another user than the sidecar (the usual case; the examples use uid 1000), add `--for <uid|user>`. Without it the sidecar now answers only its own uid and refuses the agent.
@@ -33,6 +36,8 @@ Nothing to do by hand, and sidecars, containers and agents can be upgraded in an
 - Code layout, no change in behaviour: a vault in another store can't reach the git vault's code (`ctx::Backing`); `pazz-http` holds the HTTPS client, so the store helper no longer pulls in `pazz-proxy`; Claude Code and Codex share one `pazz-agents` crate; `admin` and the broker's ops are split by responsibility.
 
 ### Vault
+- Vault format 3: post-quantum encryption. `pazz init` makes a hybrid ML-KEM-768 + X25519 age key (`AGE-SECRET-KEY-PQ-1…`), and every recipient and deployment key in the vault must be the same kind (`age1pq1…`), since age never mixes the two in one file. The manifest says `"format": 3`. Signatures stay Ed25519 (#103).
+- `pazz vault upgrade` moves a format 1 or 2 vault to format 3: a new key that keeps the old signer, every value re-encrypted, a new key and token per deployment, other people's classic keys dropped and listed. Other machines take the new key with `pazz trust` once they pull. Later formats will add their steps to the same command.
 - `pazz init --github` names the repo `pazz-vault-<vault>`, not `pazz-<vault>`, so a vault repo stands out as secrets and doesn't take a name a project repo would use. Existing vaults keep their remotes.
 - A refused `pazz tag` changes nothing: `--expires` and `--exposed` were saved before the `--host`/`--reach` checks ran, so an agent's refused tag still altered metadata.
 - Vault format 2: the manifest carries `"format": 2`, and a reader refuses a later format instead of misreading it (spec P1).

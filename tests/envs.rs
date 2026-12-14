@@ -1,4 +1,3 @@
-#![expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 //! Environments: `@env` levels inside scopes, defaults per directory, protection from agents.
 mod common;
 use common::*;
@@ -158,7 +157,7 @@ fn environment_names_are_validated() {
 #[test]
 fn each_environment_can_have_its_own_recipients() {
     let e = seeded();
-    let ops = age::x25519::Identity::generate();
+    let ops = age::pq::Identity::generate();
     e.ok(&["init", "-p", "@prod", "-r", &ops.to_public().to_string()], None);
     let ct = fs::read(e.store().join("proj/app/@prod/db-url.age")).unwrap();
     assert_eq!(age::decrypt(&ops, &ct).unwrap(), b"prod-db");

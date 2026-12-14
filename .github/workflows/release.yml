@@ -26,7 +26,7 @@ jobs:
           grep -q "^## $v " CHANGELOG.md || { echo "CHANGELOG.md has no '## $v (date)' section"; exit 1; }
           # a release is cut only from what was reviewed and merged
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }
-      - run: sudo apt-get update && sudo apt-get install -y age expect
+      - run: sudo apt-get update && sudo apt-get install -y expect && sudo scripts/install-age.sh
       - run: cargo test --workspace --locked --features fast-kdf
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
 

@@ -1,4 +1,3 @@
-#![expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 //! `pazz deploy`: a machine key that reads one folder, used in a deployment with no human, no pazz
 //! config and no unlock agent; only a read-only checkout of the vault and a token.
 #![cfg(unix)]
@@ -296,7 +295,7 @@ fn deployments_are_made_by_humans_for_one_folder() {
 }
 
 /// The machine key from a token file, as a deployment would hold it.
-fn key_of(token: &Path) -> age::x25519::Identity {
+fn key_of(token: &Path) -> age::pq::Identity {
     use base64::Engine;
     let raw = fs::read_to_string(token).unwrap();
     let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -306,7 +305,7 @@ fn key_of(token: &Path) -> age::x25519::Identity {
     v["key"].as_str().unwrap().parse().unwrap()
 }
 
-fn opens(e: &Env, rel: &str, id: &age::x25519::Identity) -> bool {
+fn opens(e: &Env, rel: &str, id: &age::pq::Identity) -> bool {
     let ct = fs::read(e.store().join(format!("{rel}.age"))).unwrap();
     age::decrypt(id, &ct).is_ok()
 }
@@ -334,7 +333,7 @@ fn a_deployed_folder_keeps_following_its_parents_members() {
     let e = seeded();
     add(&e, "app", "/proj/app");
     // the folder's own file holds only the deployment, so a member added above reaches it
-    let member = age::x25519::Identity::generate();
+    let member = age::pq::Identity::generate();
     e.ok(&["init", "-p", "/proj", "-r", &member.to_public().to_string()], None);
     assert!(opens(&e, "proj/app/db-url", &member));
     // and the deployment kept its access through the re-encryption
@@ -806,4 +805,29 @@ fn a_deployment_refuses_another_vault_and_a_state_without_expiry_once_its_vault_
     );
     let r = on(&m, &token, &["deploy", "run", "--", "true"], &[]);
     assert!(!r.ok && r.err.contains("format before vault format 2"), "{}", r.err);
+}
+
+#[test]
+fn after_a_vault_upgrade_the_new_token_reads_its_folder_and_the_old_one_no_longer_does() {
+    let (e, _bare) = Env::format1();
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format1/v1.token");
+    e.unlock();
+    let tokens = e.dir("tokens");
+    fs::create_dir(&tokens).unwrap();
+    e.ok(
+        &["vault", "upgrade", "--yes", "--out", tokens.to_str().unwrap()],
+        Some(&format!("{PASS}\n{PASS}\n{PASS}\n")),
+    );
+    let read = &[
+        "deploy",
+        "run",
+        "--",
+        "sh",
+        "-c",
+        "[ \"$DB_URL\" = prod-v1 ] && echo ok",
+    ];
+    let m = machine(&e);
+    let r = on(&m, &tokens.join("app-prod.token"), read, &[]);
+    assert!(r.ok && r.out.contains("ok"), "{} {}", r.out, r.err);
+    assert!(!on(&m, &old, read, &[]).ok);
 }

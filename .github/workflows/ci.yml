@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       # the reference age tool, for the interop tests (expect drives its passphrase prompt)
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y age expect
+        run: sudo apt-get update && sudo apt-get install -y expect && sudo scripts/install-age.sh
       - if: runner.os == 'macOS'
         run: brew install age
       # the real Codex, for the test that runs pazz's generated profile through its sandbox; on

@@ -38,6 +38,7 @@ pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
         store::set_pin(cx.age()?)?;
         eprintln!("trusted");
     }
+    adopt_key(cx)?;
     // files the manifest doesn't sign as they are now: changed by hand, or without the key
     let signed = manifest::load_for_reseal(cx.age()?)
         .ok()
@@ -69,6 +70,36 @@ pub fn trust(cx: &Ctx, yes: bool) -> Result<()> {
     store::trust_and_reseal(cx.age()?)?;
     store::commit(cx, "sign reviewed trust changes");
     eprintln!("signed");
+    Ok(())
+}
+
+/// `pazz vault upgrade` on another machine gave the vault a new key. This machine keeps its own copy
+/// of the wrapped key (spec §8) and takes the new one only as the manifest, verified with this
+/// machine's signers, signs it.
+fn adopt_key(cx: &Ctx) -> Result<()> {
+    let g = cx.age()?;
+    let dir = store::store_dir(cx);
+    let Ok(public) = std::fs::read_to_string(dir.join(store::STORE_PUBKEY)) else {
+        return Ok(());
+    };
+    if std::fs::read_to_string(store::pubkey_path(&cx.vault)).is_ok_and(|p| p.trim() == public.trim()) {
+        return Ok(());
+    }
+    manifest::invalidate(g);
+    // format 1 signs no wrapped key; a manifest that doesn't sign the files as they are is no basis
+    if !manifest::load(g).is_ok_and(|m| m.trust.is_some()) {
+        return Ok(());
+    }
+    let wrapped = store::read_capped(g, &dir.join(store::STORE_IDENTITY), store::TRUST_CAP)?;
+    store::write_private(&store::identity_path(&cx.vault), &wrapped)?;
+    store::write_private(&store::pubkey_path(&cx.vault), public.trim().as_bytes())?;
+    if crate::agent::is_unlocked(&cx.vault) {
+        crate::agent::lock(&cx.vault)?;
+    }
+    eprintln!(
+        "vault {} has a new key (`pazz vault upgrade` on another machine); run `pazz unlock` with the passphrase set there",
+        cx.vault.name
+    );
     Ok(())
 }
 

@@ -448,6 +448,7 @@ impl Cmd {
                 VaultCmd::Pin { .. } => "vault pin",
                 VaultCmd::Ls => "vault ls",
                 VaultCmd::Rm { .. } => "vault rm",
+                VaultCmd::Upgrade { .. } => "vault upgrade",
             },
             Cmd::Bind { .. } => "bind",
             Cmd::Unbind { .. } => "unbind",
@@ -759,6 +760,21 @@ pub enum VaultCmd {
     Ls,
     /// Forget a vault (its repo and identity files are left in place)
     Rm { name: String },
+    /// Bring a git vault to the current format (format 3: post-quantum keys), re-encrypting every
+    /// entry and replacing every deployment key
+    Upgrade {
+        /// The vault (default: this directory's)
+        name: Option<String>,
+        /// Directory for the deployments' new tokens, one NAME.token each (printed only to a terminal otherwise)
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// The new tokens stop working after this many days (default 90; 0 for never)
+        #[arg(long, default_value_t = 90)]
+        days: u32,
+        /// Upgrade without asking
+        #[arg(short, long)]
+        yes: bool,
+    },
 }
 
 fn parse_interval(s: &str) -> Result<std::time::Duration, String> {

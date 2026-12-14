@@ -646,16 +646,8 @@ fn a_wrapped_key_that_isnt_the_vaults_is_never_unlocked() {
 fn trust_changes_pazz_makes_are_signed_and_a_hand_edit_is_signed_once_reviewed() {
     let (a, bare) = machine_a();
     a.ok(&["env", "protect", "uat", "--team"], None);
-    a.ok(
-        &[
-            "init",
-            "-p",
-            "/empty",
-            "-r",
-            "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
-        ],
-        None,
-    );
+    let teammate = age::pq::Identity::generate().to_public().to_string();
+    a.ok(&["init", "-p", "/empty", "-r", &teammate], None);
     a.ok(&["trust", "verify"], None);
     a.ok(&["sync"], None);
     // a teammate's reviewed change reaches a new machine signed: its clone accepts it
@@ -770,4 +762,121 @@ fn a_shorter_window_is_signed_into_the_vault() {
     // renewed at half: a day and a half
     pz(&a, &["sync"], None, &[("PAZZ_TEST_NOW", &days_from_now(2))]);
     assert_eq!(manifest_of(&a)["window"], 3);
+}
+
+const NEW_PASS: &str = "a new correct horse";
+
+fn upgrade(e: &Env, extra: &[&str]) -> Out {
+    let mut args = vec!["vault", "upgrade", "--yes"];
+    args.extend(extra);
+    e.run(
+        &e.dir("proj/app"),
+        &args,
+        Some(&format!("{PASS}\n{NEW_PASS}\n{NEW_PASS}\n")),
+    )
+}
+
+#[test]
+fn a_classic_vault_upgrades_to_post_quantum_keys_and_another_machine_follows() {
+    let (a, bare) = Env::format1();
+    let b = machine_b(&bare);
+    a.unlock();
+    let signers = fs::read_to_string(a.store().join(".pazz-signers")).unwrap();
+    let tokens = a.dir("tokens");
+    fs::create_dir(&tokens).unwrap();
+    let r = upgrade(&a, &["--out", tokens.to_str().unwrap()]);
+    assert!(r.ok, "{}", r.err);
+    assert!(
+        r.out.contains("app-prod") && r.err.contains("rotate long-lived secrets"),
+        "{} {}",
+        r.out,
+        r.err
+    );
+    assert!(tokens.join("app-prod.token").exists());
+    // every key that reads it is post-quantum; it signs as before
+    assert!(
+        fs::read_to_string(a.store().join(".identity.pub"))
+            .unwrap()
+            .starts_with("age1pq1")
+    );
+    for f in [".age-recipients", "proj/app/@prod/.age-recipients"] {
+        let text = fs::read_to_string(a.store().join(f)).unwrap();
+        assert!(
+            text.lines()
+                .filter(|l| !l.starts_with('#'))
+                .all(|l| l.starts_with("age1pq1")),
+            "{f}: {text}"
+        );
+    }
+    assert_eq!(fs::read_to_string(a.store().join(".pazz-signers")).unwrap(), signers);
+    assert_eq!(manifest_of(&a)["format"], 3);
+    // the unlocked agent held the old key: it was locked, and the new passphrase opens the new key
+    a.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
+    assert_eq!(a.ok(&["show", "db-url"], None), "old-db");
+    a.ok(&["trust", "verify"], None);
+    assert!(upgrade(&a, &[]).err.contains("nothing to upgrade"));
+    a.ok(&["sync"], None);
+
+    // another machine reviews the change like any other, and takes the new key with it
+    assert!(b.fail(&["sync"], None).contains("changes who can read"));
+    b.ok(&["git", "pull", "-q"], None);
+    let r = b.run(&b.dir("proj/app"), &["trust", "--yes"], None);
+    assert!(r.ok && r.err.contains("new key"), "{}", r.err);
+    b.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
+    assert_eq!(b.ok(&["show", "db-url"], None), "old-db");
+    b.ok(&["--env", "none", "insert", "/from-b"], Some("B"));
+    b.ok(&["sync"], None);
+    a.ok(&["sync"], None);
+    assert_eq!(a.ok(&["show", "/from-b"], None), "B");
+    assert_eq!(manifest_of(&a)["format"], 3);
+}
+
+#[test]
+fn an_upgrade_drops_other_peoples_classic_keys_and_a_post_quantum_vault_takes_no_classic_key() {
+    let (a, _bare) = Env::format1();
+    a.unlock();
+    #[expect(deprecated, reason = "a teammate's key from before vault format 3")]
+    let classic = age::x25519::Identity::generate().to_public().to_string();
+    let pq = age::pq::Identity::generate().to_public().to_string();
+    assert!(
+        a.fail(&["init", "-p", "/team", "-r", &pq], None)
+            .contains("pazz vault upgrade")
+    );
+    a.ok(&["init", "-p", "/team", "-r", &classic], None);
+    a.ok(&["--env", "none", "insert", "/team/x"], Some("v"));
+    let r = upgrade(&a, &["--out", a.home.to_str().unwrap()]);
+    assert!(
+        r.ok && r.out.contains("lose access") && r.out.contains(&classic[..20]),
+        "{} {}",
+        r.out,
+        r.err
+    );
+    assert!(
+        !fs::read_to_string(a.store().join("team/.age-recipients"))
+            .unwrap()
+            .contains(&classic)
+    );
+    a.ok(&["unlock", "--ttl", "5m"], Some(&format!("{NEW_PASS}\n")));
+    assert!(
+        a.fail(&["init", "-p", "/team", "-r", &classic], None)
+            .contains("classic age key")
+    );
+    a.ok(&["init", "-p", "/team", "-r", &pq], None);
+}
+
+#[test]
+fn a_failed_upgrade_leaves_the_vault_as_it_was() {
+    let (a, _bare) = Env::format1();
+    a.unlock();
+    let before = fs::read_to_string(a.store().join(".identity.pub")).unwrap();
+    // passphrases that differ stop it before anything changes
+    let r = a.run(
+        &a.dir("proj/app"),
+        &["vault", "upgrade", "--yes", "--out", a.home.to_str().unwrap()],
+        Some(&format!("{PASS}\none\ntwo\n")),
+    );
+    assert!(!r.ok && r.err.contains("differ"), "{}", r.err);
+    assert_eq!(fs::read_to_string(a.store().join(".identity.pub")).unwrap(), before);
+    a.unlock();
+    assert_eq!(a.ok(&["show", "db-url"], None), "old-db");
 }

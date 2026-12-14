@@ -183,7 +183,20 @@ age -d -i key.txt ~/.pazz-store/Projects/myapp/db-url.age
 rm key.txt
 ```
 
-`tests/interop.rs` checks this exact path on every CI run.
+`tests/interop.rs` checks this exact path on every CI run, for a new vault and an upgraded one (age 1.3 or later reads post-quantum keys; the upgraded key file's `# pazz-sign-seed` line is a comment to age).
+
+## Upgrading a vault
+
+A vault made before format 3 uses classic X25519 keys. `pazz vault upgrade` moves it to post-quantum ones (ML-KEM-768 + X25519):
+
+1. Update pazz on every machine and deployment sidecar first: an older pazz refuses a format 3 vault.
+2. On one machine: `pazz vault upgrade --out ~/tokens`. It asks for the passphrase, then a new one (it may be the same), re-encrypts every value and gives each deployment a new key; its new token is written to `~/tokens/NAME.token`. Other people's classic keys are dropped (it lists them): add their `age1pq1…` keys back with `pazz init -p FOLDER -r KEY`.
+3. `pazz unlock`, then `pazz sync`.
+4. On each other machine: `pazz sync` stops on the trust change; `pazz git pull`, `pazz trust` (it takes the vault's new key), `pazz unlock`.
+5. Replace each deployment's token.
+6. Rotate long-lived secrets. Git history still holds every earlier value encrypted to the classic key, and the upgrade can't change that.
+
+Running it again on a current vault does nothing.
 
 ## Commands
 
@@ -215,6 +228,7 @@ rm key.txt
 | `trust fingerprint`, `init --remote URL --fingerprint CODE` | compare who can read and sign a vault between machines |
 | `trust [-y]`, `trust resign [-y]`, `trust verify`, `trust window [DAYS]` | review trust changes (and sign them); re-sign after review; check integrity; how long each signed state stays valid for deployments (default 14 days) |
 | `vault add NAME [--path P]`, `vault ls`, `vault rm NAME` | register git vaults |
+| `vault upgrade [NAME] [--out DIR] [--days N] [-y]` | bring a git vault to the current format: post-quantum keys for a vault made before format 3; prints new deployment tokens ([upgrading](#upgrading-a-vault)) |
 | `vault add NAME --backend vault\|HELPER [--backend-arg ARG…]` | a vault in HashiCorp Vault, OpenBao or another store ([backends](backends.md)); a helper is pinned by its sha256 |
 | `vault pin NAME` | trust a changed backend helper after reviewing it (an upgrade); `--pass-env VAR` lets it read another variable |
 | `bind VAULT [PATH]`, `unbind [PATH]`, `scope set/unset/ls`, `which [--scope]` | bindings and scope names |

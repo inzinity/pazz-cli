@@ -1,4 +1,3 @@
-#![expect(deprecated, reason = "classic X25519 keys until vault format 3 (#103)")]
 mod common;
 use common::*;
 use std::fs;
@@ -218,6 +217,7 @@ fn the_command_table_and_the_direct_path_agree_for_a_plain_agent() {
         ("vault add", &["vault", "add", "x"]),
         ("vault pin", &["vault", "pin", "default"]),
         ("vault rm", &["vault", "rm", "default"]),
+        ("vault upgrade", &["vault", "upgrade", "--yes"]),
         ("trust", &["trust"]),
         ("trust resign", &["trust", "resign"]),
         ("trust window", &["trust", "window", "3"]),
@@ -444,7 +444,7 @@ fn dot_components_are_rejected_so_internal_files_cannot_be_overwritten() {
 fn tampered_recipients_block_new_secrets_until_trusted() {
     let e = seeded();
     let rec = e.store().join(".age-recipients");
-    let stranger = age::x25519::Identity::generate().to_public().to_string();
+    let stranger = age::pq::Identity::generate().to_public().to_string();
     let mut c = fs::read_to_string(&rec).unwrap();
     c.push_str(&format!("{stranger}\n"));
     fs::write(&rec, c).unwrap();
@@ -485,7 +485,7 @@ fn recipient_changes_pulled_from_a_remote_are_flagged_and_not_pushed() {
         .output()
         .unwrap();
     let f = evil.path().join("r/.age-recipients");
-    let stranger = age::x25519::Identity::generate().to_public().to_string();
+    let stranger = age::pq::Identity::generate().to_public().to_string();
     fs::write(&f, fs::read_to_string(&f).unwrap() + &stranger + "\n").unwrap();
     let g = |args: &[&str]| {
         Command::new("git")

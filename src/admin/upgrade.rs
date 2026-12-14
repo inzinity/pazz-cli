@@ -1,0 +1,217 @@
+//! `pazz vault upgrade`: brings a git vault to the current format. The vault's format decides the
+//! step; today the only one is format 3, post-quantum keys.
+use crate::ctx::Ctx;
+use crate::{agent, store};
+use anyhow::{Context, Result, bail};
+use pazz_store_age::{DEPLOY_MARK, crypto, manifest};
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+
+pub fn upgrade(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Result<()> {
+    store::refuse(cx, "vault upgrade")?;
+    let g = cx.age()?;
+    let _lock = store::vault_lock(g);
+    store::check_pin(cx)?;
+    store::manifest(cx)?;
+    if store::is_pq(g) {
+        eprintln!(
+            "vault {} is at the current format ({}); nothing to upgrade",
+            cx.vault.name,
+            manifest::FORMAT
+        );
+        return Ok(());
+    }
+    to_post_quantum(cx, out, days, yes)
+}
+
+/// One recipients file as it will be: the vault's key and every deployment key replaced, other
+/// people's classic keys dropped.
+struct Planned {
+    rel: String,
+    text: String,
+}
+
+fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Result<()> {
+    let g = cx.age()?;
+    if store::pending_changes(g) {
+        bail!(
+            "vault {} has changes not yet committed; run `pazz sync` first",
+            cx.vault.name
+        );
+    }
+    let dir = store::store_dir(cx);
+    let old_pub = std::fs::read_to_string(dir.join(store::STORE_PUBKEY))?
+        .trim()
+        .to_string();
+    // the running agent holds the old key; everything below uses the key asked for here
+    if agent::is_unlocked(&cx.vault) {
+        agent::lock(&cx.vault)?;
+    }
+    let old = store::identity(&cx.vault)?;
+    if old.age.to_public() != old_pub {
+        bail!("this machine's key is not the vault's key; not upgrading");
+    }
+    let new = old.upgrade();
+    let new_pub = new.age.to_public();
+
+    let mut planned = Vec::new();
+    let mut deploys: Vec<(String, String, crypto::Identity)> = Vec::new();
+    let mut dropped: Vec<(String, String)> = Vec::new();
+    for rel in pazz_store_age::recipient_files(g) {
+        let text = String::from_utf8(store::read_capped(g, &dir.join(&rel), store::TRUST_CAP)?)
+            .with_context(|| format!("{rel} is not UTF-8"))?;
+        let folder = rel.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+        let (mut had, mut has) = (0, 0);
+        let mut marked: Option<String> = None;
+        let mut new_text = String::new();
+        // the same reading as pazz_store_age::parse_recipients: a marker names the next line
+        for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let deploy = marked.take();
+            if let Some(name) = l.strip_prefix(DEPLOY_MARK) {
+                marked = Some(name.trim().to_string());
+            } else if l.starts_with('#') {
+            } else if let Some(name) = deploy {
+                let id = crypto::Identity::generate_pq();
+                new_text += &id.to_public();
+                new_text.push('\n');
+                deploys.push((name, folder.clone(), id));
+                continue;
+            } else {
+                had += 1;
+                if l == old_pub {
+                    has += 1;
+                    new_text += &new_pub;
+                    new_text.push('\n');
+                } else {
+                    dropped.push((folder.clone(), l.to_string()));
+                }
+                continue;
+            }
+            new_text += l;
+            new_text.push('\n');
+        }
+        if had > 0 && has == 0 {
+            bail!(
+                "only other people's classic keys read {0}: dropping them would hand the folder to the readers above it. Add yours with `pazz init -p /{0} -r KEY` (one of theirs; yours is kept), upgrade, then add their age1pq1… keys",
+                pazz_core::clean(&folder)
+            );
+        }
+        planned.push(Planned { rel, text: new_text });
+    }
+
+    if !deploys.is_empty() {
+        if cfg!(windows) {
+            bail!("this vault has deployments, which pazz issues tokens for on macOS and Linux only; upgrade it there");
+        }
+        match &out {
+            Some(o) => {
+                for (name, _, _) in &deploys {
+                    let f = o.join(format!("{name}.token"));
+                    if f.exists() {
+                        bail!("{} exists; give --out an empty directory", f.display());
+                    }
+                }
+            }
+            None if !std::io::stdout().is_terminal() => {
+                bail!("give --out <dir> for the deployments' new tokens (they are printed only to a terminal)")
+            }
+            None => {}
+        }
+    }
+    println!(
+        "Upgrading vault {} to format 3: post-quantum (ML-KEM-768 + X25519) keys.",
+        cx.vault.name
+    );
+    if !deploys.is_empty() {
+        println!("Every deployment gets a new key and token; the old tokens stop working at their next refresh:");
+        for (name, folder, _) in &deploys {
+            println!("  {}  {}", pazz_core::clean(name), pazz_core::clean(folder));
+        }
+    }
+    if !dropped.is_empty() {
+        println!(
+            "These classic keys of other people lose access; add their age1pq1… keys afterwards with `pazz init -p FOLDER -r KEY`:"
+        );
+        for (folder, key) in &dropped {
+            println!(
+                "  {}  {}",
+                pazz_core::clean(if folder.is_empty() { "/" } else { folder }),
+                crypto::short_key(key)
+            );
+        }
+    }
+    if !yes && !crate::ops::confirm("Upgrade?")? {
+        bail!("not upgraded");
+    }
+    let wrapped = crypto::wrap_identity(
+        &new,
+        super::vaults::new_passphrase("New passphrase (may be the same): ")?,
+    )?;
+
+    let secrets = store::all_secrets(cx, "")?;
+    let plain: Vec<_> = secrets.iter().map(|s| store::read(cx, s)).collect::<Result<_>>()?;
+    let apply = || -> Result<()> {
+        for p in &planned {
+            store::write_private(&dir.join(&p.rel), p.text.as_bytes())?;
+        }
+        store::write_private(&dir.join(store::STORE_IDENTITY), &wrapped)?;
+        store::write_private(&dir.join(store::STORE_PUBKEY), new_pub.as_bytes())?;
+        store::cache_identity(&cx.vault, &new);
+        store::trust_and_reseal(g)?;
+        for (s, p) in secrets.iter().zip(&plain) {
+            store::write(cx, s, p)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = apply() {
+        // nothing was committed: the checkout goes back to the old keys
+        let _ = store::git(g, &["reset", "-q", "--hard", "HEAD"]);
+        store::cache_identity(&cx.vault, &old);
+        let _ = store::set_pin(g);
+        manifest::invalidate(g);
+        return Err(e.context("upgrade failed; the vault is unchanged"));
+    }
+    store::commit(cx, "upgrade to vault format 3: post-quantum keys");
+    store::write_private(&store::identity_path(&cx.vault), &wrapped)?;
+    store::write_private(&store::pubkey_path(&cx.vault), new_pub.as_bytes())?;
+
+    // none on Windows: refused above
+    #[cfg(not(unix))]
+    let _ = days;
+    #[cfg(unix)]
+    for (name, folder, id) in &deploys {
+        let token = crate::deploy::issue(cx, name, folder, id, days)?;
+        match &out {
+            Some(o) => write_token(&o.join(format!("{name}.token")), &token)?,
+            None => println!("{name}: {}", token.as_str()),
+        }
+    }
+    eprintln!("vault {} upgraded to format 3. Next:", cx.vault.name);
+    eprintln!("  1. pazz unlock                   the old unlock ended with the old key");
+    eprintln!("  2. pazz sync                     publish it");
+    eprintln!(
+        "  3. on each other machine: update pazz, then `pazz sync`, `pazz git pull`, `pazz trust`, `pazz unlock`"
+    );
+    if !deploys.is_empty() {
+        eprintln!(
+            "  4. replace each deployment's token ({})",
+            out.as_ref()
+                .map_or("printed above".into(), |o| format!("in {}", o.display()))
+        );
+    }
+    eprintln!(
+        "[pazz] git history still holds every earlier version encrypted to the classic key: rotate long-lived secrets, so what a future quantum computer could read there is no longer valid"
+    );
+    Ok(())
+}
+
+fn write_token(path: &Path, token: &str) -> Result<()> {
+    let mut f = std::fs::OpenOptions::new();
+    f.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut f, 0o600);
+    f.open(path)
+        .with_context(|| format!("can't create {}", path.display()))?
+        .write_all(token.as_bytes())?;
+    Ok(())
+}

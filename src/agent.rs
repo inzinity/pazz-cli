@@ -1,6 +1,5 @@
 use crate::ctx::Ctx;
 use crate::vault::Vault;
-use age::x25519;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 #[cfg(windows)]
@@ -12,7 +11,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 use zeroize::Zeroizing;
 
@@ -350,8 +348,7 @@ pub fn lock(v: &Vault) -> Result<()> {
     .map(|_| ())
 }
 
-pub fn unlock(v: &Vault, identity: &x25519::Identity, ttl: Duration) -> Result<()> {
-    use age::secrecy::ExposeSecret;
+pub fn unlock(v: &Vault, identity: &crypto::VaultKey, ttl: Duration) -> Result<()> {
     // the agent's own stderr is discarded, so an unsafe directory must be reported from here
     #[cfg(unix)]
     secure_dirs(v, true)?;
@@ -388,11 +385,7 @@ pub fn unlock(v: &Vault, identity: &x25519::Identity, ttl: Duration) -> Result<(
     }
     let mut child = cmd.spawn()?;
     // identity goes over stdin so it never appears in argv or env
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(identity.to_string().expose_secret().as_bytes())?;
+    child.stdin.take().unwrap().write_all(identity.to_text().as_bytes())?;
     for _ in 0..30 {
         if is_unlocked(v) {
             return Ok(());
@@ -446,7 +439,7 @@ pub fn serve(cx: Ctx, ttl: Duration) -> Result<()> {
     harden();
     let mut s = Zeroizing::new(String::new());
     std::io::stdin().read_to_string(&mut s)?;
-    let identity = x25519::Identity::from_str(s.trim()).map_err(|e| anyhow!("{e}"))?;
+    let identity = crypto::VaultKey::from_text(&s)?;
     drop(s);
 
     #[cfg(unix)]
@@ -513,7 +506,7 @@ fn read_request(conn: &mut Conn) -> Result<Zeroizing<String>> {
     Ok(line)
 }
 
-fn handle(v: &Vault, mut conn: Conn, identity: &x25519::Identity, deadline: SystemTime) -> Result<()> {
+fn handle(v: &Vault, mut conn: Conn, identity: &crypto::VaultKey, deadline: SystemTime) -> Result<()> {
     #[cfg(unix)]
     if pazz_broker::peer::sandboxed(&conn) {
         // read the request first: closing with it unread makes Linux reset the connection, and the
@@ -541,7 +534,7 @@ fn handle(v: &Vault, mut conn: Conn, identity: &x25519::Identity, deadline: Syst
         "decrypt" => match B64
             .decode(&req.data)
             .map_err(anyhow::Error::from)
-            .and_then(|ct| crypto::decrypt(identity, &ct))
+            .and_then(|ct| crypto::decrypt(&identity.age, &ct))
         {
             Ok(pt) => Resp {
                 ok: true,

@@ -128,6 +128,12 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
         for (name, folder, _) in &deploys {
             println!("  {}  {}", pazz_core::clean(name), pazz_core::clean(folder));
         }
+        // the vault doesn't record how long each old token was meant to last
+        if days > 0 {
+            println!("The new tokens stop working after {days} days, whatever the old ones did; --days 0 for never.");
+        } else {
+            println!("The new tokens never expire.");
+        }
     }
     if !dropped.is_empty() {
         println!(

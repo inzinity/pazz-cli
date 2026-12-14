@@ -190,7 +190,7 @@ rm key.txt
 A vault made before format 3 uses classic X25519 keys. `pazz vault upgrade` moves it to post-quantum ones (ML-KEM-768 + X25519):
 
 1. Update pazz on every machine and deployment sidecar first: an older pazz refuses a format 3 vault.
-2. On one machine: `pazz vault upgrade --out ~/tokens`. It asks for the passphrase, then a new one (it may be the same), re-encrypts every value and gives each deployment a new key; its new token is written to `~/tokens/NAME.token`. Other people's classic keys are dropped (it lists them): add their `age1pq1…` keys back with `pazz init -p FOLDER -r KEY`.
+2. On one machine: `pazz vault upgrade --out ~/tokens`. It asks for the passphrase, then a new one (it may be the same), re-encrypts every value and gives each deployment a new key; its new token is written to `~/tokens/NAME.token`. New tokens expire after 90 days, whatever the old ones did (the vault doesn't record that): give `--days 0` to keep a deployment that should never expire running, or another number. Other people's classic keys are dropped (it lists them): add their `age1pq1…` keys back with `pazz init -p FOLDER -r KEY`.
 3. `pazz unlock`, then `pazz sync`.
 4. On each other machine: `pazz sync` stops on the trust change; `pazz git pull`, `pazz trust` (it takes the vault's new key), `pazz unlock`.
 5. Replace each deployment's token.

@@ -331,7 +331,7 @@ The working tree changes only at step 7. Steps 8–10 undo it on any failure.
 3. Plan every recipients file: the vault's old recipient becomes the new one; every deploy key (§4.2, same marker rule) becomes a new post-quantum key; any other member key (classic, another person's) is dropped and listed. A file that had member keys and would keep none is refused, since its folder would fall back to the readers above it.
 4. List deployments and dropped keys, confirm, and ask for the new passphrase twice (it may be the same).
 5. Decrypt every entry with the old key, then write the recipients files, `.identity.age` and `.identity.pub`, re-pin and re-seal (now format 3), and write every entry again: encrypted to the new keys, metadata unchanged. Any failure resets the checkout to `HEAD`. Commit, then write the local copies (§8).
-6. Issue a `pazzdeploy2_` token (§11.2) per deployment, to `DIR/<name>.token` or a terminal.
+6. Issue a `pazzdeploy2_` token (§11.2) per deployment, to `DIR/<name>.token` or a terminal, each with `until` from `--days` (default 90, 0 for none): the vault doesn't record the old tokens' `until`.
 
 **Other machines** keep the old local copies. Their next sync stops at the trust-change check (§10 step 8); after `pazz git pull`, `pazz trust` shows the change and re-pins it. Then, if `.identity.pub` differs from the local copy and the manifest loads (signature by a **pinned** signer, rollback, vault id, and the trust map equal to disk, which includes `.identity.age`), it copies `.identity.age` and `.identity.pub` into local state and locks the unlock agent (`src/admin/trust.rs` `adopt_key`). The unchanged signer is what lets the new manifest verify there.
 

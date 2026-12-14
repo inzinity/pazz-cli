@@ -178,7 +178,7 @@ Nothing to do by hand, and sidecars, containers and agents can be upgraded in an
 
 ### Project
 - Windows' agent image counts changes under `crates/` when deciding whether the build is a clean commit, and `pazz doctor` names the Claude Code version masking needs from the Claude adapter instead of a copy.
-- Releases: GitHub pre-releases (macOS and static Linux binaries with build-provenance attestations) and a Homebrew tap.
+- Releases: GitHub pre-releases (macOS and static Linux binaries, and a Windows zip, with build-provenance attestations) and a Homebrew tap. Run by hand, the release workflow is a dry run that builds everything and publishes nothing.
 - Local CI (`scripts/ci.sh`, `.githooks/pre-push`); GitHub CI on approved pull requests adds the Windows build.
 - End-to-end checks: `scripts/e2e-agents.sh`, `e2e-container.sh`, `e2e-deploy.sh`, `e2e-sync.sh`, `e2e-backend.sh`, `e2e-himitsu.sh`, `e2e-postgres.sh`. Last verified against Claude Code 2.1.334, Codex 0.159.1 and nono 0.82.
 - Release workflow: per-job permissions, pinned actions, tags only from `main`, tests and `cargo deny` before building; rulesets for `main` and `v*` tags (`.github/rulesets`).

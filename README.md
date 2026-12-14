@@ -74,7 +74,7 @@ Check [what works on your platform](docs/compatibility.md) first: macOS, Linux, 
 cargo install --locked --git https://github.com/inzinity/pazz-cli   # from source (Rust 1.88+ and a C compiler)
 ```
 
-There are no binary releases yet: until the first one, build from source as above (on native Windows with the MSVC toolchain, [details](docs/compatibility.md#native-windows-detail)). Releases will be GitHub pre-releases with a one-line installer and a Homebrew tap; pazz isn't on crates.io.
+There are no binary releases yet: until the first one, build from source as above (on native Windows with the MSVC toolchain, [details](docs/compatibility.md#native-windows-detail)). Releases will be GitHub pre-releases with a one-line installer and a Homebrew tap, and a zip for native Windows; pazz isn't on crates.io.
 
 You also need `git`. `gh` is optional; `pazz init --github` uses it to create the vault repo.
 

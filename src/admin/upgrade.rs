@@ -4,8 +4,8 @@ use crate::ctx::Ctx;
 use crate::{agent, store};
 use anyhow::{Context, Result, bail};
 use pazz_store_age::{DEPLOY_MARK, crypto, manifest};
-use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::io::IsTerminal;
+use std::path::PathBuf;
 
 pub fn upgrade(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Result<()> {
     store::refuse(cx, "vault upgrade")?;
@@ -212,11 +212,12 @@ fn to_post_quantum(cx: &Ctx, out: Option<PathBuf>, days: u32, yes: bool) -> Resu
     Ok(())
 }
 
-fn write_token(path: &Path, token: &str) -> Result<()> {
+#[cfg(unix)]
+fn write_token(path: &std::path::Path, token: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let mut f = std::fs::OpenOptions::new();
-    f.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut f, 0o600);
+    f.write(true).create_new(true).mode(0o600);
     f.open(path)
         .with_context(|| format!("can't create {}", path.display()))?
         .write_all(token.as_bytes())?;

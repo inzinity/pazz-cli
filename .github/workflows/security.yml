@@ -23,6 +23,11 @@ jobs:
       security-events: write
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
     with:
+      # one ignore list for every lockfile: by default a config covers only its own directory
+      scan-args: |-
+        --config=osv-scanner.toml
+        -r
+        ./
       # a fork's token cannot upload results; the failing check is the gate
       upload-sarif: false
   osv:
@@ -32,6 +37,12 @@ jobs:
       contents: read
       security-events: write
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      # one ignore list for every lockfile: by default a config covers only its own directory
+      scan-args: |-
+        --config=osv-scanner.toml
+        -r
+        ./
   # the RustSec database through cargo deny, against both lockfiles: a daily run of what ci.yml
   # checks only when a pull request opens
   advisories:

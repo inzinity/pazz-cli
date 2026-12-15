@@ -1,0 +1,13 @@
+# OSV-Scanner (.github/workflows/security.yml): the advisories deny.toml ignores, for the same
+# reasons; keep the two lists in step
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0387"
+reason = "unreachable: pazz never uses P-256 recipients (see deny.toml)"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0374"
+reason = "build-time only, via age's i18n proc macro (see deny.toml)"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0620"
+reason = "4.x is affected only on nightly; pazz builds on stable (see deny.toml)"

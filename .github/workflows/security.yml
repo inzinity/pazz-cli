@@ -8,7 +8,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, ci/security-scans]
+    branches: [main]
   schedule:
     - cron: "41 5 * * *"
   workflow_dispatch:

@@ -24,7 +24,7 @@ jobs:
         run: brew install age
       # the real Codex, for the test that runs pazz's generated profile through its sandbox; on
       # Ubuntu its bubblewrap sandbox needs unprivileged user namespaces, which AppArmor blocks
-      - run: npm install -g @openai/codex@0.159.1
+      - run: npm install -g @openai/codex@0.159.1 # zizmor: ignore[adhoc-packages] pinned version
       - if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo fmt --check

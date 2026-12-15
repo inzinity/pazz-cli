@@ -48,7 +48,8 @@ jobs:
         with:
           persist-credentials: false
       - if: env.ANTHROPIC_API_KEY != '' && env.OPENAI_API_KEY != ''
-        run: |
+        # manual-only: installs the current Claude Code release on purpose
+        run: | # zizmor: ignore[adhoc-packages]
           npm install -g @anthropic-ai/claude-code @openai/codex@0.159.1
           printenv OPENAI_API_KEY | codex login --with-api-key
           cargo build --locked

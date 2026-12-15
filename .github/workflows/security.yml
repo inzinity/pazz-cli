@@ -21,13 +21,9 @@ jobs:
       actions: read
       contents: read
       security-events: write
+    # no ignore list: only what the base branch lacks fails, and the base may not have the file
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
     with:
-      # one ignore list for every lockfile: by default a config covers only its own directory
-      scan-args: |-
-        --config=osv-scanner.toml
-        -r
-        ./
       # a fork's token cannot upload results; the failing check is the gate
       upload-sarif: false
   osv:

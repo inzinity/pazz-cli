@@ -49,6 +49,12 @@
           },
           {
             "context": "docs-updated"
+          },
+          {
+            "context": "osv-pr / osv-scan"
+          },
+          {
+            "context": "zizmor"
           }
         ]
       }

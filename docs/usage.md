@@ -198,6 +198,14 @@ A vault made before format 3 uses classic X25519 keys. `pazz vault upgrade` move
 
 Running it again on a current vault does nothing.
 
+## Changing the passphrase
+
+`pazz vault passphrase [NAME]` asks for the current passphrase, then a new one, and syncs. Only the wrapped key (`.identity.age`) changes: the key inside stays the same, so no value is re-encrypted and agents and deployments carry on.
+
+Other machines keep their own copy of the wrapped key, and the old passphrase, until you run `pazz sync --trust` on each: sync, and autosync's log, say a change is waiting. Autosync keeps syncing meanwhile and never switches passphrases on its own.
+
+Copies of the wrapped key from before the change (git history, an old clone) still open with the old passphrase, so a new passphrase doesn't undo a leaked one: for that, rotate the secrets. There is no reset without the current passphrase; keep it in your password manager.
+
 ## Commands
 
 | Command | Does |

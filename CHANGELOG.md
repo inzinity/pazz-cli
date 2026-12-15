@@ -4,6 +4,8 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 
 ## Unreleased
 
+## 0.1.1 (2026-12-15)
+
 ### Vault
 - `pazz vault passphrase` changes a git vault's passphrase, keeping its key. Other machines take the new passphrase with `pazz sync --trust`; until then they keep the old one.
 

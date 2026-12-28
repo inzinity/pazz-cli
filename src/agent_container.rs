@@ -92,17 +92,15 @@ fn check_links(project: &Path, links: &[Link], tracked: &[String], private: &Pri
 /// resumed by its id is copied in. Only this project's, and only the one named, as the agent can
 /// read all of it.
 fn bring_conversation(c: &Container, agent: &dyn Agent, project: &Path, args: &[String]) -> Result<()> {
-    let Some(id) = agent.pin(args).and_then(|(_, conv)| conv.id) else {
+    let Some(id) = agent.resumed(args) else {
         return Ok(());
     };
-    let (Some(home), Some(from), Some(to)) = (
-        dirs::home_dir(),
-        agent.transcript(&id, &host_form(project)),
+    let (Some(from), Some(to)) = (
+        agent.local_transcript(&id, &host_form(project)),
         agent.transcript(&id, &c.workdir),
     ) else {
         return Ok(());
     };
-    let from = home.join(from);
     if from.is_file() && c.add_to_home(&from, &to)? {
         eprintln!("[pazz] copied conversation {id} into this project's container; the agent can read all of it");
     }

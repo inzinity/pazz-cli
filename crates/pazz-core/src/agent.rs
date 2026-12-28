@@ -125,6 +125,10 @@ pub trait Agent: Sync {
     fn saved(&self, _id: &str) -> bool {
         false
     }
+    /// The file that holds conversation `id` of the project at `dir`, relative to the home folder
+    fn transcript(&self, _id: &str, _dir: &str) -> Option<String> {
+        None
+    }
     /// Where the boundary is someone else's (a container, another account): the hook, the
     /// instructions and pazz's commands pre-approved, nothing else
     fn brokered(&self, instructions: &str, hook_command: &str, config_file: &Path, args: &[String]) -> Result<Launch>;

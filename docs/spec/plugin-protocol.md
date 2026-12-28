@@ -223,7 +223,7 @@ Accepted trust ([backends.md#what-changes-in-the-security-model](../backends.md#
 | Windows agent container | `pazz_sandbox_container::agent` (`image`, `Container`), engine `pazz_sandbox_container::engine_from(["podman","docker"])`; root `agent_container::run`, `agent_container::check_project` | `pazz claude`/`codex` on Windows |
 | External boundary, broker only | `pazz broker`, `pazz container` (`pazz_sandbox_container::serve`), `pazz relay` (`pazz_sandbox_container::relay`); inside: root `launch::run_brokered` | nono, dev containers, a separate OS user: the boundary is someone else's; pazz serves one socket |
 
-The container does not implement `Sandbox`: it takes no plan, mounts only the project and runs `pazz <agent>` inside, which ends in `run_brokered`. Its own check (the project must not contain the home folder, pazz's config or a vault's store) is root `agent_container::check_project`. nono has no code in pazz: it is the external-boundary case.
+The container does not implement `Sandbox`: it takes no plan, mounts only the project and runs `pazz <agent>` inside, which ends in `run_brokered`. Its own check (the project must not contain the home folder, pazz's config or a vault's store) is root `agent_container::check_project`. A conversation resumed by id that only the host has is copied into the home volume first (`agent_container::bring_conversation`): this project's, and only the one named. nono has no code in pazz: it is the external-boundary case.
 
 Sandbox-independent inputs the root computes in `launch::run`: private paths (`launch::private_paths`), git paths (`launch::git_paths`), the broker (`launch::start_broker`), grants (`pazz_core::grants`, root `grants::for_project`), hosted secrets (`launch::hosted_secrets`), session cleanup (`launch::Session`'s `Drop`).
 
@@ -429,6 +429,8 @@ pub trait Agent: Sync {
     fn one_shot(&self, _args: &[String]) -> bool { false }
     fn resume_args(&self, c: &Conversation) -> Vec<String> { c.rest.clone() }
     fn saved(&self, _id: &str) -> bool { false }
+    /// The file that holds conversation `id` of the project at `dir`, relative to the home folder
+    fn transcript(&self, _id: &str, _dir: &str) -> Option<String> { None }
     /// Where the boundary is someone else's: the hook, the instructions and pazz's commands pre-approved
     fn brokered(&self, instructions: &str, hook_command: &str, config_file: &Path, args: &[String]) -> Result<Launch>;
 }

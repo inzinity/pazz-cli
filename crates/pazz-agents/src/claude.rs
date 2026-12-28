@@ -103,6 +103,15 @@ impl Agent for Claude {
         })
     }
 
+    fn transcript(&self, id: &str, dir: &str) -> Option<String> {
+        // the id is an argument: it must not lead out of the project's folder
+        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return None;
+        }
+        let project = dir.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+        Some(format!(".claude/projects/{project}/{id}.jsonl"))
+    }
+
     fn brokered(&self, instructions: &str, hook_command: &str, config_file: &Path, args: &[String]) -> Result<Launch> {
         let s = json!({
             "permissions": { "allow": [
@@ -620,5 +629,16 @@ mod tests {
         assert_eq!(Claude.resume_args(&c), strings(&["x", "--continue"]));
         let (_, c) = Claude.pin(&strings(&["--resume=abc"])).unwrap();
         assert_eq!(c.id.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn a_transcript_is_named_by_its_project_and_never_outside_it() {
+        assert_eq!(
+            Claude.transcript("ab-1", r"C:\Users\me\my.app").as_deref(),
+            Some(".claude/projects/C--Users-me-my-app/ab-1.jsonl")
+        );
+        for id in ["../other/ab-1", r"..\other\ab-1", "C:ab", "a b"] {
+            assert_eq!(Claude.transcript(id, "/workspaces/app"), None, "{id}");
+        }
     }
 }

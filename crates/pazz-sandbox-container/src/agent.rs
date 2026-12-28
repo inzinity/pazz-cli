@@ -468,6 +468,21 @@ impl Container {
             .is_ok_and(|s| s.success())
     }
 
+    /// Copies the host's file `from` to `to`, relative to the container's home, unless it is there
+    /// already. Written from inside, so a link the agent left in its home can't lead to the host.
+    pub fn add_to_home(&self, from: &Path, to: &str) -> Result<bool> {
+        let file = std::fs::File::open(from).with_context(|| format!("reading {}", host_form(from)))?;
+        let out = Command::new(&self.engine)
+            .args(["exec", "-i", &self.id, "sh", "-c", ADD_TO_HOME, "sh", to])
+            .stdin(file)
+            .stderr(Stdio::inherit())
+            .output()?;
+        if !out.status.success() {
+            bail!("copying {} into the container failed", host_form(from));
+        }
+        Ok(out.stdout.starts_with(b"copied"))
+    }
+
     /// Runs `pazz <agent> <args>` inside, on this terminal, in `env` by default.
     pub fn exec(&self, agent: &str, args: &[String], env: Option<&str>, stderr: Stdio) -> Result<ExitStatus> {
         Command::new(&self.engine)
@@ -478,6 +493,16 @@ impl Container {
             .with_context(|| format!("running {agent} in the container"))
     }
 }
+
+// moved into place whole: a copy cut short would otherwise pass for the conversation next time
+const ADD_TO_HOME: &str = r#"set -e
+umask 077
+to="/root/$1"
+[ ! -e "$to" ] || exit 0
+mkdir -p "$(dirname "$to")"
+cat > "$to.part"
+mv "$to.part" "$to"
+echo copied"#;
 
 // the container holds no pazz config, so the directory's default environment (`pazz env set`)
 // reaches the agent only as PAZZ_ENV

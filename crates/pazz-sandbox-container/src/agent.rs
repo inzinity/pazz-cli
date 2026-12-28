@@ -468,6 +468,32 @@ impl Container {
             .is_ok_and(|s| s.success())
     }
 
+    /// Copies the host's file `from` to `to`, relative to the container's home, unless it is there
+    /// already. Written from inside, so a link the agent left in its home can't lead to the host.
+    pub fn add_to_home(&self, from: &Path, to: &str) -> Result<bool> {
+        let to = format!("/root/{to}");
+        // asked first: the engine prints errors when a command exits without reading what it is sent
+        let there = Command::new(&self.engine)
+            .args(["exec", &self.id, "test", "-e", &to])
+            .stdin(Stdio::null())
+            .status()?;
+        match there.code() {
+            Some(0) => return Ok(false),
+            Some(1) => {}
+            _ => bail!("looking for {to} in the container failed"),
+        }
+        let file = std::fs::File::open(from).with_context(|| format!("reading {}", host_form(from)))?;
+        let size = file.metadata()?.len().to_string();
+        let copied = Command::new(&self.engine)
+            .args(["exec", "-i", &self.id, "sh", "-c", ADD_TO_HOME, "sh", &to, &size])
+            .stdin(file)
+            .status()?;
+        if !copied.success() {
+            bail!("copying {} into the container failed", host_form(from));
+        }
+        Ok(true)
+    }
+
     /// Runs `pazz <agent> <args>` inside, on this terminal, in `env` by default.
     pub fn exec(&self, agent: &str, args: &[String], env: Option<&str>, stderr: Stdio) -> Result<ExitStatus> {
         Command::new(&self.engine)
@@ -478,6 +504,15 @@ impl Container {
             .with_context(|| format!("running {agent} in the container"))
     }
 }
+
+// moved into place whole: a copy cut short would otherwise pass for the conversation next time. An
+// engine that dies looks like the end of the file, so the size decides; more is a session still writing
+const ADD_TO_HOME: &str = r#"set -e
+umask 077
+mkdir -p "$(dirname "$1")"
+cat > "$1.part"
+if [ "$(wc -c < "$1.part")" -lt "$2" ]; then rm "$1.part"; exit 1; fi
+mv "$1.part" "$1""#;
 
 // the container holds no pazz config, so the directory's default environment (`pazz env set`)
 // reaches the agent only as PAZZ_ENV

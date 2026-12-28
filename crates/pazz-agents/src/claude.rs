@@ -91,16 +91,34 @@ impl Agent for Claude {
     /// Claude Code writes a transcript even for a session left at once, but with no reply in it there
     /// is nothing to resume.
     fn saved(&self, id: &str) -> bool {
-        let root = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .map(PathBuf::from)
-            .or_else(|| dirs::home_dir().map(|h| h.join(".claude")));
-        let Some(dirs) = root.and_then(|r| std::fs::read_dir(r.join("projects")).ok()) else {
+        let Some(dirs) = config_dir().and_then(|r| std::fs::read_dir(r.join("projects")).ok()) else {
             return false;
         };
         dirs.flatten().any(|d| {
             std::fs::read_to_string(d.path().join(format!("{id}.jsonl")))
                 .is_ok_and(|t| t.contains(r#""type":"assistant""#))
         })
+    }
+
+    fn resumed(&self, args: &[String]) -> Option<String> {
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if let Some(id) = a.strip_prefix("--resume=") {
+                return Some(id.into());
+            }
+            if a == "--resume" || a == "-r" {
+                return it.next().filter(|n| !n.starts_with('-')).cloned();
+            }
+        }
+        None
+    }
+
+    fn transcript(&self, id: &str, dir: &str) -> Option<String> {
+        transcript(id, dir).map(|t| format!(".claude/{t}"))
+    }
+
+    fn local_transcript(&self, id: &str, dir: &str) -> Option<PathBuf> {
+        Some(config_dir()?.join(transcript(id, dir)?))
     }
 
     fn brokered(&self, instructions: &str, hook_command: &str, config_file: &Path, args: &[String]) -> Result<Launch> {
@@ -424,6 +442,22 @@ fn settings(plan: &Plan) -> Value {
     })
 }
 
+fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
+}
+
+/// Where Claude Code keeps conversation `id` of the project at `dir`, in its config folder.
+fn transcript(id: &str, dir: &str) -> Option<String> {
+    // the id is an argument: it must not lead out of the project's folder
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let project = dir.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    Some(format!("projects/{project}/{id}.jsonl"))
+}
+
 enum Picked {
     Id(String),
     Latest,
@@ -620,5 +654,37 @@ mod tests {
         assert_eq!(Claude.resume_args(&c), strings(&["x", "--continue"]));
         let (_, c) = Claude.pin(&strings(&["--resume=abc"])).unwrap();
         assert_eq!(c.id.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn a_transcript_is_named_by_its_project_and_never_outside_it() {
+        assert_eq!(
+            Claude.transcript("ab-1", r"C:\Users\me\my.app").as_deref(),
+            Some(".claude/projects/C--Users-me-my-app/ab-1.jsonl")
+        );
+        for id in ["../other/ab-1", r"..\other\ab-1", "C:ab", "a b"] {
+            assert_eq!(Claude.transcript(id, "/workspaces/app"), None, "{id}");
+            assert_eq!(Claude.local_transcript(id, "/workspaces/app"), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn only_a_resume_names_a_conversation_to_bring() {
+        for args in [
+            &["--resume", "abc"][..],
+            &["-r", "abc"],
+            &["--resume=abc"],
+            &["--model", "opus", "--resume", "abc", "--fork-session"],
+        ] {
+            assert_eq!(Claude.resumed(&strings(args)).as_deref(), Some("abc"), "{args:?}");
+        }
+        for args in [
+            &["--session-id", "abc"][..],
+            &["--continue"],
+            &["--resume"],
+            &["--resume", "--model"],
+        ] {
+            assert_eq!(Claude.resumed(&strings(args)), None, "{args:?}");
+        }
     }
 }

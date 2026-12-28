@@ -125,6 +125,19 @@ pub trait Agent: Sync {
     fn saved(&self, _id: &str) -> bool {
         false
     }
+    /// The id of the conversation `args` ask to resume, when they name one
+    fn resumed(&self, _args: &[String]) -> Option<String> {
+        None
+    }
+    /// The file that holds conversation `id` of the project at `dir`, relative to the home folder
+    /// where nothing moved it
+    fn transcript(&self, _id: &str, _dir: &str) -> Option<String> {
+        None
+    }
+    /// The same file on this machine, where the person may have moved the agent's folder
+    fn local_transcript(&self, _id: &str, _dir: &str) -> Option<PathBuf> {
+        None
+    }
     /// Where the boundary is someone else's (a container, another account): the hook, the
     /// instructions and pazz's commands pre-approved, nothing else
     fn brokered(&self, instructions: &str, hook_command: &str, config_file: &Path, args: &[String]) -> Result<Launch>;

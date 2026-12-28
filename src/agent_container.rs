@@ -88,6 +88,25 @@ fn check_links(project: &Path, links: &[Link], tracked: &[String], private: &Pri
     Ok(())
 }
 
+/// A conversation held in plain `claude` is kept in your home, which the container can't see: one
+/// resumed by its id is copied in. Only this project's, and only the one named, as the agent can
+/// read all of it.
+fn bring_conversation(c: &Container, agent: &dyn Agent, project: &Path, args: &[String]) -> Result<()> {
+    let Some(id) = agent.resumed(args) else {
+        return Ok(());
+    };
+    let (Some(from), Some(to)) = (
+        agent.local_transcript(&id, &host_form(project)),
+        agent.transcript(&id, &c.workdir),
+    ) else {
+        return Ok(());
+    };
+    if from.is_file() && c.add_to_home(&from, &to)? {
+        eprintln!("[pazz] copied conversation {id} into this project's container; the agent can read all of it");
+    }
+    Ok(())
+}
+
 /// podman on Windows runs in a VM that stays stopped after a reboot until something starts it.
 fn start_podman_machine() {
     use pazz_sandbox_container::serving;
@@ -166,6 +185,7 @@ pub fn run(
         }
         std::thread::sleep(Duration::from_millis(300));
     }
+    bring_conversation(&c, agent, &project, args)?;
     // the terminal is the agent's screen: what serving prints from here on goes to the log, as a
     // macOS or Linux session's broker does
     let console = std::io::stderr().as_handle().try_clone_to_owned()?;

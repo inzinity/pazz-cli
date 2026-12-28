@@ -4,6 +4,9 @@ Notable changes, newest first. pazz follows [semantic versioning](https://semver
 
 ## Unreleased
 
+### Agents
+- On native Windows, `pazz claude -- --resume <id>` also resumes a conversation from plain `claude`: pazz copies that one conversation of this project into the container's home, which can't see yours. Before, Claude Code said there was no such conversation. `--continue` still picks the latest one held in the container.
+
 ## 0.1.1 (2026-12-15)
 
 ### Vault
